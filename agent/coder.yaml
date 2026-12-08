@@ -28,7 +28,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - {name: CALLERS, value: orchestrator}
             - {name: CODE_REPO_URL, value: https://forgejo-0.forgejo.agents.svc/factory/code.git}
-            - {name: MODEL, value: "anthropic/claude-haiku-5-5:high"}
+            - {name: MODEL, value: "anthropic/claude-haiku-5-5:medium"}
             - name: ANTHROPIC_OAUTH_TOKEN
               valueFrom: {secretKeyRef: {name: factory-keys, key: ANTHROPIC_OAUTH_TOKEN}}
           ports: [{name: a2a, containerPort: 8443}]
