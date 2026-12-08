@@ -31,7 +31,7 @@ spec:
             - {name: FAST_CODER_URLS, value: "https://coder-fast-0.coder-fast.agents.svc:8443,https://coder-fast-1.coder-fast.agents.svc:8443"}
             - {name: JUDGE_URL, value: "https://judge-0.judge.agents.svc:8443"}
             - {name: LAUNCHER_URL, value: "https://launcher-0.launcher.agents.svc:8443"}
-            - {name: MODEL, value: "anthropic/claude-opus-5-5:medium"}
+            - {name: MODEL, value: "anthropic/claude-opus-5-5:low"}
             - {name: ADVISOR_MODEL, value: "deepseek/deepseek-flash:high"}
             - name: DEEPSEEK_API_KEY
               valueFrom: {secretKeyRef: {name: factory-keys, key: DEEPSEEK_API_KEY}}
