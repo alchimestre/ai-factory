@@ -10,11 +10,16 @@ const WORK_CLAIM_SIZE = '1Gi';
 const WORK_DIR = '/work';
 const FETCH_DEADLINE_SECONDS = 300;
 const BUILD_DEADLINE_SECONDS = 1800;
+const REPO_BUILD_SCRIPT = 'factory/build';
+const REPO_RUN_SCRIPT = 'factory/run';
+const BUILD_LOG_FILE = '/tmp/build.log';
+// Kubernetes truncates a termination message at 4096 bytes.
+const BUILD_LOG_TAIL_BYTES = 4000;
 
 export type PhaseState = 'running' | 'succeeded' | 'failed';
-export type RunState = 'starting' | 'ready' | 'failed';
+export type RunState = 'starting' | 'ready' | 'none' | 'failed';
 export type Action = 'fetch' | 'build' | 'run' | 'destroy' | null;
-export type Status = 'fetching' | 'building' | 'starting' | 'ready' | 'failed' | 'destroying';
+export type Status = 'fetching' | 'building' | 'starting' | 'ready' | 'built' | 'failed' | 'destroying';
 
 export interface Sandbox {
   id: string;
@@ -35,9 +40,10 @@ export interface SandboxConfig {
 }
 
 interface Condition { type: string; status: string }
+interface ContainerStatus { state?: { terminated?: { message?: string } } }
 export interface KubeObject {
-  metadata: { name: string; annotations?: Record<string, string>; deletionTimestamp?: string };
-  status?: { phase?: string; conditions?: Condition[] };
+  metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string>; deletionTimestamp?: string };
+  status?: { phase?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
 }
 
 export function sandboxId(sha: string, observer: string): string {
@@ -65,6 +71,7 @@ export function sandboxStatus(sandbox: Partial<Sandbox>): Status {
   if (sandbox.deleting) return 'destroying';
   if (sandbox.fetch === 'failed' || sandbox.build === 'failed' || sandbox.run === 'failed') return 'failed';
   if (sandbox.run === 'ready') return 'ready';
+  if (sandbox.run === 'none') return 'built';
   if (sandbox.run) return 'starting';
   if (sandbox.build) return 'building';
   return 'fetching';
@@ -96,9 +103,15 @@ export function jobState(job: KubeObject | undefined): PhaseState | undefined {
 
 export function podState(pod: KubeObject | undefined): RunState | undefined {
   if (!pod) return undefined;
-  if (pod.status?.phase === 'Failed' || pod.status?.phase === 'Succeeded') return 'failed';
+  if (pod.status?.phase === 'Succeeded') return 'none';
+  if (pod.status?.phase === 'Failed') return 'failed';
   const ready = (pod.status?.conditions ?? []).some((c) => c.type === 'Ready' && c.status === 'True');
   return ready ? 'ready' : 'starting';
+}
+
+export function buildLog(pods: KubeObject[]): string | undefined {
+  const build = pods.find((pod) => pod.metadata.labels?.phase === 'build');
+  return build?.status?.containerStatuses?.[0]?.state?.terminated?.message;
 }
 
 export function workClaim(id: string, sha: string, observer: string, expiresAt: number) {
@@ -130,11 +143,13 @@ export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig) 
 }
 
 export function buildJob(id: string, config: SandboxConfig) {
+  const build = `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${config.buildCommand}; fi`;
+  const keepLog = `cat ${BUILD_LOG_FILE}; tail -c ${BUILD_LOG_TAIL_BYTES} ${BUILD_LOG_FILE} > /dev/termination-log`;
   const container = {
     name: 'build',
     image: config.buildImage,
     workingDir: WORK_DIR,
-    command: ['sh', '-c', config.buildCommand],
+    command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
   // Default ndots 5 sends search-domain lookups first; Cilium's DNS proxy refuses them and musl gives up.
@@ -147,7 +162,7 @@ export function runPod(id: string, config: SandboxConfig) {
     name: 'app',
     image: config.buildImage,
     workingDir: WORK_DIR,
-    command: ['sh', '-c', config.runCommand],
+    command: ['sh', '-c', `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${config.runCommand}; fi`],
     env: [{ name: 'PORT', value: String(APP_PORT) }],
     ports: [{ containerPort: APP_PORT }],
     readinessProbe: { tcpSocket: { port: APP_PORT } },

@@ -5,7 +5,7 @@ import type { TLSSocket } from 'node:tls';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  NAMESPACE, SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe,
+  NAMESPACE, SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, buildLog,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf,
 } from './sandbox.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
@@ -110,8 +110,12 @@ async function requireSingleReplica(role: string): Promise<void> {
 
 async function describe(id: string) {
   const claim = await kube<KubeObject>('GET', `${KINDS.claim}/${id}`);
-  const sandbox = await observeOne(claim);
-  return { id, sha: sandbox.sha, observer: sandbox.observer, status: sandboxStatus(sandbox), address: address(id), expiresAt: sandbox.expiresAt };
+  const selector = `?labelSelector=${encodeURIComponent(`${SANDBOX_LABEL}=${id}`)}`;
+  const [jobs, pods] = await Promise.all([kube<KubeList>('GET', KINDS.job + selector), kube<KubeList>('GET', KINDS.pod + selector)]);
+  const sandbox = observe(claim, byName(jobs.items), byName(pods.items));
+  const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
+  const status = sandboxStatus(sandbox);
+  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, buildLog: buildLog(pods.items), address: address(id), expiresAt: sandbox.expiresAt };
 }
 
 async function destroy(id: string) {
@@ -128,13 +132,6 @@ async function reconcile(): Promise<void> {
     const sandbox = observe(claim, jobsByName, podsByName);
     await advance(sandbox, nextAction(sandbox, Date.now()));
   }
-}
-
-async function observeOne(claim: KubeObject): Promise<Sandbox> {
-  const selector = `?labelSelector=${encodeURIComponent(`${SANDBOX_LABEL}=${claim.metadata.name}`)}`;
-  const jobs = await kube<KubeList>('GET', KINDS.job + selector);
-  const pods = await kube<KubeList>('GET', KINDS.pod + selector);
-  return observe(claim, byName(jobs.items), byName(pods.items));
 }
 
 async function advance(sandbox: Sandbox, action: Action): Promise<void> {

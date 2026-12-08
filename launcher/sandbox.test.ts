@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, sandboxStatus, jobState, podState } from './sandbox.ts';
+import { nextAction, sandboxStatus, jobState, podState, buildLog } from './sandbox.ts';
 import type { KubeObject, Sandbox } from './sandbox.ts';
 
 const NOW = 1_000;
@@ -31,10 +31,24 @@ test('status reports failure from any phase and readiness from the run pod', () 
   assert.equal(sandboxStatus({ fetch: 'running' }), 'fetching');
 });
 
-test('job and pod states read Kubernetes conditions, and an exited run pod is a failure', () => {
+test('job and pod states read Kubernetes conditions', () => {
   assert.equal(jobState(object({ conditions: [{ type: 'Complete', status: 'True' }] })), 'succeeded');
   assert.equal(jobState(object({ conditions: [{ type: 'Failed', status: 'True' }] })), 'failed');
   assert.equal(jobState(object({})), 'running');
-  assert.equal(podState(object({ phase: 'Succeeded' })), 'failed');
   assert.equal(podState(object({ phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] })), 'ready');
+});
+
+test('a run phase that exits cleanly means the repository builds but serves nothing', () => {
+  assert.equal(podState(object({ phase: 'Succeeded' })), 'none');
+  assert.equal(podState(object({ phase: 'Failed' })), 'failed');
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'succeeded', run: 'none' }), 'built');
+});
+
+test('a failed build is reported as failed, with its log', () => {
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'failed' }), 'failed');
+  const terminated = { state: { terminated: { message: 'not ok 1 - greet' } } };
+  const build: KubeObject = { metadata: { name: 'b', labels: { phase: 'build' } }, status: { containerStatuses: [terminated] } };
+  const fetch: KubeObject = { metadata: { name: 'f', labels: { phase: 'fetch' } }, status: { containerStatuses: [terminated] } };
+  assert.equal(buildLog([fetch, build]), 'not ok 1 - greet');
+  assert.equal(buildLog([fetch]), undefined);
 });
