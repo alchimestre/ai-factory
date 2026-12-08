@@ -3,6 +3,7 @@
 // Runs go to the coder pods in CODER_URLS in parallel, one run per pod at a time, so each run's usage is its pod's.
 import { readFileSync } from 'node:fs';
 import { CoderPool, Factory, type Peers } from '../agent/orchestrator.ts';
+import { required } from '../agent/service.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
 const CASE_DIR = new URL('cases/', import.meta.url);
@@ -38,10 +39,4 @@ async function runCase(coderUrl: string, caseName: string, rep: number) {
   const seconds = Math.round((Date.now() - started) / 1000);
   const usage = spentBetween(before, await usageOf(coderUrl));
   return { label, case: caseName, rep, feature, factoryError, delivered: delivery.delivered, rounds: delivery.rounds, seconds, usage, outcome: delivery.text };
-}
-
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required`);
-  return value;
 }

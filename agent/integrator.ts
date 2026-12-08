@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
-import { readBody, reply, required, serveMtls } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = '/data/integration';
@@ -9,21 +9,18 @@ const WORK_DIR = '/data/integration';
 const CANDIDATES = 'refs/candidates/';
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BRANCH_PATTERN = /^agents\/[a-z0-9-]+-\d+\/[a-z0-9-]+$/;
-const HTTP_OK = 200;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_NOT_FOUND = 404;
 const HTTP_CONFLICT = 409;
 
-export type MergeRequest = { feature: string; branch: string; sha: string };
-export type MergeResult =
-  | { status: 'merged'; candidate: string; base: string }
+type MergeRequest = { feature: string; branch: string; sha: string };
+type MergeResult =
+  | { status: 'merged'; candidate: string; base: string; sameTree: boolean }
   | { status: 'conflict'; files: string[] }
   | { status: 'already integrated'; integration: string };
 type Git = (args: string[]) => Promise<string>;
 export type Repo = { dir: string; url: string; podName: string };
 
 const podName = process.env.POD_NAME ?? '';
-const role = podName.replace(/-\d+$/, '');
+const log = logger(podName.replace(/-\d+$/, ''));
 
 if (import.meta.main) main();
 
@@ -63,7 +60,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Merges `sha` from the feature branch onto integration (main while integration does not exist) and pushes the
-// result as a candidate ref; integration itself moves only on promotion, after the candidate builds and tests green.
+// result as a candidate ref; integration itself moves only on promotion. `sameTree` says the merge changed nothing
+// in the delivered code, so the checks that passed on `sha` hold for the candidate.
 export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRequest): Promise<MergeResult> {
   const git = gitIn(repo);
   const base = await freshBase(repo);
@@ -79,7 +77,8 @@ export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRe
   }
   const candidate = await git(['rev-parse', 'HEAD']);
   await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, 12)}`]);
-  return { status: 'merged', candidate, base: await git(['rev-parse', base]) };
+  const sameTree = (await git(['rev-parse', 'HEAD^{tree}'])) === (await git(['rev-parse', `${sha}^{tree}`]));
+  return { status: 'merged', candidate, base: await git(['rev-parse', base]), sameTree };
 }
 
 // Fast-forwards integration to a candidate; refuses one that does not contain the current integration head.
@@ -124,8 +123,4 @@ async function isAncestor(git: Git, ancestor: string, descendant: string): Promi
 
 export function gitIn({ dir, podName: name }: Repo): Git {
   return (args) => runGit(name, dir, args);
-}
-
-function log(event: string, fields: object = {}): void {
-  console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
 }

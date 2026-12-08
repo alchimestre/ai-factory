@@ -25,13 +25,13 @@ export function advisorExtension(models: Models, spec: ModelSpec, instructions: 
 }
 
 // One fresh-context completion: no history, no tools.
-export async function askModel(models: Models, spec: ModelSpec, instructions: string, content: string, role: Role): Promise<{ text: string } | { error: string }> {
+export async function askModel(models: Models, spec: ModelSpec, instructions: string, content: string, role: Role, feature?: string): Promise<{ text: string } | { error: string }> {
   const model = models.getModel(spec.provider, spec.modelId);
   if (!model) throw new Error(`no model ${spec.provider}/${spec.modelId}`);
   const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
   const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: Date.now() }] }, { reasoning });
   const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('');
-  emit('llm', { role, model: spec.modelId, text, stopReason: answer.stopReason, input: answer.usage.input, output: answer.usage.output, cost: answer.usage.cost.total });
+  emit('llm', { role, model: spec.modelId, text, stopReason: answer.stopReason, input: answer.usage.input, output: answer.usage.output, cost: answer.usage.cost.total }, feature);
   if (answer.stopReason === 'error' || !text) return { error: answer.errorMessage ?? answer.stopReason };
   return { text };
 }

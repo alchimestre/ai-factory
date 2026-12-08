@@ -8,7 +8,7 @@ Rules for every feature:
 - Tests with `node --test` under `test/`. The build (`factory/build`) installs, tests, then bundles the UI.
 - JSON bodies carry `Content-Type: application/json`. Errors answer `{"error": "<reason>"}`. Any path no feature defines answers 404.
 - State lives in memory, except the tuning, which survives a restart.
-- Order: every other feature reads the event store that dashboard-events creates, and each feature is checked on its own branch. Deliver dashboard-events onto integration first, then the other four in parallel on top of it.
+- Every other feature reads the event store that dashboard-events creates.
 
 ## Features
 

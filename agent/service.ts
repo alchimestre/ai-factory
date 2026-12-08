@@ -3,10 +3,12 @@ import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 
-const TLS_DIR = '/tls';
+export const TLS_DIR = '/tls';
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_FORBIDDEN = 403;
+export const HTTP_OK = 200;
+export const HTTP_BAD_REQUEST = 400;
+export const HTTP_FORBIDDEN = 403;
+export const HTTP_NOT_FOUND = 404;
 
 type Handler = (request: IncomingMessage, response: ServerResponse, caller: string) => Promise<void>;
 
@@ -42,6 +44,12 @@ export function required(name: string): string {
   return value;
 }
 
-function tlsOptions() {
+export function tlsOptions() {
   return { key: readFileSync(`${TLS_DIR}/tls.key`), cert: readFileSync(`${TLS_DIR}/tls.crt`), ca: readFileSync(`${TLS_DIR}/ca.crt`) };
+}
+
+export function logger(component: string) {
+  return (event: string, fields: object = {}): void => {
+    console.log(JSON.stringify({ time: new Date().toISOString(), component, event, ...fields }));
+  };
 }

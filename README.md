@@ -173,3 +173,4 @@ npm test
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
+- Under Cilium, agent pods can only send events to the dashboard and read its tuning; with `egress: open` any pod in the namespace can also change the tuning.

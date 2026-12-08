@@ -6,7 +6,7 @@ import { tunedModel } from './dashboard.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
 import { parseModelSpec, type ModelSpec } from './model.ts';
-import { readBody, reply, required, serveMtls } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = '/data/review';
@@ -15,15 +15,12 @@ const MAX_DIFF_CHARS = 120_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 // Models add bullets, numbers or bold around the label; missing one would approve a blocking finding.
 const BLOCKING = /^[\s*\-\d.)#]*(CRITICAL|REQUIRED)\**:/im;
-const HTTP_OK = 200;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_NOT_FOUND = 404;
 
-export type ReviewRequest = { feature: string; brief: string; sha: string; previous?: string };
+type ReviewRequest = { feature: string; brief: string; sha: string; previous?: string };
 export type Review = { approved: boolean; findings: string } | { error: string };
 
 const podName = process.env.POD_NAME ?? '';
-const role = podName.replace(/-\d+$/, '');
+const log = logger(podName.replace(/-\d+$/, ''));
 
 if (import.meta.main) main();
 
@@ -45,7 +42,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   const diff = await serialized(() => diffOf(repo, sha));
   const earlier = previous ? `\n\nPREVIOUS REVIEW:\n${previous}` : '';
   const models = builtinModels();
-  const answer = await askModel(models, await tunedModel('reviewer', model, models), instructions, `BRIEF:\n${brief}${earlier}\n\nDIFF:\n${diff}`, 'reviewer');
+  const answer = await askModel(models, await tunedModel('reviewer', model, models), instructions, `BRIEF:\n${brief}${earlier}\n\nDIFF:\n${diff}`, 'reviewer', feature);
   const review: Review = 'error' in answer ? { error: `the review model did not answer: ${answer.error}` } : verdictOf(answer.text);
   log('review', { caller, feature, sha, ...('approved' in review ? { approved: review.approved } : review) });
   reply(response, HTTP_OK, review);
@@ -75,8 +72,4 @@ function serialized<T>(work: () => Promise<T>): Promise<T> {
   const run = queue.then(work);
   queue = run.catch(() => undefined);
   return run;
-}
-
-function log(event: string, fields: object = {}): void {
-  console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
 }

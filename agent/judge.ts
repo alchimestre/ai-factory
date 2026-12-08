@@ -8,7 +8,7 @@ import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { emit } from './dashboard.ts';
 import { parseModelSpec } from './model.ts';
-import { readBody, reply, required, serveMtls } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
 const SCENARIO_DIR = '/data/scenarios';
@@ -19,22 +19,19 @@ const MAX_BODY_CHARS = 8_000;
 const CLASSIFIER_TEXT_BYTES = 8_192;
 const CLASSIFIER_FRAMING_BYTES = 512;
 const CONFIDENCE_FLOOR = 0.7;
-const HTTP_OK = 200;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_NOT_FOUND = 404;
 const HTTP_UNPROCESSABLE = 422;
 
-export type Scenario = {
+type Scenario = {
   behaviour: string;
   request: { method?: string; path: string; headers?: Record<string, string>; body?: string };
   expect: string;
 };
-export type Outcome = 'pass' | 'fail' | 'unsure';
+type Outcome = 'pass' | 'fail' | 'unsure';
 type Observed = { status: number; contentType: string; body: string } | { error: string };
 type Classifier = ClassifierModel<ClassifierApi>;
 
 const podName = process.env.POD_NAME ?? '';
-const role = podName.replace(/-\d+$/, '');
+const log = logger(podName.replace(/-\d+$/, ''));
 const models = builtinModels();
 
 const QUESTION: ClassifierQuestion = {
@@ -191,10 +188,6 @@ export function parseScenario(file: string, text: string): Scenario {
     && typeof scenario.request?.path === 'string' && scenario.request.path.startsWith('/');
   if (!valid) throw new Error(`${file}: needs behaviour, expect and request.path starting with /`);
   return scenario;
-}
-
-function log(event: string, fields: object = {}): void {
-  console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
 }
 
 function sandboxAddress(): RegExp {

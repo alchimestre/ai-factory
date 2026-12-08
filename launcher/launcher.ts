@@ -9,27 +9,23 @@ import {
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf,
 } from './sandbox.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
+import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, required, tlsOptions } from '../agent/service.ts';
 
 const CONTROL_PORT = 8443;
 const ARCHIVE_PORT = 8080;
-const RECONCILE_INTERVAL_MS = 5_000;
+const RECONCILE_INTERVAL_MS = 1_000;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
 const DEFAULT_TTL_SECONDS = 7_200;
 const MS_PER_SECOND = 1_000;
 const TOKEN_BYTES = 32;
-const HTTP_OK = 200;
 const HTTP_CREATED = 201;
 const HTTP_ACCEPTED = 202;
 const HTTP_REDIRECT_START = 300;
-const HTTP_BAD_REQUEST = 400;
-const HTTP_FORBIDDEN = 403;
-const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR = 500;
 const HTTP_BAD_GATEWAY = 502;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
-const TLS_DIR = '/tls';
 const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
 type Kind = 'claim' | 'job' | 'pod' | 'service' | 'policy';
@@ -38,20 +34,20 @@ interface KubeList { items: KubeObject[] }
 interface StartRequest { sha?: string; observer?: string }
 
 const config = {
-  orchestrator: requiredEnv('ORCHESTRATOR'),
-  observers: new Set(requiredEnv('OBSERVERS').split(',')),
-  observerNamespace: requiredEnv('AGENTS_NAMESPACE'),
-  namespace: requiredEnv('SANDBOX_NAMESPACE'),
+  orchestrator: required('ORCHESTRATOR'),
+  observers: new Set(required('OBSERVERS').split(',')),
+  observerNamespace: required('AGENTS_NAMESPACE'),
+  namespace: required('SANDBOX_NAMESPACE'),
   runtimeClass: process.env.RUNTIME_CLASS || undefined,
-  forgejoUrl: requiredEnv('FORGEJO_URL'),
-  repo: requiredEnv('CODE_REPO'),
-  podIp: requiredEnv('POD_IP'),
+  forgejoUrl: required('FORGEJO_URL'),
+  repo: required('CODE_REPO'),
+  podIp: required('POD_IP'),
   ttlSeconds: Number(process.env.TTL_SECONDS ?? DEFAULT_TTL_SECONDS),
-  fetchImage: requiredEnv('FETCH_IMAGE'),
-  buildImage: requiredEnv('BUILD_IMAGE'),
-  buildCommand: requiredEnv('BUILD_COMMAND'),
-  runCommand: requiredEnv('RUN_COMMAND'),
-  npmRegistry: requiredEnv('NPM_REGISTRY'),
+  fetchImage: required('FETCH_IMAGE'),
+  buildImage: required('BUILD_IMAGE'),
+  buildCommand: required('BUILD_COMMAND'),
+  runCommand: required('RUN_COMMAND'),
+  npmRegistry: required('NPM_REGISTRY'),
 };
 // shortcut: tokens live in memory, so a launcher restart fails in-flight fetches; persist them if restarts become common.
 const archiveTokens = new Map<string, { id: string; sha: string }>();
@@ -64,6 +60,8 @@ const KINDS: Record<Kind, string> = {
   policy: `/apis/networking.k8s.io/v1/namespaces/${config.namespace}/networkpolicies`,
 };
 
+const log = logger('launcher');
+let reconciling = false;
 main();
 
 function main(): void {
@@ -71,7 +69,7 @@ function main(): void {
   control.listen(CONTROL_PORT);
   setInterval(() => control.setSecureContext(tlsOptions()), TLS_RELOAD_INTERVAL_MS);
   http.createServer(handleArchive).listen(ARCHIVE_PORT);
-  setInterval(() => reconcile().catch((error: Error) => log('reconcile failed', { error: error.message })), RECONCILE_INTERVAL_MS);
+  setInterval(reconcileOnce, RECONCILE_INTERVAL_MS);
   log('started', { controlPort: CONTROL_PORT, archivePort: ARCHIVE_PORT, orchestrator: config.orchestrator });
 }
 
@@ -126,6 +124,19 @@ async function destroy(id: string) {
   return { id, status: 'destroying' };
 }
 
+// A pass slower than the interval is not overlapped: two passes would act on the same sandbox twice.
+async function reconcileOnce(): Promise<void> {
+  if (reconciling) return;
+  reconciling = true;
+  try {
+    await reconcile();
+  } catch (error) {
+    log('reconcile failed', { error: String(error) });
+  } finally {
+    reconciling = false;
+  }
+}
+
 async function reconcile(): Promise<void> {
   const selector = `?labelSelector=${encodeURIComponent(SANDBOX_LABEL)}`;
   const [claims, jobs, pods] = await Promise.all((['claim', 'job', 'pod'] as const).map((kind) => kube<KubeList>('GET', KINDS[kind] + selector)));
@@ -133,7 +144,8 @@ async function reconcile(): Promise<void> {
   const podsByName = byName(pods.items);
   for (const claim of claims.items) {
     const sandbox = observe(claim, jobsByName, podsByName);
-    await advance(sandbox, nextAction(sandbox, Date.now()));
+    // One sandbox the cluster refuses must not stop the others from advancing.
+    await advance(sandbox, nextAction(sandbox, Date.now())).catch((error: Error) => log('sandbox step failed', { id: sandbox.id, error: error.message }));
   }
 }
 
@@ -217,10 +229,6 @@ function readJson(request: IncomingMessage): Promise<StartRequest> {
   return new Promise((resolve, reject) => collectJson(request, resolve, reject));
 }
 
-function tlsOptions() {
-  return { key: readFileSync(`${TLS_DIR}/tls.key`), cert: readFileSync(`${TLS_DIR}/tls.crt`), ca: readFileSync(`${TLS_DIR}/ca.crt`) };
-}
-
 function reply(response: ServerResponse, status: number, body: object): void {
   if (response.headersSent) {
     response.end();
@@ -228,10 +236,6 @@ function reply(response: ServerResponse, status: number, body: object): void {
   }
   response.writeHead(status, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify(body));
-}
-
-function log(event: string, fields: object = {}): void {
-  console.log(JSON.stringify({ time: new Date().toISOString(), component: 'launcher', event, ...fields }));
 }
 
 function byName(items: KubeObject[]): Map<string, KubeObject> {
@@ -244,10 +248,4 @@ function ignoreMissing(error: HttpError): void {
 
 function httpError(status: number, message: string): HttpError {
   return Object.assign(new Error(message), { status });
-}
-
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`environment variable ${name} is required`);
-  return value;
 }

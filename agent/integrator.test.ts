@@ -19,6 +19,7 @@ test('merges green branches one at a time, refuses stale promotions and reports 
   assert.equal(greet.status, 'merged');
   assert.equal(count.status, 'merged');
   if (greet.status !== 'merged' || count.status !== 'merged') return;
+  assert.equal(greet.sameTree, true);
 
   assert.deepEqual(await promote(repo, greet.candidate), { integration: greet.candidate });
   assert.match(String((await promote(repo, count.candidate) as { error?: string }).error), /integration moved/);
@@ -28,6 +29,7 @@ test('merges green branches one at a time, refuses stale promotions and reports 
   assert.equal(countAgain.status, 'merged');
   if (countAgain.status !== 'merged') return;
   assert.equal(countAgain.base, greet.candidate);
+  assert.equal(countAgain.sameTree, false);
   assert.deepEqual(await promote(repo, countAgain.candidate), { integration: countAgain.candidate });
 
   assert.deepEqual(await mergeFeature(repo, branches.clash), { status: 'conflict', files: ['README.md'] });

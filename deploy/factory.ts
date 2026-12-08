@@ -38,6 +38,8 @@ const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
 const NPM_CACHE_SIZE = '10Gi';
 const DASHBOARD_PORT = 8080;
+const AGENT_RESOURCES = { requests: { cpu: '100m', memory: '256Mi' }, limits: { memory: '2Gi' } };
+const DASHBOARD_RESOURCES = { requests: { cpu: '50m', memory: '128Mi' }, limits: { memory: '1Gi' } };
 const DASHBOARD_DATA_SIZE = '1Gi';
 const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:6.1.2';
 const AGENT_USER_GROUP = 1000;
@@ -155,7 +157,7 @@ function launcher(): void {
   const identity = { apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name: 'launcher', namespace: ns } };
   add(identity);
   const subjects = [{ kind: 'ServiceAccount', name: 'launcher', namespace: ns }];
-  const observers = { apiGroups: ['apps'], resources: ['statefulsets'], resourceNames: ['judge', 'integrator'], verbs: ['get'] };
+  const observers = { apiGroups: ['apps'], resources: ['statefulsets'], resourceNames: ['judge'], verbs: ['get'] };
   add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata: { name: 'launcher-observers', namespace: ns }, rules: [observers] });
   const roleRef = { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'launcher-observers' };
   add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: { name: 'launcher-observers', namespace: ns }, roleRef, subjects });
@@ -178,6 +180,7 @@ function launcher(): void {
     image: config.image,
     imagePullPolicy: 'IfNotPresent',
     command: ['node', 'launcher/launcher.ts'],
+    resources: AGENT_RESOURCES,
     env: launcherEnv(),
     ports: [{ name: 'control', containerPort: AGENT_PORT }, { name: 'archive', containerPort: ARCHIVE_PORT }],
     volumeMounts: [{ name: 'tls', mountPath: '/tls', readOnly: true }],
@@ -190,7 +193,7 @@ function launcherEnv(): Env[] {
   const { sandbox } = config;
   return [
     value('ORCHESTRATOR', 'orchestrator-0'),
-    value('OBSERVERS', 'judge-0,integrator-0'),
+    value('OBSERVERS', 'judge-0'),
     value('FORGEJO_URL', `https://forgejo-0.forgejo.${ns}.svc`),
     value('CODE_REPO', 'factory/code'),
     value('SANDBOX_NAMESPACE', sandboxNs),
@@ -246,13 +249,7 @@ function agents(): void {
 function dashboard(): void {
   if (!config.dashboard) return;
   add(headlessService('dashboard', 'http', DASHBOARD_PORT));
-  const agentPods = { podSelector: {} };
-  add({
-    apiVersion: 'networking.k8s.io/v1',
-    kind: 'NetworkPolicy',
-    metadata: { name: 'dashboard', namespace: ns },
-    spec: { podSelector: { matchLabels: { app: 'dashboard' } }, policyTypes: ['Ingress'], ingress: [{ from: [agentPods], ports: [{ port: DASHBOARD_PORT }] }] },
-  });
+  add(dashboardPolicy());
   const container = {
     name: 'dashboard',
     image: config.dashboard.image,
@@ -260,10 +257,26 @@ function dashboard(): void {
     env: [value('PORT', String(DASHBOARD_PORT)), value('DATA_DIR', '/data')],
     ports: [{ name: 'http', containerPort: DASHBOARD_PORT }],
     readinessProbe: { tcpSocket: { port: 'http' } },
+    resources: DASHBOARD_RESOURCES,
     volumeMounts: [{ name: 'data', mountPath: '/data' }],
   };
   const pod = { automountServiceAccountToken: false, enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers: [container] };
   add(statefulSet('dashboard', 1, pod, DASHBOARD_DATA_SIZE));
+}
+
+// Agents may only send events and read the tuning. Without Cilium there is no HTTP-level rule, so any pod in the
+// namespace can also write the tuning.
+function dashboardPolicy(): object {
+  const metadata = { name: 'dashboard', namespace: ns };
+  const dashboardPods = { matchLabels: { app: 'dashboard' } };
+  if (config.sandbox.egress !== 'cilium') {
+    const ingress = [{ from: [{ podSelector: {} }], ports: [{ port: DASHBOARD_PORT }] }];
+    return { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata, spec: { podSelector: dashboardPods, policyTypes: ['Ingress'], ingress } };
+  }
+  const http = [{ method: 'POST', path: '/api/events' }, { method: 'GET', path: '/api/tuning' }];
+  const toPorts = [{ ports: [{ port: String(DASHBOARD_PORT), protocol: 'TCP' }], rules: { http } }];
+  const ingress = [{ fromEndpoints: [{ matchLabels: { 'k8s:io.kubernetes.pod.namespace': ns } }], toPorts }];
+  return { apiVersion: 'cilium.io/v2', kind: 'CiliumNetworkPolicy', metadata, spec: { endpointSelector: dashboardPods, ingress } };
 }
 
 function dashboardEnv(): Env[] {
@@ -287,6 +300,7 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
     env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...dashboardEnv(), ...env],
     ...(port && { ports: [{ name: port, containerPort: AGENT_PORT }], readinessProbe: { tcpSocket: { port } } }),
     volumeMounts: mounts,
+    resources: AGENT_RESOURCES,
   };
   const pod = { automountServiceAccountToken: false, enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers: [container], volumes };
   add(statefulSet(role, replicas, pod, port ? AGENT_DATA_SIZE : undefined));

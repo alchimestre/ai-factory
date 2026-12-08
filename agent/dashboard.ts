@@ -11,12 +11,12 @@ const POST_TIMEOUT_MS = 5_000;
 const TUNING_TIMEOUT_MS = 2_000;
 const MAX_QUEUED_EVENTS = 2_000;
 const MAX_BATCH_EVENTS = 200;
-const MAX_TEXT_CHARS = 200_000;
+const MAX_TEXT_CHARS = 50_000;
 
-export type EventKind = 'llm' | 'tool' | 'message' | 'diff' | 'status';
-export type FactoryEvent = { time: string; source: string; kind: EventKind; feature?: string; data: Record<string, unknown> };
+type EventKind = 'llm' | 'tool' | 'message' | 'diff' | 'status';
+type FactoryEvent = { time: string; source: string; kind: EventKind; feature?: string; data: Record<string, unknown> };
 export type Role = 'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'advisor';
-export type Tuning = { roles?: Partial<Record<Role, { model?: string }>>; maxRounds?: number };
+type Tuning = { roles?: Partial<Record<Role, { model?: string }>>; maxRounds?: number };
 export type Diff = { branch: string; patch: string };
 
 const queue: FactoryEvent[] = [];
@@ -45,7 +45,7 @@ async function flush(): Promise<void> {
   flushTimer = queue.length > 0 ? setTimeout(flush, FLUSH_DELAY_MS).unref() : undefined;
 }
 
-export function clipped(data: Record<string, unknown>): Record<string, unknown> {
+function clipped(data: Record<string, unknown>): Record<string, unknown> {
   const entries = Object.entries(data).map(([key, value]) => {
     if (typeof value !== 'string' || value.length <= MAX_TEXT_CHARS) return [key, value];
     return [key, `${value.slice(0, MAX_TEXT_CHARS)}\n[cut at ${MAX_TEXT_CHARS} characters of ${value.length}]`];
@@ -71,7 +71,8 @@ export function telemetryExtension(diffOf?: () => Promise<Diff | undefined>) {
         afterTool: async (call, result, api) => {
           const output = (result.output ?? []).flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
           emit('tool', { conversation: api.conversationId, tool: call.name, arguments: JSON.stringify(call.arguments), output, isError: result.isError ?? false });
-          if (diffOf && CHANGING_TOOLS.has(call.name) && !result.isError) await emitDiff(diffOf);
+          // Not awaited: the diff takes several git processes, and the coder's next step must not wait for telemetry.
+          if (diffOf && CHANGING_TOOLS.has(call.name) && !result.isError) scheduleDiff(diffOf);
           return undefined;
         },
       }),
@@ -80,6 +81,22 @@ export function telemetryExtension(diffOf?: () => Promise<Diff | undefined>) {
 }
 
 const CHANGING_TOOLS = new Set(['git_checkout', 'git_merge', 'git_commit', 'write', 'edit', 'delete_file']);
+
+let diffRunning = false;
+let diffWanted = false;
+
+function scheduleDiff(diffOf: () => Promise<Diff | undefined>): void {
+  diffWanted = true;
+  if (diffRunning) return;
+  diffRunning = true;
+  void (async () => {
+    while (diffWanted) {
+      diffWanted = false;
+      await emitDiff(diffOf);
+    }
+    diffRunning = false;
+  })();
+}
 
 async function emitDiff(diffOf: () => Promise<Diff | undefined>): Promise<void> {
   try {

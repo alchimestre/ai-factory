@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { TLS_DIR } from '../agent/service.ts';
 import { Agent, setGlobalDispatcher } from 'undici';
 
-const TLS_DIR = '/tls';
 const USAGE_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 
 export type Totals = Record<(typeof USAGE_FIELDS)[number] | 'cost', number>;

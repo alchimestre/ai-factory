@@ -51,6 +51,7 @@ test('build feedback carries the log of the failed phase', () => {
   assert.match(buildFeedback(failedBuild), /build phase failed[\s\S]*npm ERR! missing script/);
   const crashedRun = { ...failedBuild, phases: { fetch: 'succeeded', build: 'succeeded', run: 'failed' } };
   assert.match(buildFeedback(crashedRun), /exited with an error/);
+  assert.throws(() => buildFeedback({ ...failedBuild, phases: { fetch: 'failed' } }), /could not fetch the commit/);
 });
 
 test('a rework request repeats the brief before the feedback', () => {
@@ -61,25 +62,26 @@ test('a rework request repeats the brief before the feedback', () => {
 const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' };
 const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
 
-// A fake integrator and launcher: every merge succeeds, promotes, and gets the candidate's ready sandbox.
-function integratingFactory(conflicts: string[] = []) {
+// A fake integrator and launcher: every merge succeeds and gets a ready sandbox; `stalePromotions` are refused first.
+function integratingFactory({ conflicts = [] as string[], sameTree = false, stalePromotions = 0 } = {}) {
   const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
   const built: string[] = [];
   const destroyed: string[] = [];
-  const merged = new Set<string>();
+  const integrated = new Set<string>();
   let head = 0;
+  let refusals = stalePromotions;
   Object.assign(factory, {
     call: async (_base: string, path: string, init?: { body?: string }) => {
       const body = JSON.parse(init?.body ?? '{}');
-      if (path === '/merges') {
-        if (conflicts.includes(body.feature)) return { status: 'conflict', files: ['server.js'] };
-        if (merged.has(body.sha)) return { status: 'already integrated', integration: String(head).repeat(40) };
-        merged.add(body.sha);
-        head += 1;
-        return { status: 'merged', candidate: String(head).repeat(40) };
+      if (path === '/promotions') {
+        if (refusals-- > 0) return { error: 'integration moved past the base; merge again' };
+        return { integration: body.candidate };
       }
-      if (path === '/promotions') return { integration: body.candidate };
-      return { id: path.split('/').at(-1), status: destroyed.includes(path.split('/').at(-1) ?? '') ? 'destroying' : 'ready' };
+      if (conflicts.includes(body.feature)) return { status: 'conflict', files: ['server.js'] };
+      if (integrated.has(body.sha)) return { status: 'already integrated', integration: String(head).repeat(40) };
+      if (refusals === 0) integrated.add(body.sha);
+      head += 1;
+      return { status: 'merged', candidate: String(head).repeat(40), sameTree };
     },
     runSandbox: async (sha: string) => {
       built.push(sha);
@@ -93,18 +95,43 @@ function integratingFactory(conflicts: string[] = []) {
   return { factory, built, destroyed };
 }
 
-test('a recheck of an unchanged integration head judges a fresh sandbox, not one an earlier judgement left state in', async () => {
+const GREET = { feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA };
+const TODOS = { feature: 'todos', branch: 'agents/coder-1/todos', sha: NEW_SHA };
+
+test('a merge that changes the delivered code is built before it is promoted, and its sandbox is destroyed', async () => {
   const { factory, built, destroyed } = integratingFactory();
-  await factory.integrate([{ feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA }]);
+  const merged = await factory.merge([GREET]);
+  assert.equal(merged.head, '1'.repeat(40));
+  assert.deepEqual(built, ['1'.repeat(40)]);
   assert.deepEqual(destroyed, ['sb-1']);
-  const recheck = await factory.integrate([{ feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA }]);
-  assert.match(recheck.text, /greet: pass/);
-  assert.deepEqual(built, ['1'.repeat(40), '1'.repeat(40)]);
-  assert.deepEqual(destroyed, ['sb-1', 'sb-1']);
+});
+
+test('a merge that leaves the delivered code unchanged is promoted without another build', async () => {
+  const { factory, built } = integratingFactory({ sameTree: true });
+  const merged = await factory.merge([GREET]);
+  assert.deepEqual(merged.integrated, ['greet']);
+  assert.deepEqual(built, []);
+});
+
+test('a candidate that integration moved past is merged again', async () => {
+  const { factory } = integratingFactory({ sameTree: true, stalePromotions: 1 });
+  const merged = await factory.merge([GREET]);
+  assert.equal(merged.head, '2'.repeat(40));
+  const stuck = await integratingFactory({ sameTree: true, stalePromotions: 3 }).factory.merge([GREET]);
+  assert.match(stuck.lines[0], /did not move after 3 merges/);
+  assert.equal(stuck.head, undefined);
+});
+
+test('each integrated feature is judged on its own fresh sandbox of the final head', async () => {
+  const { factory, built, destroyed } = integratingFactory({ sameTree: true });
+  const integration = await factory.integrate([GREET, TODOS]);
+  assert.match(integration.text, /greet: pass[\s\S]*todos: pass/);
+  assert.deepEqual(built, ['2'.repeat(40), '2'.repeat(40)]);
+  assert.deepEqual(destroyed, ['sb-2', 'sb-2']);
 });
 
 test('a conflicting merge leaves integration alone and returns rework for the coder', async () => {
-  const { factory } = integratingFactory(['todos']);
+  const { factory } = integratingFactory({ conflicts: ['todos'] });
   const integration = await factory.integrate([{ feature: 'todos', branch: 'agents/coder-1/todos', sha: NEW_SHA }]);
   assert.match(integration.text, /todos: conflicts with integration in server\.js/);
   assert.match(integration.rework.todos, /git_merge[\s\S]*server\.js|server\.js[\s\S]*git_merge/);

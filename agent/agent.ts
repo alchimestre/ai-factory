@@ -8,19 +8,17 @@ import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
-import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
+import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
 import { advisorExtension } from './advisor.ts';
 import { coderEnv, coderExtension, workingDiff } from './coder.ts';
 import { emit, telemetryExtension, tunedModel, type Role } from './dashboard.ts';
 import { contextCapTokens, parseModelSpec } from './model.ts';
 import { CoderPool, orchestratorExtension } from './orchestrator.ts';
+import { HTTP_NOT_FOUND, HTTP_OK, logger, required, tlsOptions } from './service.ts';
 
 const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
-const HTTP_OK = 200;
-const HTTP_NOT_FOUND = 404;
-const TLS_DIR = '/tls';
 const DATA_DIR = '/data';
 const PROMPT_DIR = '/prompts';
 const MAX_TOOL_ROUNDS = 200;
@@ -29,6 +27,7 @@ const context = BACKGROUND_CONTEXT;
 
 const podName = required('POD_NAME');
 const role = podName.replace(/-\d+$/, '');
+const log = logger(role);
 const callerPattern = new RegExp(`^(${required('CALLERS').split(',').join('|')})-\\d+$`);
 const model = parseModelSpec(required('MODEL'));
 const models = builtinModels();
@@ -71,8 +70,8 @@ const peerAgent = {
 };
 const root = await harness.root(context, { agent });
 const a2a = a2aHttpHandler(
-  createDurableA2A({ harness, card: agentCard(), conversation: conversationFor }),
-  { authenticate: callerOf },
+  createDurableA2A({ harness, card: agentCard(), conversation: conversationFor, documents: true }),
+  { authenticate: callerOf, maxBodyBytes: A2A_DOCUMENT_MAX_BODY_BYTES },
 );
 const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, serve);
 server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL'), contextTokens }));
@@ -125,7 +124,7 @@ function agentCard(): AgentCard {
       { url: `https://${podName}.${role}.${required('NAMESPACE')}.svc:${A2A_PORT}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
     ],
     capabilities: { streaming: true },
-    defaultInputModes: ['text/plain'],
+    defaultInputModes: ['text/plain', 'text/markdown'],
     defaultOutputModes: ['text/plain'],
     skills: [{ id: role, name: role, description: `Work as the factory's ${role}`, tags: [role] }],
   });
@@ -137,22 +136,12 @@ function setOutboundDispatcher(): void {
   setGlobalDispatcher(new Agent({ connect: { key, cert, ca: [...rootCertificates, ca.toString('utf8')] } }));
 }
 
-function tlsOptions() {
-  return { key: readFileSync(`${TLS_DIR}/tls.key`), cert: readFileSync(`${TLS_DIR}/tls.crt`), ca: readFileSync(`${TLS_DIR}/ca.crt`) };
-}
-
 async function shutdown(): Promise<void> {
   log('stopping');
   server.closeAllConnections();
   server.close();
   await harness.close(context);
   process.exit(0);
-}
-
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
 }
 
 function coderPool(variable: string): CoderPool {
@@ -171,13 +160,10 @@ function peersFromEnv() {
   };
 }
 
-// The dashboard gets every field; the log keeps a copy without model-written text.
+// Model-written findings stay out of both: the reviewer's own llm event shows them on the dashboard.
 function report(event: string, fields: object = {}): void {
-  const { findings, ...loggable } = fields as { findings?: string };
-  emit('status', { event, ...fields }, (fields as { feature?: string }).feature);
-  log(event, findings === undefined ? loggable : { ...loggable, findings: `${findings.length} characters, on the dashboard` });
-}
-
-function log(event: string, fields: object = {}): void {
-  console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
+  const { findings, ...rest } = fields as { findings?: string; feature?: string };
+  const shown = findings === undefined ? rest : { ...rest, findings: `${findings.length} characters, in the reviewer's llm event` };
+  emit('status', { event, ...shown }, rest.feature);
+  log(event, shown);
 }

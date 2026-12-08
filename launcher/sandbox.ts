@@ -1,5 +1,6 @@
 export const SANDBOX_LABEL = 'factory.example/sandbox';
-export const APP_PORT = 8080;
+const APP_PORT = 8080;
+const SANDBOX_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
 
 const ANNOTATION_PREFIX = 'factory.example/';
 const SHA_PREFIX_LENGTH = 12;
@@ -13,8 +14,8 @@ const BUILD_LOG_FILE = '/tmp/build.log';
 // Kubernetes truncates a termination message at 4096 bytes.
 const BUILD_LOG_TAIL_BYTES = 4000;
 
-export type PhaseState = 'running' | 'succeeded' | 'failed';
-export type RunState = 'starting' | 'ready' | 'none' | 'failed';
+type PhaseState = 'running' | 'succeeded' | 'failed';
+type RunState = 'starting' | 'ready' | 'none' | 'failed';
 export type Action = 'fetch' | 'build' | 'run' | 'destroy' | null;
 export type Status = 'fetching' | 'building' | 'starting' | 'ready' | 'built' | 'failed' | 'destroying';
 
@@ -30,8 +31,6 @@ export interface Sandbox {
 }
 
 export interface SandboxConfig {
-  namespace: string;
-  observerNamespace: string;
   runtimeClass?: string;
   fetchImage: string;
   buildImage: string;
@@ -236,7 +235,7 @@ function sandboxPodSpec(container: object, volumes: object[], { runtimeClass }: 
     enableServiceLinks: false,
     restartPolicy: 'Never',
     volumes,
-    containers: [container],
+    containers: [{ ...container, resources: SANDBOX_RESOURCES }],
   };
 }
 

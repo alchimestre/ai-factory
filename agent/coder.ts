@@ -9,12 +9,14 @@ import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { obj, opt, str } from '@earendil-works/pi-schema';
+import { SendMessageRequest } from '@a2a-js/sdk';
+import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
+import { TLS_DIR } from './service.ts';
 import { emit, type Diff } from './dashboard.ts';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
-const TLS_DIR = '/tls';
 export const INTEGRATION = 'integration';
 export const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const GIT_TIMEOUT_MS = 120_000;
@@ -174,11 +176,25 @@ export async function askAgent(url: string, messageId: string, text: string): Pr
   const peer = new URL(url).hostname.split('.')[0];
   emit('message', { to: peer, messageId, text });
   const client = await connectAgent(url);
-  const response = await sendText(client, text, { messageId });
+  const response = await sendMessage(client, text, messageId);
   const result = isTask(response) ? await waitForTask(client, response.id) : response;
   const reply = textOf(result);
-  emit('message', { from: peer, messageId, text: reply });
+  // The peer's own llm event holds the whole reply.
+  emit('message', { from: peer, messageId, text: reply.slice(0, REPLY_PREVIEW_CHARS), characters: reply.length });
   return reply;
+}
+
+const A2A_TEXT_BYTES = 8_192;
+const REPLY_PREVIEW_CHARS = 500;
+const LONG_MESSAGE_CAPTION = 'This request is too long for a text message, so it is the attached document message.md. '
+  + 'It comes from the same sender as this line: read it and act on it exactly as you would on a text message.';
+
+// A2A text parts stop at 8192 bytes; a longer brief, rework request or specification travels as one inline document.
+export function sendMessage(client: Client, text: string, messageId: string) {
+  if (Buffer.byteLength(text) <= A2A_TEXT_BYTES) return sendText(client, text, { messageId });
+  const document = { raw: Buffer.from(text).toString('base64'), mediaType: 'text/markdown', filename: 'message.md' };
+  const message = { messageId, role: 'ROLE_USER', parts: [{ text: LONG_MESSAGE_CAPTION, mediaType: 'text/plain' }, document] };
+  return client.sendMessage(SendMessageRequest.fromJSON({ message, configuration: { returnImmediately: true } }));
 }
 
 // The checked-out branch against where it left integration, committed or not, new files included.
@@ -190,7 +206,8 @@ export async function workingDiff(podName: string): Promise<Diff | undefined> {
   if (!AGENT_BRANCH.test(branch)) return undefined;
   const upstream = await git(['branch', '--remotes', '--list', `origin/${INTEGRATION}`]) ? `origin/${INTEGRATION}` : 'origin/main';
   const base = await git(['merge-base', 'HEAD', upstream]);
-  const tracked = await git(['diff', '--no-color', base]);
+  // Without the flag a diff refreshes the index under a lock, and the coder's own git call beside it fails.
+  const tracked = await git(['--no-optional-locks', 'diff', '--no-color', base]);
   const untracked = (await git(['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
   const added = await Promise.all(untracked.map((file) => newFileDiff(podName, file)));
   return { branch, patch: [tracked, ...added].filter(Boolean).join('\n') };
