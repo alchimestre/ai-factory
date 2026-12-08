@@ -1,0 +1,1 @@
+{"behaviour": "applies precedence and parentheses", "request": {"method": "POST", "path": "/eval", "headers": {"Content-Type": "application/json"}, "body": "{\"expr\": \"2 + 3 * (4 - 1) / 2\"}"}, "expect": "Status 200 and a JSON body whose value is 6.5"}

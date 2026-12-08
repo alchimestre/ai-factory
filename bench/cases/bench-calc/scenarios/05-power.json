@@ -1,0 +1,1 @@
+{"behaviour": "refuses the power operator", "request": {"method": "POST", "path": "/eval", "headers": {"Content-Type": "application/json"}, "body": "{\"expr\": \"2 ** 3\"}"}, "expect": "Status 400 and a JSON body with an error; no value"}

@@ -1,0 +1,1 @@
+{"behaviour": "replays a repeated idempotency key", "request": {"method": "POST", "path": "/reservations", "headers": {"Content-Type": "application/json", "Idempotency-Key": "k1"}, "body": "{\"sku\": \"WIDGET-1\", \"quantity\": 3}"}, "expect": "Status 201 and a JSON body with id \"r1\" (the same reservation, not r2), sku WIDGET-1 and quantity 3"}

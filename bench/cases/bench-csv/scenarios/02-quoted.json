@@ -1,0 +1,1 @@
+{"behaviour": "keeps quoted commas and escaped quotes", "request": {"method": "POST", "path": "/csv", "headers": {"Content-Type": "text/csv"}, "body": "name,quote\r\n\"Lovelace, Ada\",\"She said \"\"hi\"\"\"\r\n"}, "expect": "Status 200 and a JSON array with one object whose name is \"Lovelace, Ada\" and whose quote is She said \"hi\" with the double quotes included"}

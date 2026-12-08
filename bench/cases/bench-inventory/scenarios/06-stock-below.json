@@ -1,0 +1,1 @@
+{"behaviour": "refuses stock below the reserved quantity", "request": {"method": "PUT", "path": "/items/WIDGET-1", "headers": {"Content-Type": "application/json"}, "body": "{\"stock\": 2}"}, "expect": "Status 409 and a JSON body with an error"}

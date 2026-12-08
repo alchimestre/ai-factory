@@ -1,0 +1,1 @@
+{"behaviour": "creates an item", "request": {"method": "PUT", "path": "/items/WIDGET-1", "headers": {"Content-Type": "application/json"}, "body": "{\"stock\": 5}"}, "expect": "Status 200 and a JSON body with sku WIDGET-1, stock 5, reserved 0 and available 5"}

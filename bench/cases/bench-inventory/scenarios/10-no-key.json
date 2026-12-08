@@ -1,0 +1,1 @@
+{"behaviour": "requires an idempotency key", "request": {"method": "POST", "path": "/reservations", "headers": {"Content-Type": "application/json"}, "body": "{\"sku\": \"WIDGET-1\", \"quantity\": 1}"}, "expect": "Status 400 and a JSON body with an error"}

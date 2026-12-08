@@ -1,0 +1,1 @@
+{"behaviour": "keeps a line break inside quotes", "request": {"method": "POST", "path": "/csv", "headers": {"Content-Type": "text/csv"}, "body": "id,note\n1,\"line one\nline two\""}, "expect": "Status 200 and a JSON array with exactly one object: id \"1\" and a note containing \"line one\", a newline, then \"line two\""}

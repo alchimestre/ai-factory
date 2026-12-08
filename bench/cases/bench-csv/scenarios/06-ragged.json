@@ -1,0 +1,1 @@
+{"behaviour": "names the ragged row", "request": {"method": "POST", "path": "/csv", "headers": {"Content-Type": "text/csv"}, "body": "a,b\n1,2\n3\n"}, "expect": "Status 422 and a JSON error saying row 2 has 1 fields, expected 2"}

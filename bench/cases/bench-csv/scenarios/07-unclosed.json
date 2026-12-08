@@ -1,0 +1,1 @@
+{"behaviour": "refuses an unclosed quote", "request": {"method": "POST", "path": "/csv", "headers": {"Content-Type": "text/csv"}, "body": "a,b\n\"1,2\n"}, "expect": "Status 400 and a JSON body with an error"}

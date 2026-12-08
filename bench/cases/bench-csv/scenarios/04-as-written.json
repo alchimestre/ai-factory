@@ -1,0 +1,1 @@
+{"behaviour": "keeps values as written", "request": {"method": "POST", "path": "/csv", "headers": {"Content-Type": "text/csv"}, "body": "zip\n007\n"}, "expect": "Status 200 and the JSON array [{\"zip\": \"007\"}], with the leading zeros kept"}

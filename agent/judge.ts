@@ -79,7 +79,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
-async function judgeScenarios(scenarios: Scenario[], address: string, classifier: Classifier) {
+export async function judgeScenarios(scenarios: Scenario[], address: string, classifier: Classifier) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
   for (const scenario of scenarios) {
     const observed = await send(address, scenario.request);
@@ -120,7 +120,7 @@ async function decide(scenario: Scenario, observed: Observed, classifier: Classi
   return outcomeOf(answer.probability);
 }
 
-function classifierFromEnv(): Classifier {
+export function classifierFromEnv(): Classifier {
   const { provider, modelId } = parseModelSpec(required('MODEL'));
   const classifier = models.getModelOfType('classifier', provider, modelId);
   if (!classifier) throw new Error(`no classifier model ${provider}/${modelId}`);

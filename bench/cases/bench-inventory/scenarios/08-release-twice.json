@@ -1,0 +1,1 @@
+{"behaviour": "refuses releasing twice", "request": {"method": "DELETE", "path": "/reservations/r1"}, "expect": "Status 404"}

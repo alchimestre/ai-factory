@@ -1,0 +1,1 @@
+{"behaviour": "converts records to objects keyed by the header", "request": {"method": "POST", "path": "/csv", "headers": {"Content-Type": "text/csv"}, "body": "name,age\nAda,36\nAlan,41\n"}, "expect": "Status 200 and the JSON array [{\"name\": \"Ada\", \"age\": \"36\"}, {\"name\": \"Alan\", \"age\": \"41\"}], with the ages as strings"}

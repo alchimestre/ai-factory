@@ -1,0 +1,1 @@
+{"behaviour": "refuses unbalanced parentheses", "request": {"method": "POST", "path": "/eval", "headers": {"Content-Type": "application/json"}, "body": "{\"expr\": \"(1 + 2\"}"}, "expect": "Status 400 and a JSON body with an error"}

@@ -32,7 +32,7 @@ async function runCase(caseName: string, rep: number) {
   const factoryError = delivery.rounds === 0 || delivery.text.startsWith('Stopped: the judge could not check');
   const seconds = Math.round((Date.now() - started) / 1000);
   const usage = spentBetween(before, await usageOf(peers.coderUrl));
-  return { label, case: caseName, rep, feature, factoryError, delivered: delivery.delivered, rounds: delivery.rounds, seconds, usage, outcome: delivery.text.split('\n')[0] };
+  return { label, case: caseName, rep, feature, factoryError, delivered: delivery.delivered, rounds: delivery.rounds, seconds, usage, outcome: delivery.text };
 }
 
 function required(name: string): string {

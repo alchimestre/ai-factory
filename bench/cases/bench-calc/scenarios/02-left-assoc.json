@@ -1,0 +1,1 @@
+{"behaviour": "groups equal-precedence operators left to right", "request": {"method": "POST", "path": "/eval", "headers": {"Content-Type": "application/json"}, "body": "{\"expr\": \"8 / 4 / 2 - 10 - 4\"}"}, "expect": "Status 200 and a JSON body whose value is -13"}

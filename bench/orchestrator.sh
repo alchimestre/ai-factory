@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Usage: bench/orchestrator.sh <results.jsonl> <reps> <coder-model> <orchestrator-model>...
-# Sends bench/specs/toolbox/spec.md to the orchestrator once per rep for each orchestrator model, with one fixed coder.
+# Usage: bench/orchestrator.sh <spec> <results.jsonl> <reps> <coder-model> <orchestrator-model>...
+# Sends bench/specs/<spec>/spec.md to the orchestrator once per rep for each orchestrator model, with one fixed coder.
 # Each run gets fresh feature names, so no branch or scenario set is reused.
 set -euo pipefail
-results=$1 reps=$2 coder_model=$3
-shift 3
-spec_dir="$(dirname "$0")/specs/toolbox"
+spec_dir="$(dirname "$0")/specs/$1"
+results=$2 reps=$3 coder_model=$4
+shift 4
 kubectl -n agents set env statefulset/coder "MODEL=$coder_model"
 kubectl -n agents rollout status statefulset/coder --timeout=300s
 "$(dirname "$0")/wait-reachable.sh" orchestrator-0 coder-0
@@ -23,7 +23,7 @@ for model in "$@"; do
     since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     run_result=$(sed "s/{{RUN}}/$run/g" "$spec_dir/spec.md" | kubectl -n agents exec -i operator-0 -- node bench/orchestrator.ts)
     events=$(kubectl -n agents logs orchestrator-0 --since-time="$since" | grep -F -- "-$run" | jq -sc '[.[] | select(.event == "delivered" or .event == "delivery failed")]')
-    feature_count=$(find "$spec_dir/scenarios" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+    feature_count=$(find -L "$spec_dir/scenarios" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
     jq -nc --arg label "$label" --arg coder "$coder_model" --argjson rep "$rep" --arg run "$run" --argjson features "$feature_count" \
       --argjson result "$run_result" --argjson events "$events" \
       '{label: $label, coder: $coder, rep: $rep, run: $run, features: $features,
