@@ -2,7 +2,9 @@
   "name": "ai-factory",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "check": "tsc",
     "test": "node --test launcher/"
@@ -10,5 +12,15 @@
   "devDependencies": {
     "@types/node": "24.19.4",
     "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
+    "@earendil-works/chord": "1.5.2",
+    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@earendil-works/pi-durable": "1.5.2",
+    "@leocavalcante/pi-a2a": "0.5.1",
+    "typebox": "1.4.8",
+    "undici": "7.30.5"
   }
 }
