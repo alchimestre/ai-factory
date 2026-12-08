@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
+import { currentTuning } from './dashboard.ts';
 import type { Review } from './reviewer.ts';
 
 const MAX_ROUNDS = 3;
@@ -21,7 +22,7 @@ export type Peers = {
 };
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
-type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
+type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
@@ -51,7 +52,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds. `
+      + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds unless tuned. `
       + 'A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
@@ -139,7 +140,9 @@ export class Factory {
     const { feature, brief, scenarioSet, startFrom } = work;
     const branch = `agents/${podOf(coderUrl)}/${feature}`;
     let previousSha: string | undefined;
-    for (let round = 1; round <= MAX_ROUNDS; round++) {
+    const { maxRounds } = await currentTuning();
+    const rounds = Number.isInteger(maxRounds) && maxRounds! >= 1 ? maxRounds! : MAX_ROUNDS;
+    for (let round = 1; round <= rounds; round++) {
       const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
       const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, request);
@@ -155,7 +158,7 @@ export class Factory {
       if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
       feedback = result.feedback;
     }
-    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
+    return { delivered: false, rounds, text: `Not delivered after ${rounds} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<Checked> {
@@ -329,8 +332,9 @@ export function coderRequest(feature: string, brief: string, feedback: string, s
 
 export function buildFeedback(sandbox: Sandbox): string {
   const failedPhase = Object.entries(sandbox.phases).find(([, state]) => state === 'failed')?.[0] ?? 'unknown';
-  if (failedPhase === 'run') return 'The build and tests passed, but the app exited with an error when started.';
-  return `The ${failedPhase} phase failed. The end of its log:\n\n${sandbox.buildLog ?? '(no log)'}`;
+  const log = sandbox.failureLog ?? '(no log)';
+  if (failedPhase === 'run') return `The build and tests passed, but the app exited with an error when started. The end of its output:\n\n${log}`;
+  return `The ${failedPhase} phase failed. The end of its log:\n\n${log}`;
 }
 
 export function lastSha(reply: string): string | undefined {

@@ -1,0 +1,8 @@
+{
+  "behaviour": "records changes as tuned events",
+  "request": {
+    "method": "GET",
+    "path": "/api/events?source=dashboard&kind=status"
+  },
+  "expect": "Status 200 and JSON events list with exactly three events from source dashboard, kind status, each with data event \"tuned\"; the last one has data tuning maxRounds 5"
+}

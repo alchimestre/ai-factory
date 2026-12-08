@@ -1,0 +1,8 @@
+{
+  "behaviour": "lists the branch with per-file counts",
+  "request": {
+    "method": "GET",
+    "path": "/api/diffs"
+  },
+  "expect": "Status 200 and JSON {\"diffs\": [...]} including branch \"agents/relay-9/epsilon\" with source relay-9, feature \"epsilon\" and files lib/a.js (added 2, removed 1) and notes.md (added 1, removed 0)"
+}

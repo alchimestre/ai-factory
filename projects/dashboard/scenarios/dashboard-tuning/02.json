@@ -1,0 +1,12 @@
+{
+  "behaviour": "merges a valid change",
+  "request": {
+    "method": "PUT",
+    "path": "/api/tuning",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"roles\": {\"coder\": {\"model\": \"anthropic/claude-sonnet-5-5:high\"}}, \"maxRounds\": 5}"
+  },
+  "expect": "Status 200 and JSON {\"roles\": {\"coder\": {\"model\": \"anthropic/claude-sonnet-5-5:high\"}}, \"maxRounds\": 5}"
+}

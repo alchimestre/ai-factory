@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { askModel } from './advisor.ts';
+import { tunedModel } from './dashboard.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
 import { parseModelSpec, type ModelSpec } from './model.ts';
@@ -43,9 +44,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   }
   const diff = await serialized(() => diffOf(repo, sha));
   const earlier = previous ? `\n\nPREVIOUS REVIEW:\n${previous}` : '';
-  const answer = await askModel(builtinModels(), model, instructions, `BRIEF:\n${brief}${earlier}\n\nDIFF:\n${diff}`);
+  const models = builtinModels();
+  const answer = await askModel(models, await tunedModel('reviewer', model, models), instructions, `BRIEF:\n${brief}${earlier}\n\nDIFF:\n${diff}`, 'reviewer');
   const review: Review = 'error' in answer ? { error: `the review model did not answer: ${answer.error}` } : verdictOf(answer.text);
-  log('review', { caller, feature, sha, ...review });
+  log('review', { caller, feature, sha, ...('approved' in review ? { approved: review.approved } : review) });
   reply(response, HTTP_OK, review);
 }
 

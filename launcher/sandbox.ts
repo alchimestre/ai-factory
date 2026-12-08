@@ -110,9 +110,11 @@ export function podState(pod: KubeObject | undefined): RunState | undefined {
   return ready ? 'ready' : 'starting';
 }
 
-export function buildLog(pods: KubeObject[]): string | undefined {
-  const build = pods.find((pod) => pod.metadata.labels?.phase === 'build');
-  return build?.status?.containerStatuses?.[0]?.state?.terminated?.message;
+// The end of the failed phase's log: the build's tail, or the app's last output when it exits at start.
+export function failureLog(pods: KubeObject[], phases: Record<string, string | undefined>): string | undefined {
+  const failed = Object.entries(phases).find(([, state]) => state === 'failed')?.[0];
+  const pod = pods.find((candidate) => candidate.metadata.labels?.phase === failed);
+  return pod?.status?.containerStatuses?.[0]?.state?.terminated?.message;
 }
 
 export function workClaim(id: string, sha: string, observer: string, expiresAt: number) {
@@ -168,6 +170,7 @@ export function runPod(id: string, config: SandboxConfig) {
     env: [{ name: 'PORT', value: String(APP_PORT) }],
     ports: [{ containerPort: APP_PORT }],
     readinessProbe: { tcpSocket: { port: APP_PORT } },
+    terminationMessagePolicy: 'FallbackToLogsOnError',
     volumeMounts: [
       { name: 'work', mountPath: WORK_DIR, readOnly: true },
       { name: 'tmp', mountPath: '/tmp' },

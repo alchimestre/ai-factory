@@ -10,6 +10,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
+import { emit, type Diff } from './dashboard.ts';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
@@ -170,10 +171,38 @@ async function coderOf(git: (cwd: string, args: string[]) => Promise<string>, fe
 
 // The agent dedupes on messageId, so a replayed call with the same id resumes the same task.
 export async function askAgent(url: string, messageId: string, text: string): Promise<string> {
+  const peer = new URL(url).hostname.split('.')[0];
+  emit('message', { to: peer, messageId, text });
   const client = await connectAgent(url);
   const response = await sendText(client, text, { messageId });
   const result = isTask(response) ? await waitForTask(client, response.id) : response;
-  return textOf(result);
+  const reply = textOf(result);
+  emit('message', { from: peer, messageId, text: reply });
+  return reply;
+}
+
+// The checked-out branch against where it left integration, committed or not, new files included.
+// Read-only on the index: a peer's question may run git beside this coder's own work.
+export async function workingDiff(podName: string): Promise<Diff | undefined> {
+  if (!(await isRepository(WORK_DIR))) return undefined;
+  const git = (args: string[]) => runGit(podName, WORK_DIR, args);
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (!AGENT_BRANCH.test(branch)) return undefined;
+  const upstream = await git(['branch', '--remotes', '--list', `origin/${INTEGRATION}`]) ? `origin/${INTEGRATION}` : 'origin/main';
+  const base = await git(['merge-base', 'HEAD', upstream]);
+  const tracked = await git(['diff', '--no-color', base]);
+  const untracked = (await git(['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
+  const added = await Promise.all(untracked.map((file) => newFileDiff(podName, file)));
+  return { branch, patch: [tracked, ...added].filter(Boolean).join('\n') };
+}
+
+// `git diff --no-index` exits 1 when the files differ, which execFile reports as an error carrying the diff.
+async function newFileDiff(podName: string, file: string): Promise<string> {
+  try {
+    return await runGit(podName, WORK_DIR, ['diff', '--no-color', '--no-index', '/dev/null', file]);
+  } catch (error) {
+    return String((error as { stdout?: string }).stdout ?? '').trim();
+  }
 }
 
 export function coderEnv(): WorkDirEnv {

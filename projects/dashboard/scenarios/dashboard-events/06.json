@@ -1,0 +1,8 @@
+{
+  "behaviour": "lists stored events of a source with ids",
+  "request": {
+    "method": "GET",
+    "path": "/api/events?source=scout-71"
+  },
+  "expect": "Status 200 and JSON {\"events\": [...]} with exactly two events, both from scout-71, in increasing id order: first the llm event with data text \"first answer\" and feature alpha, then the tool event. Each has an integer id."
+}

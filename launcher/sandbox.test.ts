@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, sandboxStatus, jobState, podState, buildLog } from './sandbox.ts';
+import { nextAction, sandboxStatus, jobState, podState, failureLog } from './sandbox.ts';
 import type { KubeObject, Sandbox } from './sandbox.ts';
 
 const NOW = 1_000;
@@ -44,11 +44,12 @@ test('a run phase that exits cleanly means the repository builds but serves noth
   assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'succeeded', run: 'none' }), 'built');
 });
 
-test('a failed build is reported as failed, with its log', () => {
+test('a failed phase is reported with its log', () => {
   assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'failed' }), 'failed');
-  const terminated = { state: { terminated: { message: 'not ok 1 - greet' } } };
-  const build: KubeObject = { metadata: { name: 'b', labels: { phase: 'build' } }, status: { containerStatuses: [terminated] } };
-  const fetch: KubeObject = { metadata: { name: 'f', labels: { phase: 'fetch' } }, status: { containerStatuses: [terminated] } };
-  assert.equal(buildLog([fetch, build]), 'not ok 1 - greet');
-  assert.equal(buildLog([fetch]), undefined);
+  const terminated = (message: string) => ({ state: { terminated: { message } } });
+  const build: KubeObject = { metadata: { name: 'b', labels: { phase: 'build' } }, status: { containerStatuses: [terminated('not ok 1 - greet')] } };
+  const run: KubeObject = { metadata: { name: 'r', labels: { phase: 'run' } }, status: { containerStatuses: [terminated('Error: Cannot find module')] } };
+  assert.equal(failureLog([build, run], { build: 'failed' }), 'not ok 1 - greet');
+  assert.equal(failureLog([build, run], { build: 'succeeded', run: 'failed' }), 'Error: Cannot find module');
+  assert.equal(failureLog([build, run], { build: 'succeeded', run: 'ready' }), undefined);
 });

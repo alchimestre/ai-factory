@@ -47,7 +47,7 @@ test('a failed round goes back to the same coder with the feedback, on its own b
 });
 
 test('build feedback carries the log of the failed phase', () => {
-  const failedBuild = { id: 'sb', status: 'failed', address: '', phases: { fetch: 'succeeded', build: 'failed' }, buildLog: 'npm ERR! missing script' };
+  const failedBuild = { id: 'sb', status: 'failed', address: '', phases: { fetch: 'succeeded', build: 'failed' }, failureLog: 'npm ERR! missing script' };
   assert.match(buildFeedback(failedBuild), /build phase failed[\s\S]*npm ERR! missing script/);
   const crashedRun = { ...failedBuild, phases: { fetch: 'succeeded', build: 'succeeded', run: 'failed' } };
   assert.match(buildFeedback(crashedRun), /exited with an error/);

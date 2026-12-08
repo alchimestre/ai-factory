@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { outcomeOf, parseScenario, summarise } from './judge.ts';
+import { fittedResponse, outcomeOf, parseScenario, summarise } from './judge.ts';
 
 test('a failed behaviour fails the verdict even when another is unsure', () => {
   const verdict = summarise([
@@ -21,4 +21,14 @@ test('a scenario needs a behaviour, an expectation and an absolute path', () => 
   const scenario = { behaviour: 'greets by name', request: { path: '/greet?name=Ada' }, expect: 'Hello, Ada!' };
   assert.deepEqual(parseScenario('a.json', JSON.stringify(scenario)), scenario);
   assert.throws(() => parseScenario('b.json', JSON.stringify({ ...scenario, request: { path: 'greet' } })), /b\.json/);
+});
+
+test('a long response body is cut so the classifier text stays under its limit', () => {
+  const scenario = { behaviour: 'lists events', request: { path: '/api/events' }, expect: 'Status 200 and the events' };
+  const body = '"é\n'.repeat(3_000);
+  const fitted = fittedResponse(scenario, { status: 200, contentType: 'application/json', body });
+  assert.ok(Buffer.byteLength(JSON.stringify({ request: scenario.request, response: fitted, expected: scenario.expect })) <= 8_192 - 512);
+  assert.ok(body.startsWith(fitted.body) && fitted.body.length > 0);
+  const short = { status: 200, contentType: 'text/plain', body: 'ok' };
+  assert.equal(fittedResponse(scenario, short), short);
 });

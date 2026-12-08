@@ -1,0 +1,8 @@
+{
+  "behaviour": "starts with the default tuning",
+  "request": {
+    "method": "GET",
+    "path": "/api/tuning"
+  },
+  "expect": "Status 200 and JSON {\"roles\": {}, \"maxRounds\": 3}"
+}

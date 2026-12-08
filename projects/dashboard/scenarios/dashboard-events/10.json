@@ -1,0 +1,8 @@
+{
+  "behaviour": "limit with after returns the oldest after it",
+  "request": {
+    "method": "GET",
+    "path": "/api/events?source=scout-71&after=0&limit=1"
+  },
+  "expect": "Status 200 and JSON events list with exactly one event: the llm event from scout-71 with text \"first answer\""
+}

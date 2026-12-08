@@ -1,0 +1,8 @@
+{
+  "behaviour": "kept nothing from rejected changes",
+  "request": {
+    "method": "GET",
+    "path": "/api/tuning"
+  },
+  "expect": "Status 200 and JSON {\"roles\": {\"coder\": {\"model\": \"anthropic/claude-sonnet-5-5:high\"}}, \"maxRounds\": 5}"
+}

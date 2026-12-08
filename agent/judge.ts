@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
+import { emit } from './dashboard.ts';
 import { parseModelSpec } from './model.ts';
 import { readBody, reply, required, serveMtls } from './service.ts';
 
@@ -15,6 +16,8 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const REACHABLE_DEADLINE_MS = 60_000;
 const REACHABLE_POLL_MS = 1_000;
 const MAX_BODY_CHARS = 8_000;
+const CLASSIFIER_TEXT_BYTES = 8_192;
+const CLASSIFIER_FRAMING_BYTES = 512;
 const CONFIDENCE_FLOOR = 0.7;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
@@ -73,13 +76,14 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
-// What the app answered goes to the log only: the verdict reaches coders, who must not see the hidden scenarios.
+// What the app answered goes to the dashboard only: the verdict reaches coders, who must not see the hidden scenarios.
 async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
   for (const scenario of scenarios) {
     const observed = await send(address, scenario.request);
     const outcome = await decide(scenario, observed, classifier);
-    if (outcome !== 'pass') log('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome, request: scenario.request, observed });
+    emit('status', { event: 'scenario', behaviour: scenario.behaviour, outcome, request: scenario.request, expect: scenario.expect, observed }, feature);
+    if (outcome !== 'pass') log('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome });
     results.push({ behaviour: scenario.behaviour, outcome });
   }
   return summarise(results);
@@ -132,11 +136,20 @@ async function send(address: string, request: Scenario['request']): Promise<Obse
 
 async function decide(scenario: Scenario, observed: Observed, classifier: Classifier): Promise<Outcome> {
   if ('error' in observed) return 'fail';
-  const state = { request: scenario.request, response: observed, expected: scenario.expect };
+  const state = { request: scenario.request, response: fittedResponse(scenario, observed), expected: scenario.expect };
   const result = await models.classify(classifier, { state, questions: { shows: QUESTION } });
   const answer = result.answers.shows;
   if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
   return outcomeOf(answer.probability);
+}
+
+// The classifier rejects text over its limit; the response body gives way, since the request and expectation are short.
+export function fittedResponse(scenario: Scenario, response: { status: number; contentType: string; body: string }) {
+  const limit = CLASSIFIER_TEXT_BYTES - CLASSIFIER_FRAMING_BYTES;
+  const sizeOf = (body: string) => Buffer.byteLength(JSON.stringify({ request: scenario.request, response: { ...response, body }, expected: scenario.expect }));
+  let body = response.body;
+  for (let size = sizeOf(body); size > limit && body; size = sizeOf(body)) body = body.slice(0, Math.floor((body.length * limit) / size));
+  return body === response.body ? response : { ...response, body };
 }
 
 function classifierFromEnv(): Classifier {

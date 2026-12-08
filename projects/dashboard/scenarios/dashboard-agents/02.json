@@ -1,0 +1,8 @@
+{
+  "behaviour": "lists agents derived from events",
+  "request": {
+    "method": "GET",
+    "path": "/api/agents"
+  },
+  "expect": "Status 200 and this JSON, fields in any order: {\"agents\": [{\"source\": \"herald-0\", \"role\": \"herald\", \"events\": 2, \"lastSeen\": \"2026-01-01T11:00:04Z\", \"feature\": null, \"status\": null}, {\"source\": \"relay-5\", \"role\": \"relay\", \"events\": 3, \"lastSeen\": \"2026-01-01T11:00:02Z\", \"feature\": \"delta\", \"status\": \"judged\"}, {\"source\": \"relay-6\", \"role\": \"relay\", \"events\": 1, \"lastSeen\": \"2026-01-01T11:00:05Z\", \"feature\": null, \"status\": null}]}"
+}

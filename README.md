@@ -66,6 +66,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |
 | `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
+| `dashboard.image` | Dashboard image; omit for no dashboard. Agents send it their model answers, tool calls, messages and diffs, and read its tuning |
 
 ## Deploy
 
@@ -121,6 +122,31 @@ FACTORY=factory bench/orchestrator.sh app results.jsonl 1
 Before a new run, delete `integration` in the `code` repository: coders start from it when it exists.
 
 To compare models, deploy one factory per model set and run the same spec on each.
+
+## Build a project
+
+`projects/run.sh` replaces the code repository's `main` with `projects/<project>/seed`, deletes `integration`, pushes the project's scenarios, sends its spec to the orchestrator and prints the result:
+
+```sh
+FACTORY=factory projects/run.sh dashboard
+```
+
+| Project | What the factory builds |
+|---|---|
+| `projects/dashboard` | The factory dashboard: live feed, agent conversations, diffs, tuning |
+
+## Dashboard
+
+1. Build the image from `integration` once the factory has delivered `projects/dashboard`:
+   ```sh
+   FACTORY=factory deploy/dashboard.sh factory-dashboard:dev
+   ```
+2. Load the image into the cluster, set `dashboard.image` in the factory file, rerun `deploy/up.sh`.
+3. Open it:
+   ```sh
+   kubectl -n factory port-forward pod/dashboard-0 8080
+   ```
+4. Tuning applies to the next conversation, review or delivery: a model replaces its role's model only within the same provider, and coder replicas are not tunable.
 
 ## Benchmarks
 

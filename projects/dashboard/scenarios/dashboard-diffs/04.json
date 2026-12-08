@@ -1,0 +1,12 @@
+{
+  "behaviour": "replaces an older diff of the same branch",
+  "request": {
+    "method": "POST",
+    "path": "/api/events",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"time\": \"2026-01-01T12:01:00Z\", \"source\": \"relay-9\", \"kind\": \"diff\", \"data\": {\"branch\": \"agents/relay-9/epsilon\", \"patch\": \"diff --git a/lib/a.js b/lib/a.js\\n--- a/lib/a.js\\n+++ b/lib/a.js\\n@@ -1 +1 @@\\n-old line\\n+final line\\n\"}, \"feature\": \"epsilon\"}"
+  },
+  "expect": "Status 202 and JSON {\"accepted\": 1}"
+}

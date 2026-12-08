@@ -19,6 +19,7 @@ export type FactoryConfig = {
     ttlSeconds: number;
   };
   roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'reviewer' | 'judge', Role>;
+  dashboard?: { image: string };
 };
 type Env = { name: string; value?: string; valueFrom?: object };
 type AgentSpec = {
@@ -36,6 +37,8 @@ const FORGEJO_PORT = 443;
 const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
 const NPM_CACHE_SIZE = '10Gi';
+const DASHBOARD_PORT = 8080;
+const DASHBOARD_DATA_SIZE = '1Gi';
 const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:6.1.2';
 const AGENT_USER_GROUP = 1000;
 const CA_VALIDITY = '87600h';
@@ -60,6 +63,7 @@ npmCache();
 launcher();
 prompts();
 agents();
+dashboard();
 process.stdout.write(app.synthYaml());
 
 function namespaces(): void {
@@ -238,6 +242,34 @@ function agents(): void {
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 
+// Agents push their model, tool, message and diff events to it and read its tuning; people reach it by port-forward.
+function dashboard(): void {
+  if (!config.dashboard) return;
+  add(headlessService('dashboard', 'http', DASHBOARD_PORT));
+  const agentPods = { podSelector: {} };
+  add({
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata: { name: 'dashboard', namespace: ns },
+    spec: { podSelector: { matchLabels: { app: 'dashboard' } }, policyTypes: ['Ingress'], ingress: [{ from: [agentPods], ports: [{ port: DASHBOARD_PORT }] }] },
+  });
+  const container = {
+    name: 'dashboard',
+    image: config.dashboard.image,
+    imagePullPolicy: 'IfNotPresent',
+    env: [value('PORT', String(DASHBOARD_PORT)), value('DATA_DIR', '/data')],
+    ports: [{ name: 'http', containerPort: DASHBOARD_PORT }],
+    readinessProbe: { tcpSocket: { port: 'http' } },
+    volumeMounts: [{ name: 'data', mountPath: '/data' }],
+  };
+  const pod = { automountServiceAccountToken: false, enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers: [container] };
+  add(statefulSet('dashboard', 1, pod, DASHBOARD_DATA_SIZE));
+}
+
+function dashboardEnv(): Env[] {
+  return config.dashboard ? [value('DASHBOARD_URL', `http://dashboard-0.dashboard.${ns}.svc:${DASHBOARD_PORT}`)] : [];
+}
+
 function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }: AgentSpec): void {
   if (port) add(headlessService(role, port, AGENT_PORT));
   const mounts = [{ name: 'tls', mountPath: '/tls', readOnly: true }];
@@ -252,7 +284,7 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
     image: config.image,
     imagePullPolicy: 'IfNotPresent',
     ...(command && { command }),
-    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...env],
+    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...dashboardEnv(), ...env],
     ...(port && { ports: [{ name: port, containerPort: AGENT_PORT }], readinessProbe: { tcpSocket: { port } } }),
     volumeMounts: mounts,
   };

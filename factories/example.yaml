@@ -24,3 +24,5 @@ sandbox:
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200
+
+# dashboard: {image: factory-dashboard:dev} # built by deploy/dashboard.sh from the code repo's integration branch

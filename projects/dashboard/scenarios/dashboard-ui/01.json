@@ -1,0 +1,8 @@
+{
+  "behaviour": "serves the page",
+  "request": {
+    "method": "GET",
+    "path": "/"
+  },
+  "expect": "Status 200, an HTML content type, a page titled \"AI factory\" that references /app.js and /app.css"
+}

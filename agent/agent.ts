@@ -11,7 +11,8 @@ import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
 import { advisorExtension } from './advisor.ts';
-import { coderEnv, coderExtension } from './coder.ts';
+import { coderEnv, coderExtension, workingDiff } from './coder.ts';
+import { emit, telemetryExtension, tunedModel, type Role } from './dashboard.ts';
 import { contextCapTokens, parseModelSpec } from './model.ts';
 import { CoderPool, orchestratorExtension } from './orchestrator.ts';
 
@@ -40,7 +41,8 @@ const isCoder = role === 'coder';
 setOutboundDispatcher();
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE')));
-if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), log));
+if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
+registry.install(telemetryExtension(isCoder ? () => workingDiff(podName) : undefined));
 registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
@@ -102,7 +104,16 @@ async function conversationFor(identity: Identity, request: { reason: 'send' | '
   if (request.reason === 'adopt') return root;
   log('conversation', { caller: identity.userId });
   const fromPeer = isCoder && /^coder-\d+$/.test(identity.userId);
-  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: fromPeer ? peerAgent : agent }, context);
+  const base = fromPeer ? peerAgent : agent;
+  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: await tuned(base) }, context);
+}
+
+// Only the model and thinking level are tunable.
+async function tuned<T extends typeof agent>(base: T): Promise<T> {
+  const spec = await tunedModel(role as Role, model, models);
+  if (spec === model) return base;
+  log('tuned', { model: `${spec.provider}/${spec.modelId}`, thinkingLevel: spec.thinkingLevel });
+  return { ...base, model: { provider: spec.provider, modelId: spec.modelId }, thinkingLevel: spec.thinkingLevel };
 }
 
 function agentCard(): AgentCard {
@@ -158,6 +169,13 @@ function peersFromEnv() {
     launcherUrl: required('LAUNCHER_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
   };
+}
+
+// The dashboard gets every field; the log keeps a copy without model-written text.
+function report(event: string, fields: object = {}): void {
+  const { findings, ...loggable } = fields as { findings?: string };
+  emit('status', { event, ...fields }, (fields as { feature?: string }).feature);
+  log(event, findings === undefined ? loggable : { ...loggable, findings: `${findings.length} characters, on the dashboard` });
 }
 
 function log(event: string, fields: object = {}): void {

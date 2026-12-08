@@ -1,0 +1,8 @@
+{
+  "behaviour": "filters by kind and feature",
+  "request": {
+    "method": "GET",
+    "path": "/api/events?kind=status&feature=beta"
+  },
+  "expect": "Status 200 and JSON events list containing the status event from scout-72 with data event \"coded\"; every listed event has kind status and feature beta"
+}

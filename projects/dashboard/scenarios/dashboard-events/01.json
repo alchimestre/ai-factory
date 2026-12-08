@@ -1,0 +1,12 @@
+{
+  "behaviour": "accepts one event",
+  "request": {
+    "method": "POST",
+    "path": "/api/events",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"time\": \"2026-01-01T10:00:00Z\", \"source\": \"scout-71\", \"kind\": \"llm\", \"data\": {\"text\": \"first answer\"}, \"feature\": \"alpha\"}"
+  },
+  "expect": "Status 202 and JSON {\"accepted\": 1}"
+}

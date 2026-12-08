@@ -1,0 +1,8 @@
+{
+  "behaviour": "answers 404 for an unknown feature",
+  "request": {
+    "method": "GET",
+    "path": "/api/diffs/no-such-feature"
+  },
+  "expect": "Status 404 with a JSON error"
+}

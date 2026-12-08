@@ -5,7 +5,7 @@ import type { TLSSocket } from 'node:tls';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, buildLog,
+  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf,
 } from './sandbox.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
@@ -118,7 +118,7 @@ async function describe(id: string) {
   const sandbox = observe(claim, byName(jobs.items), byName(pods.items));
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
-  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, buildLog: buildLog(pods.items), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: failureLog(pods.items, phases), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
 }
 
 async function destroy(id: string) {

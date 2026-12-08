@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+npm install --no-audit --no-fund
+npm test
+if [ -f web/main.jsx ]; then npm run build; fi

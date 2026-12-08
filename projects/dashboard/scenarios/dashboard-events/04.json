@@ -1,0 +1,12 @@
+{
+  "behaviour": "rejects a body that is not JSON",
+  "request": {
+    "method": "POST",
+    "path": "/api/events",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "not json"
+  },
+  "expect": "Status 400 with a JSON error"
+}

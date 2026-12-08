@@ -1,0 +1,12 @@
+{
+  "behaviour": "rejects an event without a source",
+  "request": {
+    "method": "POST",
+    "path": "/api/events",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"time\": \"2026-01-01T10:00:03Z\", \"kind\": \"llm\", \"data\": {}}"
+  },
+  "expect": "Status 400 with a JSON error"
+}
