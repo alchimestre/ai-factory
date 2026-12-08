@@ -1,0 +1,74 @@
+import { mkdirSync, readFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { askModel } from './advisor.ts';
+import { FEATURE_PATTERN } from './coder.ts';
+import { freshBase, gitIn, type Repo } from './integrator.ts';
+import { parseModelSpec, type ModelSpec } from './model.ts';
+import { readBody, reply, required, serveMtls } from './service.ts';
+
+const PORT = 8443;
+const WORK_DIR = '/data/review';
+const PROMPT_FILE = '/prompts/reviewer.md';
+const MAX_DIFF_CHARS = 120_000;
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const BLOCKING = /^\s*(CRITICAL|REQUIRED):/m;
+const HTTP_OK = 200;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_NOT_FOUND = 404;
+
+export type ReviewRequest = { feature: string; brief: string; sha: string; previous?: string };
+export type Review = { approved: boolean; findings: string } | { error: string };
+
+const podName = process.env.POD_NAME ?? '';
+const role = podName.replace(/-\d+$/, '');
+
+if (import.meta.main) main();
+
+function main(): void {
+  const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
+  const model = parseModelSpec(required('MODEL'));
+  const instructions = readFileSync(PROMPT_FILE, 'utf8');
+  mkdirSync(WORK_DIR, { recursive: true });
+  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, model, instructions),
+    () => log('started', { port: PORT, model: required('MODEL') }));
+}
+
+async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, model: ModelSpec, instructions: string) {
+  if (request.method !== 'POST' || request.url !== '/reviews') return reply(response, HTTP_NOT_FOUND, { error: 'POST /reviews only' });
+  const { feature = '', brief = '', sha = '', previous } = JSON.parse(await readBody(request)) as Partial<ReviewRequest>;
+  if (!FEATURE_PATTERN.test(feature) || !brief || !SHA_PATTERN.test(sha)) {
+    return reply(response, HTTP_BAD_REQUEST, { error: 'needs feature, brief and a full sha' });
+  }
+  const diff = await serialized(() => diffOf(repo, sha));
+  const earlier = previous ? `\n\nPREVIOUS REVIEW:\n${previous}` : '';
+  const answer = await askModel(builtinModels(), model, instructions, `BRIEF:\n${brief}${earlier}\n\nDIFF:\n${diff}`);
+  const review: Review = 'error' in answer ? { error: `the review model did not answer: ${answer.error}` } : verdictOf(answer.text);
+  log('review', { caller, feature, sha, ...review });
+  reply(response, HTTP_OK, review);
+}
+
+export function verdictOf(text: string): { approved: boolean; findings: string } {
+  return { approved: !BLOCKING.test(text), findings: text.trim() };
+}
+
+// The diff from where the branch left integration, so earlier features' code is not reviewed again.
+async function diffOf(repo: Repo, sha: string): Promise<string> {
+  const git = gitIn(repo);
+  const base = await freshBase(repo);
+  const diff = await git(['diff', '--no-color', `${base}...${sha}`]);
+  if (diff.length <= MAX_DIFF_CHARS) return diff;
+  return `${diff.slice(0, MAX_DIFF_CHARS)}\n\n[diff cut at ${MAX_DIFF_CHARS} characters of ${diff.length}]`;
+}
+
+// One working copy: concurrent fetches would fight over its lock files.
+let queue: Promise<unknown> = Promise.resolve();
+function serialized<T>(work: () => Promise<T>): Promise<T> {
+  const run = queue.then(work);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+function log(event: string, fields: object = {}): void {
+  console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
+}

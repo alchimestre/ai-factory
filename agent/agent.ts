@@ -39,10 +39,8 @@ const isCoder = role === 'coder' || role === 'coder-fast';
 setOutboundDispatcher();
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL')));
-if (role === 'orchestrator') {
-  registry.install(orchestratorExtension(peersFromEnv(), log));
-  registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
-}
+if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), log));
+registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
@@ -143,6 +141,8 @@ function coderPool(variable: string): CoderPool {
 function peersFromEnv() {
   return {
     coders: { normal: coderPool('CODER_URLS'), fast: coderPool('FAST_CODER_URLS') },
+    plannerUrl: required('PLANNER_URL'),
+    reviewerUrl: required('REVIEWER_URL'),
     integratorUrl: required('INTEGRATOR_URL'),
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),

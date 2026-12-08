@@ -103,7 +103,7 @@ async function pruneCandidates(git: Git, integration: string): Promise<void> {
   if (stale.length) await git(['push', 'origin', ...stale]);
 }
 
-async function freshBase(repo: Repo): Promise<string> {
+export async function freshBase(repo: Repo): Promise<string> {
   const git = gitIn(repo);
   if (!(await isRepository(repo.dir))) await git(['clone', '--config', 'core.symlinks=false', repo.url, '.']);
   await git(['fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
@@ -122,7 +122,7 @@ async function isAncestor(git: Git, ancestor: string, descendant: string): Promi
   }
 }
 
-function gitIn({ dir, podName: name }: Repo): Git {
+export function gitIn({ dir, podName: name }: Repo): Git {
   return (args) => runGit(name, dir, args);
 }
 

@@ -5,12 +5,16 @@ A software factory on Kubernetes: give it a written specification, and LLM agent
 ```mermaid
 flowchart LR
   spec[Specification] --> orchestrator
+  orchestrator -- spec --> planner
+  planner -- briefs --> orchestrator
   orchestrator -- brief --> coder
   coder -- push branch --> forgejo[(Forgejo)]
   orchestrator -- build SHA --> launcher
   launcher -- sandbox --> app[App under test]
   orchestrator -- verdict? --> judge
   judge -- scenarios --> app
+  orchestrator -- diff? --> reviewer
+  reviewer -- read --> forgejo
   orchestrator -- merge, promote --> integrator
   integrator -- candidate, integration --> forgejo
 ```
@@ -21,10 +25,12 @@ Models are set per factory; the column shows `factories/example.yaml`.
 
 | Agent | Does | Model | Source |
 |---|---|---|---|
-| Orchestrator | Splits the specification into features, writes the briefs, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
+| Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
+| Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, low effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything | Claude Haiku, medium (3 replicas) | `agent/coder.ts` |
 | Fast coder | Same as coder; takes urgent work and rework after a failed first round | Claude Sonnet, medium (2 replicas) | `agent/coder.ts` |
-| Advisor | Reviews the orchestrator's plan once before delivery | DeepSeek | `agent/advisor.ts` |
+| Advisor | One fresh-context call that doubts a plan or a design; planner, coders and orchestrator consult it | DeepSeek | `agent/advisor.ts` |
+| Reviewer | Reads a feature's diff against its brief after the judge passes it; blocking findings go back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches, promotes green candidates; no LLM | none | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
@@ -33,11 +39,13 @@ Models are set per factory; the column shows `factories/example.yaml`.
 
 1. A coder pushes the feature branch.
 2. The launcher builds it (`npm install && npm test`, or `factory/build`) and starts it (`node server.js` on port 8080, or `factory/run`).
-3. The judge replays the feature's scenarios; failures go back to the coder, up to 3 rounds.
-4. The integrator merges the branch onto `integration` as a candidate ref under `refs/candidates/`.
-5. The candidate is built and tested; only a green candidate is fast-forwarded onto `integration`.
-6. A conflict or a broken build goes back to a coder, who merges `integration` and resolves it.
-7. The judge rechecks every integrated feature on the final build.
+3. The judge replays the feature's scenarios.
+4. The reviewer reads the branch's diff against the brief; `CRITICAL` and `REQUIRED` findings block.
+5. Failures and blocking findings go back to the coder, up to 3 rounds in total.
+6. The integrator merges the branch onto `integration` as a candidate ref under `refs/candidates/`.
+7. The candidate is built and tested; only a green candidate is fast-forwarded onto `integration`.
+8. A conflict or a broken build goes back to a coder, who merges `integration` and resolves it.
+9. The judge rechecks every integrated feature on the final build.
 
 ## Security model
 
@@ -67,7 +75,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 |---|---|
 | `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
 | `image` | Agent image |
-| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `advisor`, `coder`, `coder-fast`, `judge` |
+| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor`, `coder`, `coder-fast`, `reviewer`, `judge` |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
 | `providerKeys` | Secret key name holding each provider's credential |
@@ -136,6 +144,7 @@ To compare models, deploy one factory per model set and run the same spec on eac
 |---|---|
 | `FACTORY=<name> bench/run.sh <results> <reps> <model>...` | Coder models on the cases in `bench/cases` |
 | `bench/orchestrator.sh` | Orchestrator models on a whole spec |
+| `FACTORY=<name> bench/planner.sh <results> <reps> <spec>...` | The deployed planner model on specs: time, cost, feature names and brief parts |
 | `bench/tool-calls.ts` | Tool-call accuracy on `bench/tool-cases.ts` |
 | `bench/score.ts`, `bench/score-orchestrator.ts` | Pass rate, rounds, time and cost from a results file |
 

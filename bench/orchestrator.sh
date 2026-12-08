@@ -9,7 +9,8 @@ results=$2 reps=$3
 model_of() { kubectl -n "$ns" get statefulset "$1" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="MODEL")].value}'; }
 coder_model=$(model_of coder)
 model=$(model_of orchestrator)
-label=$(echo "$ns-$model" | tr '/:.' '---' | sed 's/^anthropic-//')
+planner_model=$(model_of planner)
+label=$(echo "$ns-$model-planner-$planner_model" | tr '/:.' '---')
 for rep in $(seq "$reps"); do
   run=$(date +%s | tail -c 7)
   for set_dir in "$spec_dir"/scenarios/*/; do
@@ -20,11 +21,11 @@ for rep in $(seq "$reps"); do
   run_result=$(sed "s/{{RUN}}/$run/g" "$spec_dir/spec.md" | kubectl -n "$ns" exec -i operator-0 -- node bench/orchestrator.ts)
   events=$(kubectl -n "$ns" logs orchestrator-0 --since-time="$since" | grep -F -- "-$run" | jq -sc '[.[] | select(.event == "delivered" or .event == "delivery failed")]')
   feature_count=$(find -L "$spec_dir/scenarios" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
-  jq -nc --arg label "$label" --arg coder "$coder_model" --argjson rep "$rep" --arg run "$run" --argjson features "$feature_count" \
+  jq -nc --arg label "$label" --arg coder "$coder_model" --arg planner "$planner_model" --argjson rep "$rep" --arg run "$run" --argjson features "$feature_count" \
     --argjson result "$run_result" --argjson events "$events" \
-    '{label: $label, coder: $coder, rep: $rep, run: $run, features: $features,
+    '{label: $label, coder: $coder, planner: $planner, rep: $rep, run: $run, features: $features,
       delivered: ([$events[] | select(.event == "delivered")] | group_by(.feature) | map(select(last.delivered)) | length),
       rounds: ([$events[] | select(.event == "delivered") | .rounds] | add // 0),
       factoryErrors: ([$events[] | select(.event == "delivery failed")] | length),
-      seconds: $result.seconds, usage: $result.usage, state: $result.state, report: $result.report}' | tee -a "$results"
+      seconds: $result.seconds, usage: $result.usage, plannerUsage: $result.plannerUsage, state: $result.state, report: $result.report}' | tee -a "$results"
 done
