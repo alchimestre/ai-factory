@@ -4,8 +4,9 @@ import https from 'node:https';
 import type { TLSSocket } from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
-import { factoryModels, parseModelSpec } from './model.ts';
+import { parseModelSpec } from './model.ts';
 
 const PORT = 8443;
 const TLS_DIR = '/tls';
@@ -32,7 +33,7 @@ type Classifier = ClassifierModel<ClassifierApi>;
 
 const podName = process.env.POD_NAME ?? '';
 const role = podName.replace(/-\d+$/, '');
-const models = factoryModels();
+const models = builtinModels();
 
 const QUESTION: ClassifierQuestion = {
   type: 'bool',

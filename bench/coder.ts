@@ -37,10 +37,12 @@ async function runCase(caseName: string, rep: number) {
   const started = Date.now();
   const factory = new Factory(peers, `bench-${feature}`, () => {});
   const delivery = await factory.deliver(feature, brief, caseName).catch((error) => ({ delivered: false, rounds: 0, text: `factory error: ${error}` }));
+  // A thrown delivery or a judge that could not run is the factory failing, not the model; the scorer leaves these out.
+  const factoryError = delivery.rounds === 0 || delivery.text.startsWith('Stopped: the judge could not check');
   const seconds = Math.round((Date.now() - started) / 1000);
   const after = await coderUsage();
   const usage = Object.fromEntries(Object.keys(after).map((key) => [key, after[key as keyof Totals] - before[key as keyof Totals]]));
-  return { label, case: caseName, rep, feature, delivered: delivery.delivered, rounds: delivery.rounds, seconds, usage, outcome: delivery.text.split('\n')[0] };
+  return { label, case: caseName, rep, feature, factoryError, delivered: delivery.delivered, rounds: delivery.rounds, seconds, usage, outcome: delivery.text.split('\n')[0] };
 }
 
 async function coderUsage(): Promise<Totals> {
