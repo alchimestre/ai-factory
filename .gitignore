@@ -3,3 +3,4 @@ node_modules/
 agent/model-server.env
 agent/model-server.key
 agent/model-server.crt
+agent/typesafe.key

@@ -66,6 +66,7 @@ protect_code() {
 
 protect_scenarios() {
   reset_rules scenarios
+  push_rule scenarios main "[\"$OWNER\"]"
   close_everything_else scenarios
 }
 

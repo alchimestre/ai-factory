@@ -1,14 +1,16 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: agents
-resources: [agent.yaml]
+resources: [coder.yaml, judge.yaml, orchestrator.yaml, operator.yaml]
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
   - name: model-server
     envs: [model-server.env]
   - name: prompts
-    files: [prompts/coder.md]
+    files: [prompts/coder.md, prompts/orchestrator.md]
 secretGenerator:
   - name: model-server
     files: [api-key=model-server.key, ca.crt=model-server.crt]
+  - name: typesafe
+    files: [api-key=typesafe.key]

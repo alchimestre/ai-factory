@@ -12,6 +12,7 @@ import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
 import { coderEnv, coderExtension } from './coder.ts';
+import { orchestratorExtension } from './orchestrator.ts';
 
 const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
@@ -30,9 +31,10 @@ const callerPattern = new RegExp(`^(${required('CALLERS').split(',').join('|')})
 const model = modelFromEnv();
 const isCoder = role === 'coder';
 
-trustModelServer();
+setOutboundDispatcher();
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL')));
+if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), log));
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
@@ -45,7 +47,7 @@ const harness = await Harness.open(
 );
 const agent = {
   model: { provider: model.provider, modelId: model.id },
-  instructions: isCoder ? readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8') : undefined,
+  instructions: readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8'),
   maxTurns: MAX_TOOL_ROUNDS,
 };
 const root = await harness.root(context, { agent });
@@ -55,7 +57,10 @@ const a2a = a2aHttpHandler(
 );
 const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, serve);
 server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: model.id }));
-setInterval(() => server.setSecureContext(tlsOptions()), TLS_RELOAD_INTERVAL_MS);
+setInterval(() => {
+  server.setSecureContext(tlsOptions());
+  setOutboundDispatcher();
+}, TLS_RELOAD_INTERVAL_MS);
 harness.resume();
 process.on('SIGTERM', () => void shutdown());
 
@@ -122,17 +127,21 @@ function modelsFor(selected: Model<'openai-completions'>) {
   return models;
 }
 
+// Outbound calls present the pod certificate, so peers and the launcher know the caller.
 // shortcut: the model server's self-signed certificate names another host, so it is pinned by file and its name
 // checked against MODEL_TLS_NAME; drop this once the certificate carries the service name.
-function trustModelServer(): void {
+function setOutboundDispatcher(): void {
   const modelHost = new URL(required('MODEL_BASE_URL')).hostname;
   const expectedName = required('MODEL_TLS_NAME');
   const modelCa = readFileSync(required('MODEL_CA_FILE'), 'utf8');
+  const { key, cert, ca } = tlsOptions();
   setGlobalDispatcher(new Agent({
     connect: {
-      ca: [...rootCertificates, modelCa],
-      checkServerIdentity: (host: string, cert: PeerCertificate) =>
-        checkServerIdentity(host === modelHost ? expectedName : host, cert),
+      key,
+      cert,
+      ca: [...rootCertificates, modelCa, ca.toString('utf8')],
+      checkServerIdentity: (host: string, peer: PeerCertificate) =>
+        checkServerIdentity(host === modelHost ? expectedName : host, peer),
     },
   }));
 }
@@ -153,6 +162,15 @@ function required(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
+}
+
+function peersFromEnv() {
+  return {
+    coderUrl: required('CODER_URL'),
+    judgeUrl: required('JUDGE_URL'),
+    launcherUrl: required('LAUNCHER_URL'),
+    observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
+  };
 }
 
 function log(event: string, fields: object = {}): void {

@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { outcomeOf, parseScenario, summarise } from './judge.ts';
+
+test('a failed behaviour fails the verdict even when another is unsure', () => {
+  const verdict = summarise([
+    { behaviour: 'greets by name', outcome: 'pass' },
+    { behaviour: 'greets a stranger', outcome: 'unsure' },
+    { behaviour: 'rejects a long name', outcome: 'fail' },
+  ]);
+  assert.deepEqual(verdict, { verdict: 'fail', passed: 1, failed: ['rejects a long name'], unsure: ['greets a stranger'] });
+});
+
+test('only a confident answer passes or fails a scenario', () => {
+  assert.equal(outcomeOf(0.98), 'pass');
+  assert.equal(outcomeOf(0.5), 'unsure');
+  assert.equal(outcomeOf(0.02), 'fail');
+});
+
+test('a scenario needs a behaviour, an expectation and an absolute path', () => {
+  const scenario = { behaviour: 'greets by name', request: { path: '/greet?name=Ada' }, expect: 'Hello, Ada!' };
+  assert.deepEqual(parseScenario('a.json', JSON.stringify(scenario)), scenario);
+  assert.throws(() => parseScenario('b.json', JSON.stringify({ ...scenario, request: { path: 'greet' } })), /b\.json/);
+});

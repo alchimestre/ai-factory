@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: operator}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: operator}}
+  template:
+    metadata: {labels: {app: operator}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {fsGroup: 1000}
+      containers:
+        - name: agent
+          image: ai-factory/agent:dev
+          imagePullPolicy: Never
+          command: [sleep, infinity]
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: tls
+          csi:
+            driver: csi.cert-manager.io
+            readOnly: true
+            volumeAttributes:
+              csi.cert-manager.io/issuer-name: agents-ca
+              csi.cert-manager.io/issuer-kind: Issuer
+              csi.cert-manager.io/common-name: ${POD_NAME}
+              csi.cert-manager.io/key-usages: digital signature,client auth,server auth

@@ -13,7 +13,7 @@ import { obj, str } from '@earendil-works/pi-schema';
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
 const TLS_DIR = '/tls';
-const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_MAX_OUTPUT_BYTES = 1_000_000;
 const runFile = promisify(execFile);
@@ -111,7 +111,7 @@ export class WorkDirEnv extends NodeExecutionEnv {
   }
 }
 
-async function isRepository(cwd: string): Promise<boolean> {
+export async function isRepository(cwd: string): Promise<boolean> {
   try {
     await runFile('git', ['rev-parse', '--git-dir'], { cwd });
     return true;
@@ -120,7 +120,7 @@ async function isRepository(cwd: string): Promise<boolean> {
   }
 }
 
-async function runGit(podName: string, cwd: string, args: string[]): Promise<string> {
+export async function runGit(podName: string, cwd: string, args: string[]): Promise<string> {
   const identity = [
     '-c', `http.sslCert=${TLS_DIR}/tls.crt`, '-c', `http.sslKey=${TLS_DIR}/tls.key`, '-c', `http.sslCAInfo=${TLS_DIR}/ca.crt`,
     '-c', `user.name=${podName}`, '-c', `user.email=${podName}@agents.svc`,
