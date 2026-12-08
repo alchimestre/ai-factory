@@ -4,18 +4,19 @@ import { rootCertificates, type TLSSocket } from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AgentCard } from '@a2a-js/sdk';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
+import { advisorExtension } from './advisor.ts';
 import { coderEnv, coderExtension } from './coder.ts';
-import { contextCapTokens, parseModelSpec } from './model.ts';
+import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { orchestratorExtension } from './orchestrator.ts';
 
 const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
+const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
 const TLS_DIR = '/tls';
 const DATA_DIR = '/data';
@@ -27,7 +28,7 @@ const podName = required('POD_NAME');
 const role = podName.replace(/-\d+$/, '');
 const callerPattern = new RegExp(`^(${required('CALLERS').split(',').join('|')})-\\d+$`);
 const model = parseModelSpec(required('MODEL'));
-const models = builtinModels();
+const models = factoryModels();
 const catalogModel = models.getModel(model.provider, model.modelId);
 if (!catalogModel) throw new Error(`no chat model ${model.provider}/${model.modelId}`);
 const contextTokens = contextCapTokens(model.modelId, catalogModel.contextWindow);
@@ -36,7 +37,10 @@ const isCoder = role === 'coder';
 setOutboundDispatcher();
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL')));
-if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), log));
+if (role === 'orchestrator') {
+  registry.install(orchestratorExtension(peersFromEnv(), log));
+  registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
+}
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
@@ -69,6 +73,10 @@ harness.resume();
 process.on('SIGTERM', () => void shutdown());
 
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  if (request.method === 'GET' && request.url === '/usage' && callerOf(request)) {
+    response.writeHead(HTTP_OK, { 'Content-Type': 'application/json' }).end(JSON.stringify(await harness.usage(context)));
+    return;
+  }
   if (await a2a(request, response)) return;
   response.writeHead(HTTP_NOT_FOUND).end();
 }

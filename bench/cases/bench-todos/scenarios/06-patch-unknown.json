@@ -1,0 +1,1 @@
+{"behaviour": "answers not found when updating an unknown to-do", "request": {"method": "PATCH", "path": "/todos/99", "headers": {"content-type": "application/json"}, "body": "{\"done\": true}"}, "expect": "Status 404"}

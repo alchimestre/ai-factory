@@ -1,0 +1,1 @@
+{"behaviour": "keeps the counter unchanged after a refused increment", "request": {"path": "/counter"}, "expect": "Status 200 and a JSON body whose value is 6"}

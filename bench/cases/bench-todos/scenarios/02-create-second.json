@@ -1,0 +1,1 @@
+{"behaviour": "gives each new to-do the next id", "request": {"method": "POST", "path": "/todos", "headers": {"content-type": "application/json"}, "body": "{\"title\": \"walk dog\"}"}, "expect": "Status 201 and a JSON to-do with id 2, title walk dog and done false"}

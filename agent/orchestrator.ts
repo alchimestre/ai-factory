@@ -14,6 +14,7 @@ export type Peers = { coderUrl: string; judgeUrl: string; launcherUrl: string; o
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
+export type Delivery = { delivered: boolean; rounds: number; text: string };
 
 export function orchestratorExtension(peers: Peers, report: Report) {
   const deliver = defineTool({
@@ -29,7 +30,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
-        return outcome(await factory.deliver(feature, brief));
+        return outcome((await factory.deliver(feature, brief)).text);
       } catch (error) {
         report('delivery failed', { feature, error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
@@ -41,7 +42,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
 
 // Every side effect is keyed by the run and round, so a replayed delivery resumes instead of duplicating work:
 // the coder dedupes on messageId and the launcher keys sandboxes on the SHA.
-class Factory {
+export class Factory {
   private readonly peers: Peers;
   private readonly runId: string;
   private readonly report: Report;
@@ -52,7 +53,8 @@ class Factory {
     this.report = report;
   }
 
-  async deliver(feature: string, brief: string): Promise<string> {
+  // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
+  async deliver(feature: string, brief: string, scenarioSet = feature): Promise<Delivery> {
     const branch = `agents/${podOf(this.peers.coderUrl)}/${feature}`;
     let feedback = '';
     let previousSha: string | undefined;
@@ -60,13 +62,15 @@ class Factory {
       const reply = await this.askCoder(`${this.runId}-${round}`, coderRequest(feature, brief, feedback));
       const sha = lastSha(reply);
       this.report('coded', { feature, round, sha });
-      if (!sha || sha === previousSha) return `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
+      if (!sha || sha === previousSha) {
+        return { delivered: false, rounds: round, text: `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}` };
+      }
       previousSha = sha;
-      const checked = await this.check(feature, `${branch} at ${sha}`, sha);
-      if ('outcome' in checked) return checked.outcome;
+      const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
+      if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome };
       feedback = checked.feedback;
     }
-    return `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`;
+    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}` };
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<{ outcome: string } | { feedback: string }> {

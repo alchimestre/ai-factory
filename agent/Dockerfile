@@ -3,6 +3,8 @@ RUN apk add --no-cache git
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY agent/agent.ts agent/coder.ts agent/judge.ts agent/model.ts agent/orchestrator.ts agent/operator.ts agent/
+COPY agent/advisor.ts agent/agent.ts agent/coder.ts agent/judge.ts agent/model.ts agent/orchestrator.ts agent/operator.ts agent/
+COPY bench/coder.ts bench/
+COPY bench/cases bench/cases
 USER node
 CMD ["node", "agent/agent.ts"]

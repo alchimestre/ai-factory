@@ -1,4 +1,5 @@
-import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
+import type { Models, ModelThinkingLevel, Provider } from '@earendil-works/pi-ai';
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 
 export type ModelSpec = { provider: string; modelId: string; thinkingLevel?: ModelThinkingLevel };
 
@@ -22,4 +23,21 @@ export function parseModelSpec(spec: string): ModelSpec {
 export function contextCapTokens(modelId: string, contextWindow: number): number {
   const cap = modelId.includes('haiku') ? HAIKU_CONTEXT_TOKENS : CONTEXT_CAP_TOKENS;
   return Math.min(cap, contextWindow);
+}
+
+// shortcut: pi-ai 1.5.2's catalog lacks deepseek-v4-flash, which the DeepSeek API serves; it borrows v4-pro's
+// settings, so its cost is reported at Pro prices. Drop this once the catalog lists the model.
+const CATALOG_ALIASES = [{ provider: 'deepseek', id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', borrowsFrom: 'deepseek-v4-pro' }];
+
+export function factoryModels(): Models {
+  const models = builtinModels();
+  for (const alias of CATALOG_ALIASES) {
+    const provider = models.getProvider(alias.provider);
+    const borrowed = models.getModel(alias.provider, alias.borrowsFrom);
+    if (!provider || !borrowed || models.getModel(alias.provider, alias.id)) continue;
+    const extended: Provider = { ...provider, getModels: () => [...provider.getModels(), { ...borrowed, id: alias.id, name: alias.name }] };
+    delete (extended as { getAllModels?: unknown }).getAllModels;
+    models.setProvider(extended);
+  }
+  return models;
 }

@@ -14,8 +14,10 @@ It runs a fixed loop in code: the coder implements your brief and pushes a commi
    - **Acceptance criteria:** at most five, each a specific, testable condition.
    - **Boundaries:** what is out of scope, and what must not change.
    - **Project facts:** what earlier features already built that this one relies on, from their outcomes.
-4. **Deliver in order.** Call `deliver_feature` once per feature, one at a time. If a feature is not delivered, do not deliver the features that depend on it.
-5. **Report.** Reply with one line per feature: its name, the outcome, and the branch and SHA when delivered. Then list what needs a person: features stopped or not delivered, and questions the coder raised.
+4. **Doubt the plan.** Call `consult_advisor` once with the ordered features and their briefs as the artifact and the specification, unchanged, as the contract. Never pass your reasoning or your conclusion. For each finding, check it against the specification: fix the brief when the finding holds, drop it when it does not. Consult again only if you changed a brief substantially, at most twice in total.
+5. **Deliver in order.** Call `deliver_feature` once per feature, one at a time. If a feature is not delivered, do not deliver the features that depend on it.
+6. **Map failures.** When a feature is not delivered, call `consult_advisor` with its outcome as the artifact and its brief as the contract, and put in your report what the advisor thinks went wrong.
+7. **Report.** Reply with one line per feature: its name, the outcome, and the branch and SHA when delivered. Then list what needs a person: features stopped or not delivered, and questions the coder raised.
 
 ## Rules
 

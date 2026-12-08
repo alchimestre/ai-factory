@@ -1,0 +1,1 @@
+{"behaviour": "marks a to-do done", "request": {"method": "PATCH", "path": "/todos/1", "headers": {"content-type": "application/json"}, "body": "{\"done\": true}"}, "expect": "Status 200 and the JSON to-do with id 1 and done true"}

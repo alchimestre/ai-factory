@@ -2,3 +2,4 @@
 node_modules/
 agent/anthropic.token
 agent/typesafe.key
+agent/deepseek.key

@@ -1,0 +1,1 @@
+{"behaviour": "lists the remaining to-dos in creation order", "request": {"path": "/todos"}, "expect": "Status 200 and a JSON array holding exactly one to-do: id 1, title buy milk, done true"}

@@ -6,9 +6,11 @@ generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
   - name: prompts
-    files: [prompts/coder.md, prompts/orchestrator.md]
+    files: [prompts/advisor.md, prompts/coder.md, prompts/orchestrator.md]
 secretGenerator:
   - name: anthropic
     files: [oauth-token=anthropic.token]
   - name: typesafe
     files: [api-key=typesafe.key]
+  - name: deepseek
+    files: [api-key=deepseek.key]

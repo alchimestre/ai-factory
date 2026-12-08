@@ -1,0 +1,1 @@
+{"behaviour": "deletes a to-do", "request": {"method": "DELETE", "path": "/todos/2"}, "expect": "Status 204 and an empty body"}

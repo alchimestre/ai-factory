@@ -1,0 +1,1 @@
+{"behaviour": "refuses a body that is not JSON", "request": {"method": "POST", "path": "/todos", "headers": {"content-type": "application/json"}, "body": "{title:"}, "expect": "Status 400 and a JSON body with an error"}

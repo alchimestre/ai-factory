@@ -1,0 +1,1 @@
+{"behaviour": "increments by a given amount", "request": {"method": "POST", "path": "/counter/increment", "headers": {"content-type": "application/json"}, "body": "{\"by\": 5}"}, "expect": "Status 200 and a JSON body whose value is 6"}

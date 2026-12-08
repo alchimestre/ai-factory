@@ -1,0 +1,1 @@
+{"behaviour": "starts the counter at zero", "request": {"path": "/counter"}, "expect": "Status 200 and a JSON body whose value is 0"}

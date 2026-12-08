@@ -1,0 +1,1 @@
+{"behaviour": "increments by one without a body", "request": {"method": "POST", "path": "/counter/increment"}, "expect": "Status 200 and a JSON body whose value is 1"}

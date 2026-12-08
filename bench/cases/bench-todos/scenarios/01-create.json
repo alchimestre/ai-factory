@@ -1,0 +1,1 @@
+{"behaviour": "creates a to-do", "request": {"method": "POST", "path": "/todos", "headers": {"content-type": "application/json"}, "body": "{\"title\": \"buy milk\"}"}, "expect": "Status 201 and a JSON to-do with id 1, title buy milk and done false"}

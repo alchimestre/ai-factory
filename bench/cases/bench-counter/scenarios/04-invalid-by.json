@@ -1,0 +1,1 @@
+{"behaviour": "refuses an amount that is not a whole number from 1 to 100", "request": {"method": "POST", "path": "/counter/increment", "headers": {"content-type": "application/json"}, "body": "{\"by\": 2.5}"}, "expect": "Status 400 and a JSON body with an error"}
