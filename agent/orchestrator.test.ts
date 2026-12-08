@@ -59,3 +59,74 @@ test('a rework request repeats the brief before the feedback', () => {
   assert.equal(coderRequest('greet', 'Say hello.', ''), 'Feature: greet\n\nSay hello.');
   assert.match(coderRequest('greet', 'Say hello.', '- greets by name'), /^Feature: greet\n\nSay hello\.\n\n## Rework[\s\S]*- greets by name$/);
 });
+
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' };
+const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
+
+// A fake integrator and launcher: every merge succeeds, promotes, and gets the candidate's ready sandbox.
+function integratingFactory(conflicts: string[] = []) {
+  const coders = { normal: new CoderPool([]), fast: new CoderPool([]) };
+  const factory = new Factory({ coders, ...NO_PEERS }, 'run', () => {});
+  const built: string[] = [];
+  const destroyed: string[] = [];
+  const merged = new Set<string>();
+  let head = 0;
+  Object.assign(factory, {
+    call: async (_base: string, path: string, init?: { body?: string }) => {
+      const body = JSON.parse(init?.body ?? '{}');
+      if (path === '/merges') {
+        if (conflicts.includes(body.feature)) return { status: 'conflict', files: ['server.js'] };
+        if (merged.has(body.sha)) return { status: 'already integrated', integration: String(head).repeat(40) };
+        merged.add(body.sha);
+        head += 1;
+        return { status: 'merged', candidate: String(head).repeat(40) };
+      }
+      if (path === '/promotions') return { integration: body.candidate };
+      return { id: path.split('/').at(-1), status: destroyed.includes(path.split('/').at(-1) ?? '') ? 'destroying' : 'ready' };
+    },
+    runSandbox: async (sha: string) => {
+      built.push(sha);
+      return { id: `sb-${sha.slice(0, 1)}`, status: 'ready', phases: {}, address: 'app' };
+    },
+    destroy: async (sandbox: { id: string }) => {
+      destroyed.push(sandbox.id);
+    },
+    askJudge: async () => PASS,
+  });
+  return { factory, built, destroyed };
+}
+
+test('a recheck of an unchanged integration head judges a fresh sandbox, not one an earlier judgement left state in', async () => {
+  const { factory, built, destroyed } = integratingFactory();
+  await factory.integrate([{ feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA }]);
+  assert.deepEqual(destroyed, ['sb-1']);
+  const recheck = await factory.integrate([{ feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA }]);
+  assert.match(recheck.text, /greet: pass/);
+  assert.deepEqual(built, ['1'.repeat(40), '1'.repeat(40)]);
+  assert.deepEqual(destroyed, ['sb-1', 'sb-1']);
+});
+
+test('a conflicting merge leaves integration alone and returns rework for the coder', async () => {
+  const { factory } = integratingFactory(['todos']);
+  const integration = await factory.integrate([{ feature: 'todos', branch: 'agents/coder-1/todos', sha: NEW_SHA }]);
+  assert.match(integration.text, /todos: conflicts with integration in server\.js/);
+  assert.match(integration.rework.todos, /git_merge[\s\S]*server\.js|server\.js[\s\S]*git_merge/);
+});
+
+test('a rework delivery sends the coder back to the earlier branch with the feedback', async () => {
+  const fastUrl = 'https://coder-fast-0.coder-fast.agents.svc:8443';
+  const coders = { normal: new CoderPool([]), fast: new CoderPool([fastUrl]) };
+  const factory = new Factory({ coders, ...NO_PEERS }, 'run', () => {});
+  const asked: string[] = [];
+  Object.assign(factory, {
+    askCoder: async (_url: string, _messageId: string, text: string) => {
+      asked.push(text);
+      return `Pushed at ${NEW_SHA}`;
+    },
+    check: async () => ({ outcome: 'Delivered agents/coder-fast-0/todos' }),
+  });
+  const rework = { feedback: 'Your branch conflicts with integration in server.js.', startFrom: 'agents/coder-1/todos' };
+  const delivery = await factory.deliver('todos', 'List todos.', 'todos', 'fast', rework);
+  assert.equal(delivery.delivered, true);
+  assert.match(asked[0], /from: "agents\/coder-1\/todos"[\s\S]*conflicts with integration in server\.js/);
+});

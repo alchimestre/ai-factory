@@ -21,8 +21,6 @@ export type Peers = {
   observer: string;
 };
 export type Delivered = { feature: string; branch: string; sha: string };
-// The integration head's running sandbox, kept between integrations so a recheck of an unchanged head skips the rebuild.
-export type IntegrationHead = { head?: { sha: string; sandbox: Sandbox } };
 type Merge = { status: 'merged'; candidate: string } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
@@ -30,12 +28,13 @@ type Report = (event: string, fields: object) => void;
 type Attempt = Delivery & { feedback?: string; branch?: string };
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
+type Rework = { feedback: string; startFrom: string };
+export type Integration = { text: string; rework: Record<string, string> };
 export type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string };
 
 export function orchestratorExtension(peers: Peers, report: Report) {
   // Integration is one branch: a merge built while another promotes is refused, so integrations queue.
   const oneIntegrationAtATime = serializer();
-  const integrationHead: IntegrationHead = {};
   const plan = defineTool({
     name: 'plan_features',
     description: 'Send the specification to the planner. Returns the features in delivery order, each with its pace and brief, '
@@ -67,14 +66,21 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     replay: 'safe',
     execute: async ({ feature, brief, pace = 'normal' }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
-      const factory = new Factory(peers, `${api.taskId}-${feature}`, report, integrationHead);
+      const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
         const delivery = await factory.deliver(feature, brief, feature, pace);
         report('delivered', { feature, pace, delivered: delivery.delivered, rounds: delivery.rounds });
-        if (!delivery.delivered || !delivery.branch || !delivery.sha) return outcome(delivery.text);
-        const delivered = { feature, branch: delivery.branch, sha: delivery.sha };
-        const integration = await oneIntegrationAtATime(() => factory.integrate([delivered]));
-        return outcome(`${delivery.text}\n\nIntegration:\n${integration}`);
+        const integration = await integrateDelivery(factory, feature, delivery);
+        const rework = integration?.rework[feature];
+        if (!rework || !delivery.branch) return outcome(integration ? `${delivery.text}\n\nIntegration:\n${integration.text}` : delivery.text);
+        // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
+        report('integration rework', { feature, from: delivery.branch });
+        const reworker = new Factory(peers, `${api.taskId}-${feature}-rework`, report);
+        const redelivery = await reworker.deliver(feature, brief, feature, pace, { feedback: rework, startFrom: delivery.branch });
+        report('delivered', { feature, pace, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
+        const reintegration = await integrateDelivery(reworker, feature, redelivery);
+        const first = `First integration:\n${integration.text}`;
+        return outcome(`${first}\n\nReworked: ${redelivery.text}${reintegration ? `\n\nIntegration:\n${reintegration.text}` : ''}`);
       } catch (error) {
         report('delivery failed', { feature, error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
@@ -95,9 +101,9 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     }),
     replay: 'safe',
     execute: async ({ features }, api) => {
-      const factory = new Factory(peers, `${api.taskId}-integration`, report, integrationHead);
+      const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
-        return outcome(await oneIntegrationAtATime(() => factory.integrate(features)));
+        return outcome((await oneIntegrationAtATime(() => factory.integrate(features))).text);
       } catch (error) {
         report('integration failed', { error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
@@ -105,6 +111,12 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     },
   });
   return defineExtension({ name: 'orchestrator', tools: [plan, deliver, integrate] });
+
+  async function integrateDelivery(factory: Factory, feature: string, delivery: Delivery): Promise<Integration | undefined> {
+    if (!delivery.delivered || !delivery.branch || !delivery.sha) return undefined;
+    const delivered = { feature, branch: delivery.branch, sha: delivery.sha };
+    return oneIntegrationAtATime(() => factory.integrate([delivered]));
+  }
 }
 
 // Every side effect is keyed by the run and round, so a replayed delivery resumes instead of duplicating work:
@@ -114,20 +126,20 @@ export class Factory {
   private readonly runId: string;
   private readonly report: Report;
   private blockingReview?: string;
-  private readonly integrationHead: IntegrationHead;
 
-  constructor(peers: Peers, runId: string, report: Report, integrationHead: IntegrationHead = {}) {
+  constructor(peers: Peers, runId: string, report: Report) {
     this.peers = peers;
     this.runId = runId;
     this.report = report;
-    this.integrationHead = integrationHead;
   }
 
   // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
   // A normal delivery gets one round on the normal pool; if that round fails, the fast pool reworks it from the feedback.
-  async deliver(feature: string, brief: string, scenarioSet = feature, pace: Pace = 'normal'): Promise<Delivery> {
+  // `rework` sends the coder back to an earlier attempt with feedback, such as a conflict with integration.
+  async deliver(feature: string, brief: string, scenarioSet = feature, pace: Pace = 'normal', rework?: Rework): Promise<Delivery> {
     const lastRound = pace === 'fast' ? MAX_ROUNDS : 1;
-    const attempt = await this.runRounds(pace, { feature, brief, scenarioSet }, 1, lastRound, '');
+    const work = { feature, brief, scenarioSet, startFrom: rework?.startFrom };
+    const attempt = await this.runRounds(pace, work, 1, lastRound, rework?.feedback ?? '');
     if (attempt.delivered || pace === 'fast' || attempt.feedback === undefined) return attempt;
     this.report('escalated', { feature, round: lastRound, from: attempt.branch });
     const startFrom = attempt.feedback ? attempt.branch : undefined;
@@ -196,36 +208,44 @@ export class Factory {
 
   // The launcher keys sandboxes on the SHA, so the promoted candidate's sandbox is the integration head's: reuse it
   // instead of deleting it and asking for the same SHA again, which returns the one being destroyed.
-  async integrate(features: Delivered[]): Promise<string> {
+  async integrate(features: Delivered[]): Promise<Integration> {
     const lines: string[] = [];
+    const rework: Record<string, string> = {};
     const integrated: string[] = [];
-    let head: { sha: string; sandbox?: Sandbox } | undefined = this.integrationHead.head;
+    let head: { sha: string; sandbox?: Sandbox } | undefined;
     for (const delivered of features) {
       const merged = await this.integrateOne(delivered);
       lines.push(`${delivered.feature}: ${merged.text}`);
+      if (merged.rework) rework[delivered.feature] = merged.rework;
       if (!merged.integration) continue;
       integrated.push(delivered.feature);
       if (merged.integration === head?.sha) continue;
       if (head?.sandbox) await this.destroy(head.sandbox);
       head = { sha: merged.integration, sandbox: merged.sandbox };
     }
-    if (!head || integrated.length === 0) return lines.join('\n');
+    if (!head || integrated.length === 0) return { text: lines.join('\n'), rework };
     const judged = await this.judgeIntegration(integrated, head.sha, head.sandbox);
-    this.integrationHead.head = judged.sandbox && { sha: head.sha, sandbox: judged.sandbox };
-    return [...lines, ...judged.lines].join('\n');
+    return { text: [...lines, ...judged].join('\n'), rework };
   }
 
-  private async integrateOne(delivered: Delivered): Promise<{ text: string; integration?: string; sandbox?: Sandbox }> {
+  private async integrateOne(delivered: Delivered): Promise<{ text: string; integration?: string; sandbox?: Sandbox; rework?: string }> {
     const merge = await this.call<Merge>(this.peers.integratorUrl, '/merges', { method: 'POST', body: JSON.stringify(delivered) });
     this.report('merge', { ...delivered, ...merge });
     if (merge.status === 'already integrated') return { text: 'already on integration.', integration: merge.integration };
-    if (merge.status === 'conflict') return { text: `conflicts with integration in ${merge.files.join(', ')}. Redeliver it so the coder merges integration and resolves them.` };
+    if (merge.status === 'conflict') {
+      const files = merge.files.join(', ');
+      const rework = `Your branch conflicts with integration in ${files}: other features changed them since you started. Call \`git_merge\` with integration, resolve every conflict so both sides keep working, and commit.`;
+      return { text: `conflicts with integration in ${files}.`, rework };
+    }
     if (merge.status !== 'merged') return { text: `the integrator refused it: ${merge.error}` };
     const sandbox = await this.runSandbox(merge.candidate);
     this.report('sandbox', { feature: delivered.feature, sha: merge.candidate, status: sandbox.status, phases: sandbox.phases });
     let promoted = false;
     try {
-      if (sandbox.status === 'failed') return { text: `merged with integration, it breaks the build. Redeliver it with this feedback:\n${buildFeedback(sandbox)}` };
+      if (sandbox.status === 'failed') {
+        const feedback = buildFeedback(sandbox);
+        return { text: `merged with integration, it breaks the build:\n${feedback}`, rework: `Merged with integration, your branch breaks the build. Call \`git_merge\` with integration and fix it.\n${feedback}` };
+      }
       if (sandbox.status !== 'ready' && sandbox.status !== 'built') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
       const promotion = await this.call<{ integration?: string; error?: string }>(this.peers.integratorUrl, '/promotions', { method: 'POST', body: JSON.stringify({ candidate: merge.candidate }) });
       this.report('promotion', { feature: delivered.feature, candidate: merge.candidate, ...promotion });
@@ -237,14 +257,13 @@ export class Factory {
     }
   }
 
-  // Leaves a ready sandbox running and returns it, so the next integration reuses it while the head has not moved.
-  private async judgeIntegration(features: string[], head: string, kept?: Sandbox): Promise<{ lines: string[]; sandbox?: Sandbox }> {
-    const sandbox = kept && await this.stillReady(kept) ? kept : await this.runSandbox(head);
-    this.report('sandbox', { feature: INTEGRATION, sha: head, status: sandbox.status, phases: sandbox.phases, reused: sandbox === kept });
-    let keep = false;
+  // A judged app keeps the state its scenarios created, so a sandbox is judged once and then destroyed.
+  private async judgeIntegration(features: string[], head: string, kept?: Sandbox): Promise<string[]> {
+    const sandbox = kept ?? await this.runSandbox(head);
+    this.report('sandbox', { feature: INTEGRATION, sha: head, status: sandbox.status, phases: sandbox.phases });
     try {
-      if (sandbox.status === 'failed') return { lines: [`Integration at ${head} fails its build: ${buildFeedback(sandbox)}`] };
-      if (sandbox.status === 'built') return { lines: [`Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.`] };
+      if (sandbox.status === 'failed') return [`Integration at ${head} fails its build: ${buildFeedback(sandbox)}`];
+      if (sandbox.status === 'built') return [`Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.`];
       if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
       const lines = [`Integration at ${head}, judged:`];
       for (const feature of features) {
@@ -252,16 +271,10 @@ export class Factory {
         this.report('judged', { feature, sha: head, ...verdict });
         lines.push(`- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.join('; ')}` : ''}`}`);
       }
-      keep = true;
-      return { lines, sandbox };
+      return lines;
     } finally {
-      if (!keep) await this.destroy(sandbox);
+      await this.destroy(sandbox);
     }
-  }
-
-  private async stillReady(sandbox: Sandbox): Promise<boolean> {
-    const current = await this.call<Sandbox>(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`);
-    return current.status === 'ready';
   }
 
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
