@@ -1,34 +1,32 @@
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
-import { checkServerIdentity, rootCertificates, type PeerCertificate, type TLSSocket } from 'node:tls';
+import { rootCertificates, type TLSSocket } from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AgentCard } from '@a2a-js/sdk';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels, createProvider, type Model } from '@earendil-works/pi-ai';
-import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
 import { coderEnv, coderExtension } from './coder.ts';
+import { parseModelSpec } from './model.ts';
 import { orchestratorExtension } from './orchestrator.ts';
 
 const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
-const MODEL_MAX_TOKENS = 32_000;
 const HTTP_NOT_FOUND = 404;
 const TLS_DIR = '/tls';
 const DATA_DIR = '/data';
 const PROMPT_DIR = '/prompts';
 const MAX_TOOL_ROUNDS = 200;
-const MODEL_PROVIDER = 'factory-model';
 const context = BACKGROUND_CONTEXT;
 
 const podName = required('POD_NAME');
 const role = podName.replace(/-\d+$/, '');
 const callerPattern = new RegExp(`^(${required('CALLERS').split(',').join('|')})-\\d+$`);
-const model = modelFromEnv();
+const model = parseModelSpec(required('MODEL'));
 const isCoder = role === 'coder';
 
 setOutboundDispatcher();
@@ -38,7 +36,7 @@ if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
-    models: modelsFor(model),
+    models: builtinModels(),
     registry,
     env: isCoder ? coderEnv : undefined,
     onReport: (report) => log('report', { kind: report.kind, error: String(report.error) }),
@@ -46,7 +44,8 @@ const harness = await Harness.open(
   context,
 );
 const agent = {
-  model: { provider: model.provider, modelId: model.id },
+  model: { provider: model.provider, modelId: model.modelId },
+  thinkingLevel: model.thinkingLevel,
   instructions: readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8'),
   maxTurns: MAX_TOOL_ROUNDS,
 };
@@ -56,7 +55,7 @@ const a2a = a2aHttpHandler(
   { authenticate: callerOf },
 );
 const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, serve);
-server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: model.id }));
+server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL') }));
 setInterval(() => {
   server.setSecureContext(tlsOptions());
   setOutboundDispatcher();
@@ -98,52 +97,10 @@ function agentCard(): AgentCard {
   });
 }
 
-function modelFromEnv(): Model<'openai-completions'> {
-  return {
-    id: required('MODEL_ID'),
-    name: required('MODEL_ID'),
-    api: 'openai-completions',
-    provider: MODEL_PROVIDER,
-    baseUrl: required('MODEL_BASE_URL'),
-    reasoning: false,
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: Number(required('MODEL_CONTEXT_WINDOW')),
-    maxTokens: MODEL_MAX_TOKENS,
-  };
-}
-
-function modelsFor(selected: Model<'openai-completions'>) {
-  const apiKey = required('MODEL_API_KEY');
-  const models = createModels();
-  models.setProvider(createProvider({
-    id: MODEL_PROVIDER,
-    name: 'Factory model server',
-    baseUrl: selected.baseUrl,
-    auth: { apiKey: { name: 'Model server key', resolve: async () => ({ auth: { apiKey } }) } },
-    models: [selected],
-    api: openAICompletionsApi(),
-  }));
-  return models;
-}
-
 // Outbound calls present the pod certificate, so peers and the launcher know the caller.
-// shortcut: the model server's self-signed certificate names another host, so it is pinned by file and its name
-// checked against MODEL_TLS_NAME; drop this once the certificate carries the service name.
 function setOutboundDispatcher(): void {
-  const modelHost = new URL(required('MODEL_BASE_URL')).hostname;
-  const expectedName = required('MODEL_TLS_NAME');
-  const modelCa = readFileSync(required('MODEL_CA_FILE'), 'utf8');
   const { key, cert, ca } = tlsOptions();
-  setGlobalDispatcher(new Agent({
-    connect: {
-      key,
-      cert,
-      ca: [...rootCertificates, modelCa, ca.toString('utf8')],
-      checkServerIdentity: (host: string, peer: PeerCertificate) =>
-        checkServerIdentity(host === modelHost ? expectedName : host, peer),
-    },
-  }));
+  setGlobalDispatcher(new Agent({ connect: { key, cert, ca: [...rootCertificates, ca.toString('utf8')] } }));
 }
 
 function tlsOptions() {

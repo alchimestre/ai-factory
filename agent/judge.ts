@@ -3,9 +3,10 @@ import { readdir, readFile } from 'node:fs/promises';
 import https from 'node:https';
 import type { TLSSocket } from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ClassifierQuestion } from '@earendil-works/pi-ai';
+import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
+import { parseModelSpec } from './model.ts';
 
 const PORT = 8443;
 const TLS_DIR = '/tls';
@@ -28,11 +29,11 @@ export type Scenario = {
 };
 export type Outcome = 'pass' | 'fail' | 'unsure';
 type Observed = { status: number; contentType: string; body: string } | { error: string };
+type Classifier = ClassifierModel<ClassifierApi>;
 
 const podName = process.env.POD_NAME ?? '';
 const role = podName.replace(/-\d+$/, '');
 const models = builtinModels();
-const jev = models.getModelOfType('classifier', 'typesafe', 'jev-latest')!;
 
 const QUESTION: ClassifierQuestion = {
   type: 'bool',
@@ -49,15 +50,16 @@ if (import.meta.main) main();
 function main(): void {
   const scenariosUrl = required('SCENARIOS_REPO_URL');
   const callers = new Set(required('CALLERS').split(',').map((callerRole) => new RegExp(`^${callerRole}-\\d+$`)));
+  const classifier = classifierFromEnv();
   mkdirSync(SCENARIO_DIR, { recursive: true });
   const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, (request, response) =>
-    void handle(request, response, callers, scenariosUrl).catch((error) => reply(response, HTTP_BAD_REQUEST, { error: String(error) })));
-  server.listen(PORT, () => log('started', { port: PORT, model: jev.id }));
+    void handle(request, response, callers, scenariosUrl, classifier).catch((error) => reply(response, HTTP_BAD_REQUEST, { error: String(error) })));
+  server.listen(PORT, () => log('started', { port: PORT, model: required('MODEL') }));
   setInterval(() => server.setSecureContext(tlsOptions()), TLS_RELOAD_INTERVAL_MS);
   process.on('SIGTERM', () => server.close(() => process.exit(0)));
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, callers: Set<RegExp>, scenariosUrl: string) {
+async function handle(request: IncomingMessage, response: ServerResponse, callers: Set<RegExp>, scenariosUrl: string, classifier: Classifier) {
   const caller = String((request.socket as TLSSocket).getPeerCertificate().subject?.CN);
   if (![...callers].some((pattern) => pattern.test(caller))) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
   if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts only' });
@@ -67,7 +69,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   try {
     const scenarios = await loadScenarios(scenariosUrl, feature);
     if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for feature ${feature}` });
-    const verdict = await judgeScenarios(scenarios, address);
+    const verdict = await judgeScenarios(scenarios, address, classifier);
     log('verdict', { caller, feature, address, ...verdict });
     reply(response, HTTP_OK, verdict);
   } catch (error) {
@@ -77,11 +79,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
-async function judgeScenarios(scenarios: Scenario[], address: string) {
+async function judgeScenarios(scenarios: Scenario[], address: string, classifier: Classifier) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
   for (const scenario of scenarios) {
     const observed = await send(address, scenario.request);
-    results.push({ behaviour: scenario.behaviour, outcome: await decide(scenario, observed) });
+    results.push({ behaviour: scenario.behaviour, outcome: await decide(scenario, observed, classifier) });
   }
   return summarise(results);
 }
@@ -109,13 +111,20 @@ async function send(address: string, request: Scenario['request']): Promise<Obse
   }
 }
 
-async function decide(scenario: Scenario, observed: Observed): Promise<Outcome> {
+async function decide(scenario: Scenario, observed: Observed, classifier: Classifier): Promise<Outcome> {
   if ('error' in observed) return 'fail';
   const state = { request: scenario.request, response: observed, expected: scenario.expect };
-  const result = await models.classify(jev, { state, questions: { shows: QUESTION } });
+  const result = await models.classify(classifier, { state, questions: { shows: QUESTION } });
   const answer = result.answers.shows;
   if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
   return outcomeOf(answer.probability);
+}
+
+function classifierFromEnv(): Classifier {
+  const { provider, modelId } = parseModelSpec(required('MODEL'));
+  const classifier = models.getModelOfType('classifier', provider, modelId);
+  if (!classifier) throw new Error(`no classifier model ${provider}/${modelId}`);
+  return classifier;
 }
 
 export function outcomeOf(probability: number): Outcome {

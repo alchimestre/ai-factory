@@ -30,22 +30,17 @@ spec:
             - {name: CODER_URL, value: "https://coder-0.coder.agents.svc:8443"}
             - {name: JUDGE_URL, value: "https://judge-0.judge.agents.svc:8443"}
             - {name: LAUNCHER_URL, value: "https://launcher-0.launcher.agents.svc:8443"}
-            - {name: MODEL_CA_FILE, value: /model/ca.crt}
-            - name: MODEL_API_KEY
-              valueFrom: {secretKeyRef: {name: model-server, key: api-key}}
-          envFrom:
-            - configMapRef: {name: model-server}
+            - {name: MODEL, value: "anthropic/claude-opus-5-5:medium"}
+            - name: ANTHROPIC_API_KEY
+              valueFrom: {secretKeyRef: {name: anthropic, key: api-key}}
           ports: [{name: a2a, containerPort: 8443}]
           readinessProbe:
             tcpSocket: {port: a2a}
           volumeMounts:
             - {name: data, mountPath: /data}
-            - {name: model, mountPath: /model, readOnly: true}
             - {name: prompts, mountPath: /prompts, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
       volumes:
-        - name: model
-          secret: {secretName: model-server, items: [{key: ca.crt, path: ca.crt}]}
         - name: prompts
           configMap: {name: prompts}
         - name: tls

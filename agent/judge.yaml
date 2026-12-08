@@ -29,6 +29,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - {name: CALLERS, value: orchestrator}
             - {name: SCENARIOS_REPO_URL, value: https://forgejo-0.forgejo.agents.svc/factory/scenarios.git}
+            - {name: MODEL, value: typesafe/jev-latest}
             - name: TYPESAFE_API_KEY
               valueFrom: {secretKeyRef: {name: typesafe, key: api-key}}
           ports: [{name: https, containerPort: 8443}]
