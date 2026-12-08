@@ -51,6 +51,7 @@ const config = {
   buildImage: requiredEnv('BUILD_IMAGE'),
   buildCommand: requiredEnv('BUILD_COMMAND'),
   runCommand: requiredEnv('RUN_COMMAND'),
+  npmRegistry: requiredEnv('NPM_REGISTRY'),
 };
 // shortcut: tokens live in memory, so a launcher restart fails in-flight fetches; persist them if restarts become common.
 const archiveTokens = new Map<string, { id: string; sha: string }>();

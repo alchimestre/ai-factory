@@ -10,7 +10,7 @@ providerKeys:
 
 roles:
   orchestrator: {model: "anthropic/claude-opus-5-5:low"}
-  planner: {model: "anthropic/claude-opus-5-5:low"}
+  planner: {model: "anthropic/claude-opus-5-5:high"}
   advisor: {model: "deepseek/deepseek-flash:high"}
   coder: {model: "anthropic/claude-haiku-5-5:medium", replicas: 3, contextTokens: 100000}
   coder-fast: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 2}

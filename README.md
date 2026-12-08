@@ -11,7 +11,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Agent | Does | Model | Source |
 |---|---|---|---|
 | Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
-| Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, low effort | `agent/prompts/planner.md` |
+| Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Haiku, medium (3 replicas) | `agent/coder.ts` |
 | Fast coder | Same as coder; takes urgent work and rework after a failed first round | Claude Sonnet, medium (2 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a plan or a design; planner, coders and orchestrator consult it | DeepSeek | `agent/advisor.ts` |

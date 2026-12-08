@@ -37,6 +37,7 @@ export interface SandboxConfig {
   buildImage: string;
   buildCommand: string;
   runCommand: string;
+  npmRegistry: string;
 }
 
 interface Condition { type: string; status: string }
@@ -149,6 +150,7 @@ export function buildJob(id: string, config: SandboxConfig) {
     name: 'build',
     image: config.buildImage,
     workingDir: WORK_DIR,
+    env: [{ name: 'npm_config_registry', value: config.npmRegistry }],
     command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };

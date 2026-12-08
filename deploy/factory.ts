@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
-import { sandboxPolicies } from './sandbox-policies.ts';
+import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 
 export type Role = { model: string; replicas?: number; contextTokens?: number };
 export type FactoryConfig = {
@@ -35,6 +35,8 @@ const ARCHIVE_PORT = 8080;
 const FORGEJO_PORT = 443;
 const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
+const NPM_CACHE_SIZE = '10Gi';
+const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:6.1.2';
 const AGENT_USER_GROUP = 1000;
 const CA_VALIDITY = '87600h';
 const PROMPT_DIR = new URL('../agent/prompts/', import.meta.url);
@@ -54,6 +56,7 @@ namespaces();
 certificateAuthority();
 forgejo();
 for (const manifest of sandboxPolicies(ns, sandboxNs, config.sandbox.egress)) add(manifest);
+npmCache();
 launcher();
 prompts();
 agents();
@@ -122,6 +125,28 @@ function forgejo(): void {
   add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, containers, volumes }, FORGEJO_DATA_SIZE));
 }
 
+// Packages fetched once from the npm registry and kept; publishing is closed, so a build cannot plant a package for another.
+function npmCache(): void {
+  add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'npm-cache', namespace: ns }, data: { 'config.yaml': readDeployFile('npm-cache.yaml') } });
+  add(headlessService('npm-cache', 'npm', NPM_CACHE_PORT));
+  const builds = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': sandboxNs } }, podSelector: { matchLabels: { phase: 'build' } } };
+  add({
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata: { name: 'npm-cache', namespace: ns },
+    spec: { podSelector: { matchLabels: { app: 'npm-cache' } }, policyTypes: ['Ingress'], ingress: [{ from: [builds], ports: [{ port: NPM_CACHE_PORT }] }] },
+  });
+  const container = {
+    name: 'verdaccio',
+    image: NPM_CACHE_IMAGE,
+    ports: [{ name: 'npm', containerPort: NPM_CACHE_PORT }],
+    readinessProbe: { tcpSocket: { port: 'npm' } },
+    volumeMounts: [{ name: 'config', mountPath: '/verdaccio/conf', readOnly: true }, { name: 'data', mountPath: '/verdaccio/storage' }],
+  };
+  const pod = { automountServiceAccountToken: false, enableServiceLinks: false, containers: [container], volumes: [{ name: 'config', configMap: { name: 'npm-cache' } }] };
+  add(statefulSet('npm-cache', 1, pod, NPM_CACHE_SIZE));
+}
+
 function launcher(): void {
   const identity = { apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name: 'launcher', namespace: ns } };
   add(identity);
@@ -170,6 +195,7 @@ function launcherEnv(): Env[] {
     value('FETCH_IMAGE', sandbox.fetchImage),
     value('BUILD_IMAGE', sandbox.buildImage),
     value('BUILD_COMMAND', sandbox.buildCommand),
+    value('NPM_REGISTRY', `http://${npmCacheHost(ns)}:${NPM_CACHE_PORT}/`),
     value('RUN_COMMAND', sandbox.runCommand),
     { name: 'AGENTS_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
     { name: 'POD_IP', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
