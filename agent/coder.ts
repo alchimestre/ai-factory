@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Context } from '@earendil-works/chord/context';
@@ -74,7 +75,21 @@ export function coderExtension(podName: string, repoUrl: string) {
     replay: 'safe',
     execute: async () => attempt(() => git(WORK_DIR, ['ls-files', '--cached', '--others', '--exclude-standard'])),
   });
-  const fileTools = [createReadTool(), createWriteTool(), createEditTool()];
+  const deleteFile = defineTool({
+    name: 'delete_file',
+    description: 'Delete one file of the working copy. The deletion is part of the next git_commit.',
+    parameters: obj({ path: str({ description: 'File path, relative to the repository root' }) }),
+    replay: 'safe',
+    execute: async ({ path }, _api, context) => {
+      const resolved = await coderEnv().absolutePath(path, context);
+      if (!resolved.ok) return failure(resolved.error.message);
+      return attempt(async () => {
+        await rm(resolved.value, { force: true });
+        return `Deleted ${path}.`;
+      });
+    },
+  });
+  const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
   return defineExtension({ name: 'coder', tools: [checkout, listFiles, ...fileTools, commit, push] });
 }
 
