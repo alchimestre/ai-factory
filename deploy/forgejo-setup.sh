@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Usage: deploy/forgejo-setup.sh <agent-pod>...   e.g. coder-0 coder-1 integrator-0 judge-0
-# Creates one Forgejo user per agent pod, the code and scenarios repos, and their protection rules.
+# Usage: deploy/forgejo-setup.sh <agent-pod>...   e.g. coder-0 coder-1 coder-2 integrator-0 judge-0 launcher-0 orchestrator-0
+# Creates one Forgejo user per agent pod, the code and scenarios repos, and their protection rules. Name every coder
+# replica: a coder pod without a user cannot check out or push.
 # Rules are recreated on every run because Forgejo picks the oldest matching glob rule.
 set -euo pipefail
 

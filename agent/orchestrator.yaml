@@ -27,7 +27,7 @@ spec:
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - {name: CALLERS, value: operator}
-            - {name: CODER_URL, value: "https://coder-0.coder.agents.svc:8443"}
+            - {name: CODER_URLS, value: "https://coder-0.coder.agents.svc:8443,https://coder-1.coder.agents.svc:8443,https://coder-2.coder.agents.svc:8443"}
             - {name: JUDGE_URL, value: "https://judge-0.judge.agents.svc:8443"}
             - {name: LAUNCHER_URL, value: "https://launcher-0.launcher.agents.svc:8443"}
             - {name: MODEL, value: "anthropic/claude-opus-5-5:medium"}

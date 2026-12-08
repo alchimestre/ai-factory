@@ -8,7 +8,7 @@ cases=${CASES:-$(cd "$(dirname "$0")/cases" && ls)}
 for model in "$@"; do
   kubectl -n agents set env statefulset/coder "MODEL=$model"
   kubectl -n agents rollout status statefulset/coder --timeout=300s
-  "$(dirname "$0")/wait-reachable.sh" orchestrator-0 coder-0
+  for pod in $(kubectl -n agents get pods -l app=coder -o name | cut -d/ -f2); do "$(dirname "$0")/wait-reachable.sh" orchestrator-0 "$pod"; done
   label=$(echo "$model" | tr '/:.' '---' | sed 's/^anthropic-//')
   # shellcheck disable=SC2086
   kubectl -n agents exec orchestrator-0 -- node bench/coder.ts "$label" "$reps" $cases | tee -a "$results"

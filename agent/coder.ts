@@ -26,6 +26,8 @@ export function coderExtension(podName: string, repoUrl: string) {
       + 'not exist yet. Discards uncommitted changes left by earlier work. Call it first.',
     parameters: obj({ feature: str({ description: 'Feature name: lowercase letters, digits and dashes' }) }),
     replay: 'safe',
+    // Parallel with list_files or a read, those see the previous feature's checkout.
+    executionMode: 'sequential',
     execute: async ({ feature }) => {
       if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
       const cwd = WORK_DIR;
@@ -45,6 +47,7 @@ export function coderExtension(podName: string, repoUrl: string) {
     name: 'git_commit',
     description: 'Stage every change in the working directory and commit it with the given message.',
     parameters: obj({ message: str({ description: '<type>: <what and why>' }) }),
+    executionMode: 'sequential',
     execute: async ({ message }) => {
       const cwd = WORK_DIR;
       return attempt(async () => {
@@ -59,6 +62,7 @@ export function coderExtension(podName: string, repoUrl: string) {
     description: 'Push the current branch to the code repository and return the commit SHA.',
     parameters: obj({}),
     replay: 'safe',
+    executionMode: 'sequential',
     execute: async () => {
       const cwd = WORK_DIR;
       return attempt(async () => {

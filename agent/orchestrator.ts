@@ -10,7 +10,7 @@ const SANDBOX_DEADLINE_MS = 2_400_000;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
 const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 
-export type Peers = { coderUrl: string; judgeUrl: string; launcherUrl: string; observer: string };
+export type Peers = { coders: CoderPool; judgeUrl: string; launcherUrl: string; observer: string };
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
@@ -56,12 +56,16 @@ export class Factory {
   }
 
   // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
-  async deliver(feature: string, brief: string, scenarioSet = feature): Promise<Delivery> {
-    const branch = `agents/${podOf(this.peers.coderUrl)}/${feature}`;
+  deliver(feature: string, brief: string, scenarioSet = feature): Promise<Delivery> {
+    return this.peers.coders.use((coderUrl) => this.deliverWith(coderUrl, feature, brief, scenarioSet));
+  }
+
+  private async deliverWith(coderUrl: string, feature: string, brief: string, scenarioSet: string): Promise<Delivery> {
+    const branch = `agents/${podOf(coderUrl)}/${feature}`;
     let feedback = '';
     let previousSha: string | undefined;
     for (let round = 1; round <= MAX_ROUNDS; round++) {
-      const reply = await this.askCoder(`${this.runId}-${round}`, coderRequest(feature, brief, feedback));
+      const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, coderRequest(feature, brief, feedback));
       const sha = lastSha(reply);
       this.report('coded', { feature, round, sha });
       if (!sha || sha === previousSha) {
@@ -93,8 +97,8 @@ export class Factory {
     }
   }
 
-  private async askCoder(messageId: string, text: string): Promise<string> {
-    const client = await connectAgent(this.peers.coderUrl);
+  private async askCoder(coderUrl: string, messageId: string, text: string): Promise<string> {
+    const client = await connectAgent(coderUrl);
     const response = await sendText(client, text, { messageId });
     const result = isTask(response) ? await waitForTask(client, response.id) : response;
     return textOf(result);
@@ -120,6 +124,27 @@ export class Factory {
   private async call<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' } });
     return (await response.json()) as T;
+  }
+}
+
+// A coder pod has one working copy, so it works on one delivery at a time; parallel deliveries need several pods.
+export class CoderPool {
+  private readonly idle: string[];
+  private readonly waiting: ((url: string) => void)[] = [];
+
+  constructor(urls: string[]) {
+    this.idle = [...urls];
+  }
+
+  async use<T>(work: (coderUrl: string) => Promise<T>): Promise<T> {
+    const url = this.idle.shift() ?? await new Promise<string>((resolve) => this.waiting.push(resolve));
+    try {
+      return await work(url);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next(url);
+      else this.idle.push(url);
+    }
   }
 }
 

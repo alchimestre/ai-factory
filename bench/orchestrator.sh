@@ -8,7 +8,7 @@ results=$2 reps=$3 coder_model=$4
 shift 4
 kubectl -n agents set env statefulset/coder "MODEL=$coder_model"
 kubectl -n agents rollout status statefulset/coder --timeout=300s
-"$(dirname "$0")/wait-reachable.sh" orchestrator-0 coder-0
+for pod in $(kubectl -n agents get pods -l app=coder -o name | cut -d/ -f2); do "$(dirname "$0")/wait-reachable.sh" orchestrator-0 "$pod"; done
 for model in "$@"; do
   kubectl -n agents set env statefulset/orchestrator "MODEL=$model"
   kubectl -n agents rollout status statefulset/orchestrator --timeout=300s

@@ -10,7 +10,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata: {name: coder}
 spec:
-  replicas: 1
+  replicas: 3 # one entry per replica in the orchestrator's CODER_URLS
   serviceName: coder
   selector: {matchLabels: {app: coder}}
   template:

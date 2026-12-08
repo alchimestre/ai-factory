@@ -133,7 +133,16 @@ export function outcomeOf(probability: number): Outcome {
   return 'unsure';
 }
 
-async function loadScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
+// Concurrent verdicts share one scenarios checkout; overlapping fetch and reset collide on git's index lock.
+let scenarioQueue: Promise<unknown> = Promise.resolve();
+
+function loadScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
+  const load = scenarioQueue.then(() => readScenarios(repoUrl, feature));
+  scenarioQueue = load.catch(() => undefined);
+  return load;
+}
+
+async function readScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
   const git = (args: string[]) => runGit(podName, SCENARIO_DIR, args);
   if (!(await isRepository(SCENARIO_DIR))) await git(['clone', '--config', 'core.symlinks=false', repoUrl, '.']);
   await git(['fetch', '--prune', 'origin']);

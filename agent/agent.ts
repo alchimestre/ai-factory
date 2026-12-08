@@ -13,7 +13,7 @@ import { Agent, setGlobalDispatcher } from 'undici';
 import { advisorExtension } from './advisor.ts';
 import { coderEnv, coderExtension } from './coder.ts';
 import { contextCapTokens, parseModelSpec } from './model.ts';
-import { orchestratorExtension } from './orchestrator.ts';
+import { CoderPool, orchestratorExtension } from './orchestrator.ts';
 
 const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
@@ -137,7 +137,7 @@ function required(name: string): string {
 
 function peersFromEnv() {
   return {
-    coderUrl: required('CODER_URL'),
+    coders: new CoderPool(required('CODER_URLS').split(',')),
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
