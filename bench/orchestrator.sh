@@ -8,9 +8,11 @@ shift 3
 spec_dir="$(dirname "$0")/specs/toolbox"
 kubectl -n agents set env statefulset/coder "MODEL=$coder_model"
 kubectl -n agents rollout status statefulset/coder --timeout=300s
+kubectl -n agents wait --for=condition=Ready pod/coder-0 --timeout=300s
 for model in "$@"; do
   kubectl -n agents set env statefulset/orchestrator "MODEL=$model"
   kubectl -n agents rollout status statefulset/orchestrator --timeout=300s
+  kubectl -n agents wait --for=condition=Ready pod/orchestrator-0 --timeout=300s
   label=$(echo "$model" | tr '/:.' '---' | sed 's/^anthropic-//')
   for rep in $(seq "$reps"); do
     run=$(date +%s | tail -c 7)
