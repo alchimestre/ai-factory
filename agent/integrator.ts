@@ -88,7 +88,7 @@ export async function promote(repo: Repo, candidate: string): Promise<{ integrat
   const base = await freshBase(repo);
   if (!(await isAncestor(git, base, candidate))) return { error: `integration moved past the base of ${candidate}; merge again` };
   await git(['push', 'origin', `${candidate}:refs/heads/${INTEGRATION}`]);
-  await pruneCandidates(git, candidate);
+  await pruneCandidates(git, candidate).catch((error) => log('prune failed', { error: String(error) }));
   return { integration: candidate };
 }
 
