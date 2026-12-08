@@ -49,8 +49,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   reply(response, HTTP_OK, review);
 }
 
+// The closing verdict line wins: a reviewer may raise a finding, then withdraw it, and still approve.
 export function verdictOf(text: string): { approved: boolean; findings: string } {
-  return { approved: !BLOCKING.test(text), findings: text.trim() };
+  const findings = text.trim();
+  const verdict = findings.split('\n').at(-1)?.replace(/[*_`#\s]/g, '').toUpperCase();
+  if (verdict === 'APPROVE') return { approved: true, findings };
+  if (verdict === 'REQUESTCHANGES') return { approved: false, findings };
+  return { approved: !BLOCKING.test(findings), findings };
 }
 
 // The diff from where the branch left integration, so earlier features' code is not reviewed again.

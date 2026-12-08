@@ -31,6 +31,8 @@ type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: s
 export type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string };
 
 export function orchestratorExtension(peers: Peers, report: Report) {
+  // Integration is one branch: a merge built while another promotes is refused, so integrations queue.
+  const oneIntegrationAtATime = serializer();
   const plan = defineTool({
     name: 'plan_features',
     description: 'Send the specification to the planner. Returns the features in delivery order, each with its pace and brief, '
@@ -67,7 +69,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
         const delivery = await factory.deliver(feature, brief, feature, pace);
         report('delivered', { feature, pace, delivered: delivery.delivered, rounds: delivery.rounds });
         if (!delivery.delivered || !delivery.branch || !delivery.sha) return outcome(delivery.text);
-        const integration = await factory.integrate([{ feature, branch: delivery.branch, sha: delivery.sha }]);
+        const delivered = { feature, branch: delivery.branch, sha: delivery.sha };
+        const integration = await oneIntegrationAtATime(() => factory.integrate([delivered]));
         return outcome(`${delivery.text}\n\nIntegration:\n${integration}`);
       } catch (error) {
         report('delivery failed', { feature, error: String(error) });
@@ -91,7 +94,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     execute: async ({ features }, api) => {
       const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
-        return outcome(await factory.integrate(features));
+        return outcome(await oneIntegrationAtATime(() => factory.integrate(features)));
       } catch (error) {
         report('integration failed', { error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
@@ -320,6 +323,15 @@ export function buildFeedback(sandbox: Sandbox): string {
 
 export function lastSha(reply: string): string | undefined {
   return reply.match(FULL_SHA)?.at(-1);
+}
+
+function serializer() {
+  let queue: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.then(work);
+    queue = run.catch(() => undefined);
+    return run;
+  };
 }
 
 function podOf(url: string): string {
