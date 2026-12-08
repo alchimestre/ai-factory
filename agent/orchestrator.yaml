@@ -33,9 +33,9 @@ spec:
             - {name: MODEL, value: "anthropic/claude-opus-5-5:medium"}
             - {name: ADVISOR_MODEL, value: "deepseek/deepseek-flash:high"}
             - name: DEEPSEEK_API_KEY
-              valueFrom: {secretKeyRef: {name: deepseek, key: api-key}}
+              valueFrom: {secretKeyRef: {name: factory-keys, key: DEEPSEEK_API_KEY}}
             - name: ANTHROPIC_OAUTH_TOKEN
-              valueFrom: {secretKeyRef: {name: anthropic, key: oauth-token}}
+              valueFrom: {secretKeyRef: {name: factory-keys, key: ANTHROPIC_OAUTH_TOKEN}}
           ports: [{name: a2a, containerPort: 8443}]
           readinessProbe:
             tcpSocket: {port: a2a}
