@@ -12,7 +12,8 @@ const WORK_DIR = '/data/review';
 const PROMPT_FILE = '/prompts/reviewer.md';
 const MAX_DIFF_CHARS = 120_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
-const BLOCKING = /^\s*(CRITICAL|REQUIRED):/m;
+// Models add bullets, numbers or bold around the label; missing one would approve a blocking finding.
+const BLOCKING = /^[\s*\-\d.)#]*(CRITICAL|REQUIRED)\**:/im;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_NOT_FOUND = 404;
