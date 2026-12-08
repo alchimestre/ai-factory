@@ -13,6 +13,7 @@ const allowed = async (path: string) => (await env.absolutePath(path, BACKGROUND
 test('file tools reach files of the working copy', async () => {
   assert.equal(await allowed('src/app.ts'), true);
   assert.equal(await allowed(join(cwd, 'README.md')), true);
+  assert.equal(await allowed('..config.json'), true);
 });
 
 test('file tools cannot leave the working copy', async () => {

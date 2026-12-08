@@ -3,13 +3,14 @@ import { mkdirSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Context } from '@earendil-works/chord/context';
-import { defineExtension, defineTool, type ConversationId, type EnvTarget, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { obj, str } from '@earendil-works/pi-schema';
 
-const WORK_ROOT = '/data/work';
+// One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
+const WORK_DIR = '/data/work';
 const TLS_DIR = '/tls';
 const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const GIT_TIMEOUT_MS = 120_000;
@@ -20,17 +21,19 @@ export function coderExtension(podName: string, repoUrl: string) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
-    description: `Clone the code repository into your working directory and switch to branch agents/${podName}/<feature>, `
-      + 'created from main when it does not exist yet. Call it first.',
+    description: `Switch the working directory to branch agents/${podName}/<feature>, created from main when it does `
+      + 'not exist yet. Discards uncommitted changes left by earlier work. Call it first.',
     parameters: obj({ feature: str({ description: 'Feature name: lowercase letters, digits and dashes' }) }),
     replay: 'safe',
-    execute: async ({ feature }, api) => {
+    execute: async ({ feature }) => {
       if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
-      const cwd = workDir(api.conversationId);
+      const cwd = WORK_DIR;
       const branch = `agents/${podName}/${feature}`;
       return attempt(async () => {
         if (!(await isRepository(cwd))) await git(cwd, ['clone', '--config', 'core.symlinks=false', repoUrl, '.']);
-        await git(cwd, ['fetch', 'origin']);
+        await git(cwd, ['fetch', '--prune', 'origin']);
+        await git(cwd, ['reset', '--hard']);
+        await git(cwd, ['clean', '-ffdx']);
         const remoteBranch = await git(cwd, ['branch', '--remotes', '--list', `origin/${branch}`]);
         await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : 'origin/main']);
         return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ' (new, from main)'}.`;
@@ -41,8 +44,8 @@ export function coderExtension(podName: string, repoUrl: string) {
     name: 'git_commit',
     description: 'Stage every change in the working directory and commit it with the given message.',
     parameters: obj({ message: str({ description: '<type>: <what and why>' }) }),
-    execute: async ({ message }, api) => {
-      const cwd = workDir(api.conversationId);
+    execute: async ({ message }) => {
+      const cwd = WORK_DIR;
       return attempt(async () => {
         await git(cwd, ['add', '--all']);
         await git(cwd, ['commit', '--message', message]);
@@ -55,8 +58,8 @@ export function coderExtension(podName: string, repoUrl: string) {
     description: 'Push the current branch to the code repository and return the commit SHA.',
     parameters: obj({}),
     replay: 'safe',
-    execute: async (_args, api) => {
-      const cwd = workDir(api.conversationId);
+    execute: async () => {
+      const cwd = WORK_DIR;
       return attempt(async () => {
         await git(cwd, ['push', 'origin', 'HEAD']);
         const branch = await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -64,13 +67,20 @@ export function coderExtension(podName: string, repoUrl: string) {
       });
     },
   });
-  return defineExtension({ name: 'coder', tools: [checkout, createReadTool(), createWriteTool(), createEditTool(), commit, push] });
+  const listFiles = defineTool({
+    name: 'list_files',
+    description: 'List every file of the working copy, tracked or new, one path per line, relative to the repository root.',
+    parameters: obj({}),
+    replay: 'safe',
+    execute: async () => attempt(() => git(WORK_DIR, ['ls-files', '--cached', '--others', '--exclude-standard'])),
+  });
+  const fileTools = [createReadTool(), createWriteTool(), createEditTool()];
+  return defineExtension({ name: 'coder', tools: [checkout, listFiles, ...fileTools, commit, push] });
 }
 
-export function coderEnv(target: EnvTarget): WorkDirEnv {
-  const cwd = workDir(target.conversationId);
-  mkdirSync(cwd, { recursive: true });
-  return new WorkDirEnv({ cwd });
+export function coderEnv(): WorkDirEnv {
+  mkdirSync(WORK_DIR, { recursive: true });
+  return new WorkDirEnv({ cwd: WORK_DIR });
 }
 
 export class WorkDirEnv extends NodeExecutionEnv {
@@ -78,16 +88,12 @@ export class WorkDirEnv extends NodeExecutionEnv {
     const resolved = await super.absolutePath(path, context);
     if (!resolved.ok) return resolved;
     const inside = relative(this.cwd, resolved.value);
-    const outsideWorkDir = inside.startsWith('..') || isAbsolute(inside);
+    const outsideWorkDir = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
     // Writing under .git could install hooks or config that the git tools would then execute.
     const insideGitDir = inside.split(sep).includes('.git');
     if (outsideWorkDir || insideGitDir) return err(new FileError('permission_denied', 'only files of the working copy, outside .git', path));
     return resolved;
   }
-}
-
-function workDir(conversationId: ConversationId): string {
-  return `${WORK_ROOT}/${conversationId}`;
 }
 
 async function isRepository(cwd: string): Promise<boolean> {
