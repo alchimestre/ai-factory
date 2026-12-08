@@ -27,13 +27,11 @@ test('a coder pod takes one delivery at a time and waiting deliveries get the ne
   assert.equal(used.length, deliveries);
 });
 
-test('a normal delivery that fails its first round goes to the fast pool, which continues the first branch', async () => {
-  const normalUrl = 'https://coder-0.coder.agents.svc:8443';
-  const fastUrl = 'https://coder-fast-0.coder-fast.agents.svc:8443';
-  const coders = { normal: new CoderPool([normalUrl]), fast: new CoderPool([fastUrl]) };
-  const factory = new Factory({ coders, plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
+test('a failed round goes back to the same coder with the feedback, on its own branch', async () => {
+  const coderUrl = 'https://coder-0.coder.agents.svc:8443';
+  const factory = new Factory({ coders: new CoderPool([coderUrl]), plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
   const asked: { url: string; text: string }[] = [];
-  const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-fast-0/greet' }];
+  const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-0/greet' }];
   Object.assign(factory, {
     askCoder: async (url: string, _messageId: string, text: string) => {
       asked.push({ url, text });
@@ -44,8 +42,8 @@ test('a normal delivery that fails its first round goes to the fast pool, which 
   const delivery = await factory.deliver('greet', 'Say hello.');
   assert.equal(delivery.delivered, true);
   assert.equal(delivery.rounds, 2);
-  assert.deepEqual(asked.map(({ url }) => url), [normalUrl, fastUrl]);
-  assert.match(asked[1].text, /from: "agents\/coder-0\/greet"[\s\S]*- greets by name/);
+  assert.deepEqual(asked.map(({ url }) => url), [coderUrl, coderUrl]);
+  assert.match(asked[1].text, /branch already holds your last attempt[\s\S]*- greets by name/);
 });
 
 test('build feedback carries the log of the failed phase', () => {
@@ -65,8 +63,7 @@ const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
 
 // A fake integrator and launcher: every merge succeeds, promotes, and gets the candidate's ready sandbox.
 function integratingFactory(conflicts: string[] = []) {
-  const coders = { normal: new CoderPool([]), fast: new CoderPool([]) };
-  const factory = new Factory({ coders, ...NO_PEERS }, 'run', () => {});
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
   const built: string[] = [];
   const destroyed: string[] = [];
   const merged = new Set<string>();
@@ -114,19 +111,17 @@ test('a conflicting merge leaves integration alone and returns rework for the co
 });
 
 test('a rework delivery sends the coder back to the earlier branch with the feedback', async () => {
-  const fastUrl = 'https://coder-fast-0.coder-fast.agents.svc:8443';
-  const coders = { normal: new CoderPool([]), fast: new CoderPool([fastUrl]) };
-  const factory = new Factory({ coders, ...NO_PEERS }, 'run', () => {});
+  const factory = new Factory({ coders: new CoderPool(['https://coder-2.coder.agents.svc:8443']), ...NO_PEERS }, 'run', () => {});
   const asked: string[] = [];
   Object.assign(factory, {
     askCoder: async (_url: string, _messageId: string, text: string) => {
       asked.push(text);
       return `Pushed at ${NEW_SHA}`;
     },
-    check: async () => ({ outcome: 'Delivered agents/coder-fast-0/todos' }),
+    check: async () => ({ outcome: 'Delivered agents/coder-2/todos' }),
   });
   const rework = { feedback: 'Your branch conflicts with integration in server.js.', startFrom: 'agents/coder-1/todos' };
-  const delivery = await factory.deliver('todos', 'List todos.', 'todos', 'fast', rework);
+  const delivery = await factory.deliver('todos', 'List todos.', 'todos', rework);
   assert.equal(delivery.delivered, true);
   assert.match(asked[0], /from: "agents\/coder-1\/todos"[\s\S]*conflicts with integration in server\.js/);
 });

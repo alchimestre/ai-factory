@@ -19,7 +19,7 @@ await Promise.all(coderUrls.map(async (coderUrl) => {
 
 async function runCase(coderUrl: string, caseName: string, rep: number) {
   const peers: Peers = {
-    coders: { normal: new CoderPool([coderUrl]), fast: new CoderPool([coderUrl]) },
+    coders: new CoderPool([coderUrl]),
     plannerUrl: required('PLANNER_URL'),
     reviewerUrl: required('REVIEWER_URL'),
     integratorUrl: required('INTEGRATOR_URL'),

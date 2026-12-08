@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { arr, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 import type { Review } from './reviewer.ts';
 
@@ -10,9 +10,8 @@ const SANDBOX_DEADLINE_MS = 2_400_000;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
 const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 
-export type Pace = 'normal' | 'fast';
 export type Peers = {
-  coders: Record<Pace, CoderPool>;
+  coders: CoderPool;
   plannerUrl: string;
   reviewerUrl: string;
   integratorUrl: string;
@@ -25,7 +24,6 @@ type Merge = { status: 'merged'; candidate: string } | { status: 'conflict'; fil
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
-type Attempt = Delivery & { feedback?: string; branch?: string };
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
 type Rework = { feedback: string; startFrom: string };
@@ -37,7 +35,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
   const oneIntegrationAtATime = serializer();
   const plan = defineTool({
     name: 'plan_features',
-    description: 'Send the specification to the planner. Returns the features in delivery order, each with its pace and brief, '
+    description: 'Send the specification to the planner. Returns the features in delivery order, each with its brief, '
       + 'then the planner\'s assumptions and the features it found too large. Takes minutes.',
     parameters: obj({ specification: str({ description: 'The specification from the operator, unchanged' }) }),
     replay: 'safe',
@@ -59,25 +57,22 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
       brief: str({ description: 'The spec the coder works from: objective, interface, acceptance criteria, boundaries, project facts' }),
-      pace: opt(oneOf(['normal', 'fast'], {
-        description: 'fast: a quicker, costlier coder, for a person waiting live or a feature the rest is waiting on. Default normal.',
-      })),
     }),
     replay: 'safe',
-    execute: async ({ feature, brief, pace = 'normal' }, api) => {
+    execute: async ({ feature, brief }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
-        const delivery = await factory.deliver(feature, brief, feature, pace);
-        report('delivered', { feature, pace, delivered: delivery.delivered, rounds: delivery.rounds });
+        const delivery = await factory.deliver(feature, brief);
+        report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
         const integration = await integrateDelivery(factory, feature, delivery);
         const rework = integration?.rework[feature];
         if (!rework || !delivery.branch) return outcome(integration ? `${delivery.text}\n\nIntegration:\n${integration.text}` : delivery.text);
         // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
         report('integration rework', { feature, from: delivery.branch });
         const reworker = new Factory(peers, `${api.taskId}-${feature}-rework`, report);
-        const redelivery = await reworker.deliver(feature, brief, feature, pace, { feedback: rework, startFrom: delivery.branch });
-        report('delivered', { feature, pace, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
+        const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
+        report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
         const reintegration = await integrateDelivery(reworker, feature, redelivery);
         const first = `First integration:\n${integration.text}`;
         return outcome(`${first}\n\nReworked: ${redelivery.text}${reintegration ? `\n\nIntegration:\n${reintegration.text}` : ''}`);
@@ -134,36 +129,25 @@ export class Factory {
   }
 
   // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
-  // A normal delivery gets one round on the normal pool; if that round fails, the fast pool reworks it from the feedback.
-  // `rework` sends the coder back to an earlier attempt with feedback, such as a conflict with integration.
-  async deliver(feature: string, brief: string, scenarioSet = feature, pace: Pace = 'normal', rework?: Rework): Promise<Delivery> {
-    const lastRound = pace === 'fast' ? MAX_ROUNDS : 1;
+  // `rework` sends a coder back to an earlier attempt with feedback, such as a conflict with integration.
+  async deliver(feature: string, brief: string, scenarioSet = feature, rework?: Rework): Promise<Delivery> {
     const work = { feature, brief, scenarioSet, startFrom: rework?.startFrom };
-    const attempt = await this.runRounds(pace, work, 1, lastRound, rework?.feedback ?? '');
-    if (attempt.delivered || pace === 'fast' || attempt.feedback === undefined) return attempt;
-    this.report('escalated', { feature, round: lastRound, from: attempt.branch });
-    const startFrom = attempt.feedback ? attempt.branch : undefined;
-    return this.runRounds('fast', { feature, brief, scenarioSet, startFrom }, lastRound + 1, MAX_ROUNDS, attempt.feedback);
+    return this.peers.coders.use((coderUrl) => this.roundsOn(coderUrl, work, rework?.feedback ?? ''));
   }
 
-  private runRounds(pace: Pace, work: Work, firstRound: number, lastRound: number, feedback: string): Promise<Attempt> {
-    return this.peers.coders[pace].use((coderUrl) => this.roundsOn(coderUrl, work, firstRound, lastRound, feedback));
-  }
-
-  // `feedback` on a failed attempt means another coder can rework it; a stop for a person or the judge carries none.
-  private async roundsOn(coderUrl: string, work: Work, firstRound: number, lastRound: number, feedback: string): Promise<Attempt> {
+  private async roundsOn(coderUrl: string, work: Work, feedback: string): Promise<Delivery> {
     const { feature, brief, scenarioSet, startFrom } = work;
     const branch = `agents/${podOf(coderUrl)}/${feature}`;
     let previousSha: string | undefined;
-    for (let round = firstRound; round <= lastRound; round++) {
-      const handedOver = round === firstRound && startFrom !== branch ? startFrom : undefined;
+    for (let round = 1; round <= MAX_ROUNDS; round++) {
+      const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
       const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, request);
       const sha = lastSha(reply);
       this.report('coded', { feature, round, sha, coder: podOf(coderUrl) });
       if (!sha || sha === previousSha) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
-        return { delivered: false, rounds: round, text, feedback, branch };
+        return { delivered: false, rounds: round, text, branch };
       }
       previousSha = sha;
       const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
@@ -171,7 +155,7 @@ export class Factory {
       if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
       feedback = result.feedback;
     }
-    return { delivered: false, rounds: lastRound, text: `Not delivered after ${lastRound} rounds, last at ${branch}. Last feedback:\n${feedback}`, feedback, branch };
+    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<Checked> {

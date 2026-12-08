@@ -18,7 +18,7 @@ export type FactoryConfig = {
     runCommand: string;
     ttlSeconds: number;
   };
-  roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'coder-fast' | 'reviewer' | 'judge', Role>;
+  roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'reviewer' | 'judge', Role>;
 };
 type Env = { name: string; value?: string; valueFrom?: object };
 type AgentSpec = {
@@ -211,7 +211,7 @@ function prompts(): void {
 function agents(): void {
   const { roles } = config;
   const codeRepo = value('CODE_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`);
-  const coderUrls = (role: 'coder' | 'coder-fast') => Array.from({ length: replicasOf(roles[role]) }, (_, index) => agentUrl(role, index)).join(',');
+  const coderUrls = Array.from({ length: replicasOf(roles.coder) }, (_, index) => agentUrl('coder', index)).join(',');
   const advisor = [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(roles.advisor)];
   agent({
     role: 'orchestrator',
@@ -219,8 +219,7 @@ function agents(): void {
     prompts: true,
     env: [
       value('CALLERS', 'operator'),
-      value('CODER_URLS', coderUrls('coder')),
-      value('FAST_CODER_URLS', coderUrls('coder-fast')),
+      value('CODER_URLS', coderUrls),
       value('PLANNER_URL', agentUrl('planner', 0)),
       value('REVIEWER_URL', agentUrl('reviewer', 0)),
       value('INTEGRATOR_URL', agentUrl('integrator', 0)),
@@ -231,9 +230,7 @@ function agents(): void {
     ],
   });
   agent({ role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(roles.planner), ...advisor] });
-  for (const role of ['coder', 'coder-fast'] as const) {
-    agent({ role, port: 'a2a', prompts: true, replicas: replicasOf(roles[role]), env: [value('CALLERS', 'orchestrator,coder,coder-fast'), codeRepo, ...modelEnv(roles[role]), ...advisor] });
-  }
+  agent({ role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, ...modelEnv(roles.coder), ...advisor] });
   const scenarios = value('SCENARIOS_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`);
   agent({ role: 'judge', port: 'https', command: ['node', 'agent/judge.ts'], env: [value('CALLERS', 'orchestrator'), scenarios, value('SANDBOX_NAMESPACE', sandboxNs), ...modelEnv(roles.judge)] });
   agent({ role: 'reviewer', port: 'https', prompts: true, command: ['node', 'agent/reviewer.ts'], env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(roles.reviewer)] });

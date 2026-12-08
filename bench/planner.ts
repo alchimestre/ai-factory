@@ -5,7 +5,7 @@ import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } fro
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
 const PLAN_SECTIONS = new Set(['Assumptions', 'Too large']);
-const BRIEF_PARTS = ['Pace:', 'Objective', 'Interface', 'Acceptance criteria', 'Boundaries'];
+const BRIEF_PARTS = ['Objective', 'Interface', 'Acceptance criteria', 'Boundaries'];
 
 const expected = process.argv.slice(2);
 if (expected.length === 0) throw new Error('usage: node bench/planner.ts <feature>... < spec.md');

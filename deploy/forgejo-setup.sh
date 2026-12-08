@@ -55,7 +55,7 @@ ensure_repo() {
 
 grant_access() {
   local pod=$1 permission=read
-  case $(role_of "$pod") in coder|coder-fast|integrator) permission="write" ;; esac
+  case $(role_of "$pod") in coder|integrator) permission="write" ;; esac
   api PUT "/repos/$OWNER/code/collaborators/$pod" "{\"permission\":\"$permission\"}"
   [ "$(role_of "$pod")" = judge ] && api PUT "/repos/$OWNER/scenarios/collaborators/$pod" '{"permission":"read"}'
   return 0
@@ -66,7 +66,7 @@ protect_code() {
   local pod integrators=()
   for pod in "$@"; do
     case $(role_of "$pod") in
-      coder|coder-fast) push_rule code "agents/$pod/**" "[\"$pod\"]" ;;
+      coder) push_rule code "agents/$pod/**" "[\"$pod\"]" ;;
       integrator) integrators+=("\"$pod\"") ;;
     esac
   done

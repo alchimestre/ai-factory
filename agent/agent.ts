@@ -35,7 +35,7 @@ const catalogModel = models.getModel(model.provider, model.modelId);
 if (!catalogModel) throw new Error(`no chat model ${model.provider}/${model.modelId}`);
 const configuredContext = process.env.CONTEXT_TOKENS;
 const contextTokens = contextCapTokens(configuredContext ? Number(configuredContext) : undefined, catalogModel.contextWindow);
-const isCoder = role === 'coder' || role === 'coder-fast';
+const isCoder = role === 'coder';
 
 setOutboundDispatcher();
 const registry = createRegistry();
@@ -101,7 +101,7 @@ function callerOf(request: IncomingMessage): string | undefined {
 async function conversationFor(identity: Identity, request: { reason: 'send' | 'adopt' }) {
   if (request.reason === 'adopt') return root;
   log('conversation', { caller: identity.userId });
-  const fromPeer = isCoder && /^coder(-fast)?-\d+$/.test(identity.userId);
+  const fromPeer = isCoder && /^coder-\d+$/.test(identity.userId);
   return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: fromPeer ? peerAgent : agent }, context);
 }
 
@@ -150,7 +150,7 @@ function coderPool(variable: string): CoderPool {
 
 function peersFromEnv() {
   return {
-    coders: { normal: coderPool('CODER_URLS'), fast: coderPool('FAST_CODER_URLS') },
+    coders: coderPool('CODER_URLS'),
     plannerUrl: required('PLANNER_URL'),
     reviewerUrl: required('REVIEWER_URL'),
     integratorUrl: required('INTEGRATOR_URL'),

@@ -53,14 +53,13 @@
   <rect x="300" y="170" width="460" height="150" rx="10" class="pool"/>
   <text x="530" y="190" text-anchor="middle" class="muted">coders in parallel, one feature each on agents/&lt;pod&gt;/&lt;feature&gt;</text>
   <rect x="320" y="215" width="180" height="70" rx="8" class="llm"/>
-  <text x="410" y="243" text-anchor="middle" font-weight="600">coder × 3</text>
-  <text x="410" y="261" text-anchor="middle" class="muted">Claude Haiku · medium</text>
+  <text x="410" y="243" text-anchor="middle" font-weight="600">coder-0</text>
+  <text x="410" y="261" text-anchor="middle" class="muted">Claude Sonnet · medium</text>
   <rect x="560" y="215" width="180" height="70" rx="8" class="llm"/>
-  <text x="650" y="243" text-anchor="middle" font-weight="600">coder-fast × 2</text>
-  <text x="650" y="261" text-anchor="middle" class="muted">Claude Sonnet · medium</text>
+  <text x="650" y="243" text-anchor="middle" font-weight="600">coder-1 … coder-n</text>
+  <text x="650" y="261" text-anchor="middle" class="muted">same model, one pod per feature</text>
   <path d="M500,240 L560,240" class="call" marker-start="url(#c)" marker-end="url(#c)"/>
   <text x="530" y="232" text-anchor="middle" class="edge">ask_coder</text>
-  <text x="530" y="302" text-anchor="middle" class="edge">and between pods of one pool</text>
 
   <path d="M380,106 L380,170" class="line" marker-end="url(#a)"/><text x="388" y="145" class="edge">brief, rework (A2A)</text>
   <path d="M740,170 L830,106" class="call" marker-end="url(#c)"/><text x="792" y="150" class="edge">consult</text>
