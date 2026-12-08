@@ -9,6 +9,7 @@ import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { obj, opt, str } from '@earendil-works/pi-schema';
+import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
@@ -17,9 +18,11 @@ export const INTEGRATION = 'integration';
 export const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_MAX_OUTPUT_BYTES = 1_000_000;
+const A2A_PORT = 8443;
+const AGENT_BRANCH = /^agents\/[a-z0-9-]+\/[a-z0-9-]+$/;
 const runFile = promisify(execFile);
 
-export function coderExtension(podName: string, repoUrl: string) {
+export function coderExtension(podName: string, repoUrl: string, namespace: string) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
@@ -45,6 +48,8 @@ export function coderExtension(podName: string, repoUrl: string) {
         const remoteBranch = await git(cwd, ['branch', '--remotes', '--list', `origin/${branch}`]);
         const start = from ?? (await git(cwd, ['branch', '--remotes', '--list', `origin/${INTEGRATION}`]) ? INTEGRATION : 'main');
         await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${start}`]);
+        // Pushed at once so other coders find who works on this feature (ask_coder) before the first commit.
+        if (!remoteBranch) await git(cwd, ['push', 'origin', `HEAD:refs/heads/${branch}`]);
         return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${start})`}.`;
       });
     },
@@ -78,24 +83,52 @@ export function coderExtension(podName: string, repoUrl: string) {
       });
     },
   });
-  const mergeIntegration = defineTool({
-    name: 'git_merge_integration',
-    description: 'Merge the latest integration branch into the current branch. On conflicts, the conflicted files keep '
-      + 'their conflict markers: edit them to keep both sides\' intent, then git_commit to finish the merge.',
-    parameters: obj({}),
+  const merge = defineTool({
+    name: 'git_merge',
+    description: 'Merge the latest integration branch, or another coder\'s pushed branch agents/<pod>/<feature>, into the '
+      + 'current branch. On conflicts, the conflicted files keep their conflict markers: edit them to keep both sides\' '
+      + 'intent, then git_commit to finish the merge.',
+    parameters: obj({ branch: opt(str({ description: 'integration (default) or agents/<pod>/<feature>' })) }),
     executionMode: 'sequential',
-    execute: async () => {
+    execute: async ({ branch = INTEGRATION }) => {
+      if (branch !== INTEGRATION && !AGENT_BRANCH.test(branch)) return failure('branch must be integration or agents/<pod>/<feature>');
       const cwd = WORK_DIR;
       return attempt(async () => {
         await git(cwd, ['fetch', '--prune', 'origin']);
         try {
-          await git(cwd, ['merge', '--no-ff', '--message', `Merge ${INTEGRATION}`, `origin/${INTEGRATION}`]);
-          return `Merged ${INTEGRATION} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
+          await git(cwd, ['merge', '--no-ff', '--message', `Merge ${branch}`, `origin/${branch}`]);
+          return `Merged ${branch} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
         } catch {
           const conflicted = await git(cwd, ['diff', '--name-only', '--diff-filter=U']);
-          if (!conflicted) throw new Error(`could not merge ${INTEGRATION}`);
+          if (!conflicted) throw new Error(`could not merge ${branch}`);
           return `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
         }
+      });
+    },
+  });
+  const status = defineTool({
+    name: 'git_status',
+    description: 'Show the current branch, uncommitted changes and the last commits of the working copy.',
+    parameters: obj({}),
+    replay: 'safe',
+    execute: async () => attempt(async () => `${await git(WORK_DIR, ['status', '--short', '--branch'])}\n\n${await git(WORK_DIR, ['log', '--oneline', '-5'])}`),
+  });
+  const askCoder = defineTool({
+    name: 'ask_coder',
+    description: 'Ask the coder working on another feature a question, such as the routes, data shapes or files it is '
+      + 'building, and return its answer. It reads its own working copy to answer and cannot change anything. Takes a minute.',
+    parameters: obj({
+      feature: str({ description: 'The other feature' }),
+      question: str({ description: 'One specific question' }),
+    }),
+    execute: async ({ feature, question }) => {
+      if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
+      return attempt(async () => {
+        const peer = await coderOf(git, feature, podName);
+        if (!peer) return `No coder has started ${feature} yet. Build from your brief; once ${feature} is delivered, git_merge integration.`;
+        const role = peer.replace(/-\d+$/, '');
+        const answer = await askAgent(`https://${peer}.${role}.${namespace}.svc:${A2A_PORT}`, newMessageId(), `Feature: ${feature}\n\n${question}`);
+        return `${peer}, on agents/${peer}/${feature}, answers:\n${answer}`;
       });
     },
   });
@@ -121,7 +154,26 @@ export function coderExtension(podName: string, repoUrl: string) {
     },
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
-  return defineExtension({ name: 'coder', tools: [checkout, mergeIntegration, listFiles, ...fileTools, commit, push] });
+  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, ...fileTools, commit, push, askCoder] });
+}
+
+// shortcut: when two coders hold the feature's branch (a handover), the one with the newest commit wins; ties pick either.
+async function coderOf(git: (cwd: string, args: string[]) => Promise<string>, feature: string, self: string): Promise<string | undefined> {
+  const listing = await git(WORK_DIR, ['ls-remote', '--heads', 'origin', `refs/heads/agents/*/${feature}`]);
+  const pods = listing.split('\n').filter(Boolean).map((line) => line.split('/')[3]).filter((pod) => pod !== self);
+  if (pods.length <= 1) return pods[0];
+  await git(WORK_DIR, ['fetch', 'origin']);
+  const refs = pods.map((pod) => `refs/remotes/origin/agents/${pod}/${feature}`);
+  const newest = await git(WORK_DIR, ['for-each-ref', '--sort=-committerdate', '--count=1', '--format=%(refname)', ...refs]);
+  return newest.split('/')[4];
+}
+
+// The agent dedupes on messageId, so a replayed call with the same id resumes the same task.
+export async function askAgent(url: string, messageId: string, text: string): Promise<string> {
+  const client = await connectAgent(url);
+  const response = await sendText(client, text, { messageId });
+  const result = isTask(response) ? await waitForTask(client, response.id) : response;
+  return textOf(result);
 }
 
 export function coderEnv(): WorkDirEnv {

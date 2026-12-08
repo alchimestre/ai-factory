@@ -206,7 +206,7 @@ function agents(): void {
   });
   agent({ role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(roles.planner), ...advisor] });
   for (const role of ['coder', 'coder-fast'] as const) {
-    agent({ role, port: 'a2a', prompts: true, replicas: replicasOf(roles[role]), env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(roles[role]), ...advisor] });
+    agent({ role, port: 'a2a', prompts: true, replicas: replicasOf(roles[role]), env: [value('CALLERS', 'orchestrator,coder,coder-fast'), codeRepo, ...modelEnv(roles[role]), ...advisor] });
   }
   const scenarios = value('SCENARIOS_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`);
   agent({ role: 'judge', port: 'https', command: ['node', 'agent/judge.ts'], env: [value('CALLERS', 'orchestrator'), scenarios, value('SANDBOX_NAMESPACE', sandboxNs), ...modelEnv(roles.judge)] });

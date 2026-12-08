@@ -23,6 +23,7 @@ const TLS_DIR = '/tls';
 const DATA_DIR = '/data';
 const PROMPT_DIR = '/prompts';
 const MAX_TOOL_ROUNDS = 200;
+const PEER_MAX_TOOL_ROUNDS = 20;
 const context = BACKGROUND_CONTEXT;
 
 const podName = required('POD_NAME');
@@ -38,7 +39,7 @@ const isCoder = role === 'coder' || role === 'coder-fast';
 
 setOutboundDispatcher();
 const registry = createRegistry();
-if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL')));
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), log));
 registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 const harness = await Harness.open(
@@ -57,6 +58,14 @@ const agent = {
   compaction: { reserveTokens: Math.max(catalogModel.contextWindow - contextTokens, catalogModel.maxTokens) },
   instructions: readFileSync(`${PROMPT_DIR}/${isCoder ? 'coder' : role}.md`, 'utf8'),
   maxTurns: MAX_TOOL_ROUNDS,
+};
+// Another coder's question runs beside this coder's own work, on the same working copy, so it gets read-only tools.
+const peerAgent = {
+  ...agent,
+  instructions: readFileSync(`${PROMPT_DIR}/peer.md`, 'utf8'),
+  // createConversation reads each tool's `name`; bare strings are stored as undefined and the conversation fails.
+  tools: ['git_status', 'list_files', 'read'].map((name) => ({ name })),
+  maxTurns: PEER_MAX_TOOL_ROUNDS,
 };
 const root = await harness.root(context, { agent });
 const a2a = a2aHttpHandler(
@@ -92,7 +101,8 @@ function callerOf(request: IncomingMessage): string | undefined {
 async function conversationFor(identity: Identity, request: { reason: 'send' | 'adopt' }) {
   if (request.reason === 'adopt') return root;
   log('conversation', { caller: identity.userId });
-  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent }, context);
+  const fromPeer = isCoder && /^coder(-fast)?-\d+$/.test(identity.userId);
+  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: fromPeer ? peerAgent : agent }, context);
 }
 
 function agentCard(): AgentCard {

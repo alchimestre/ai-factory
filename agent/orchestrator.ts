@@ -1,8 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
-import { connectAgent, isTask, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
-import { FEATURE_PATTERN, INTEGRATION } from './coder.ts';
+import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 import type { Review } from './reviewer.ts';
 
 const MAX_ROUNDS = 3;
@@ -32,7 +31,6 @@ type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: s
 export type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string };
 
 export function orchestratorExtension(peers: Peers, report: Report) {
-  const oneAtATime = serializer();
   const plan = defineTool({
     name: 'plan_features',
     description: 'Send the specification to the planner. Returns the features in delivery order, each with its pace and brief, '
@@ -52,8 +50,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
       + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds. `
-      + 'A delivered feature is then merged onto integration, so the next feature builds on it. Deliveries run one at a time, '
-      + 'in the order called. Returns the outcome. Takes minutes.',
+      + 'A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
+      + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
       brief: str({ description: 'The spec the coder works from: objective, interface, acceptance criteria, boundaries, project facts' }),
@@ -62,8 +60,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
       })),
     }),
     replay: 'safe',
-    // A coder's branch starts from integration, so a feature delivered before its dependency is integrated rebuilds without it.
-    execute: ({ feature, brief, pace = 'normal' }, api) => oneAtATime(async () => {
+    execute: async ({ feature, brief, pace = 'normal' }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
@@ -76,7 +73,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
         report('delivery failed', { feature, error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
       }
-    }),
+    },
   });
   const integrate = defineTool({
     name: 'integrate_features',
@@ -323,23 +320,6 @@ export function buildFeedback(sandbox: Sandbox): string {
 
 export function lastSha(reply: string): string | undefined {
   return reply.match(FULL_SHA)?.at(-1);
-}
-
-function serializer() {
-  let queue: Promise<unknown> = Promise.resolve();
-  return <T>(work: () => Promise<T>): Promise<T> => {
-    const run = queue.then(work);
-    queue = run.catch(() => undefined);
-    return run;
-  };
-}
-
-// The agent dedupes on messageId, so a replayed call resumes the same task.
-async function askAgent(url: string, messageId: string, text: string): Promise<string> {
-  const client = await connectAgent(url);
-  const response = await sendText(client, text, { messageId });
-  const result = isTask(response) ? await waitForTask(client, response.id) : response;
-  return textOf(result);
 }
 
 function podOf(url: string): string {
