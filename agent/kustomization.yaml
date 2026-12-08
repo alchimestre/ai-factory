@@ -9,6 +9,6 @@ configMapGenerator:
     files: [prompts/coder.md, prompts/orchestrator.md]
 secretGenerator:
   - name: anthropic
-    files: [api-key=anthropic.key]
+    files: [oauth-token=anthropic.token]
   - name: typesafe
     files: [api-key=typesafe.key]

@@ -1,4 +1,4 @@
 .scratch/
 node_modules/
-agent/anthropic.key
+agent/anthropic.token
 agent/typesafe.key
