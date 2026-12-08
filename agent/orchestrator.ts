@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { obj, str } from '@earendil-works/pi-schema';
+import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { connectAgent, isTask, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { FEATURE_PATTERN } from './coder.ts';
 
@@ -10,7 +10,8 @@ const SANDBOX_DEADLINE_MS = 2_400_000;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
 const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 
-export type Peers = { coders: CoderPool; judgeUrl: string; launcherUrl: string; observer: string };
+export type Pace = 'normal' | 'fast';
+export type Peers = { coders: Record<Pace, CoderPool>; judgeUrl: string; launcherUrl: string; observer: string };
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
@@ -24,14 +25,17 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
       brief: str({ description: 'The spec the coder works from: objective, interface, acceptance criteria, boundaries, project facts' }),
+      pace: opt(oneOf(['normal', 'fast'], {
+        description: 'fast: a quicker, costlier coder, for a person waiting live or a feature the rest is waiting on. Default normal.',
+      })),
     }),
     replay: 'safe',
-    execute: async ({ feature, brief }, api) => {
+    execute: async ({ feature, brief, pace = 'normal' }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
-        const delivery = await factory.deliver(feature, brief);
-        report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
+        const delivery = await factory.deliver(feature, brief, feature, pace);
+        report('delivered', { feature, pace, delivered: delivery.delivered, rounds: delivery.rounds });
         return outcome(delivery.text);
       } catch (error) {
         report('delivery failed', { feature, error: String(error) });
@@ -56,8 +60,8 @@ export class Factory {
   }
 
   // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
-  deliver(feature: string, brief: string, scenarioSet = feature): Promise<Delivery> {
-    return this.peers.coders.use((coderUrl) => this.deliverWith(coderUrl, feature, brief, scenarioSet));
+  deliver(feature: string, brief: string, scenarioSet = feature, pace: Pace = 'normal'): Promise<Delivery> {
+    return this.peers.coders[pace].use((coderUrl) => this.deliverWith(coderUrl, feature, brief, scenarioSet));
   }
 
   private async deliverWith(coderUrl: string, feature: string, brief: string, scenarioSet: string): Promise<Delivery> {

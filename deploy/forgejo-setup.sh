@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: deploy/forgejo-setup.sh <agent-pod>...   e.g. coder-0 coder-1 coder-2 integrator-0 judge-0 launcher-0 orchestrator-0
+# Usage: deploy/forgejo-setup.sh <agent-pod>...   e.g. coder-0 coder-1 coder-2 coder-fast-0 coder-fast-1 integrator-0 judge-0 launcher-0 orchestrator-0
 # Creates one Forgejo user per agent pod, the code and scenarios repos, and their protection rules. Name every coder
 # replica: a coder pod without a user cannot check out or push.
 # Rules are recreated on every run because Forgejo picks the oldest matching glob rule.
@@ -45,7 +45,7 @@ ensure_repo() {
 
 grant_access() {
   local pod=$1 permission=read
-  case $(role_of "$pod") in coder|integrator) permission="write" ;; esac
+  case $(role_of "$pod") in coder|coder-fast|integrator) permission="write" ;; esac
   api PUT "/repos/$OWNER/code/collaborators/$pod" "{\"permission\":\"$permission\"}"
   [ "$(role_of "$pod")" = judge ] && api PUT "/repos/$OWNER/scenarios/collaborators/$pod" '{"permission":"read"}'
   return 0
@@ -56,7 +56,7 @@ protect_code() {
   local pod integrators=()
   for pod in "$@"; do
     case $(role_of "$pod") in
-      coder) push_rule code "agents/$pod/**" "[\"$pod\"]" ;;
+      coder|coder-fast) push_rule code "agents/$pod/**" "[\"$pod\"]" ;;
       integrator) integrators+=("\"$pod\"") ;;
     esac
   done

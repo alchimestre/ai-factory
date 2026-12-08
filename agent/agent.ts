@@ -33,7 +33,7 @@ const models = builtinModels();
 const catalogModel = models.getModel(model.provider, model.modelId);
 if (!catalogModel) throw new Error(`no chat model ${model.provider}/${model.modelId}`);
 const contextTokens = contextCapTokens(model.modelId, catalogModel.contextWindow);
-const isCoder = role === 'coder';
+const isCoder = role === 'coder' || role === 'coder-fast';
 
 setOutboundDispatcher();
 const registry = createRegistry();
@@ -56,7 +56,7 @@ const agent = {
   model: { provider: model.provider, modelId: model.modelId },
   thinkingLevel: model.thinkingLevel,
   compaction: { reserveTokens: Math.max(catalogModel.contextWindow - contextTokens, catalogModel.maxTokens) },
-  instructions: readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8'),
+  instructions: readFileSync(`${PROMPT_DIR}/${isCoder ? 'coder' : role}.md`, 'utf8'),
   maxTurns: MAX_TOOL_ROUNDS,
 };
 const root = await harness.root(context, { agent });
@@ -135,9 +135,13 @@ function required(name: string): string {
   return value;
 }
 
+function coderPool(variable: string): CoderPool {
+  return new CoderPool(required(variable).split(','));
+}
+
 function peersFromEnv() {
   return {
-    coders: new CoderPool(required('CODER_URLS').split(',')),
+    coders: { normal: coderPool('CODER_URLS'), fast: coderPool('FAST_CODER_URLS') },
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],

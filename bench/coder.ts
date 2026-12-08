@@ -19,7 +19,7 @@ await Promise.all(coderUrls.map(async (coderUrl) => {
 
 async function runCase(coderUrl: string, caseName: string, rep: number) {
   const peers: Peers = {
-    coders: new CoderPool([coderUrl]),
+    coders: { normal: new CoderPool([coderUrl]), fast: new CoderPool([coderUrl]) },
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
