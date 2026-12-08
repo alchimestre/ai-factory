@@ -4,7 +4,6 @@ export type ModelSpec = { provider: string; modelId: string; thinkingLevel?: Mod
 
 const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const CONTEXT_CAP_TOKENS = 262_144;
-const HAIKU_CONTEXT_TOKENS = 100_000;
 
 // `provider/model[:thinking]`, the omp model role syntax, e.g. `anthropic/claude-opus-5-5:medium`.
 export function parseModelSpec(spec: string): ModelSpec {
@@ -19,8 +18,9 @@ export function parseModelSpec(spec: string): ModelSpec {
 }
 
 // Compaction starts at this many tokens of context, below the catalog window: the omp compaction thresholds.
-export function contextCapTokens(modelId: string, contextWindow: number): number {
-  const cap = modelId.includes('haiku') ? HAIKU_CONTEXT_TOKENS : CONTEXT_CAP_TOKENS;
+// `configured` comes from the factory config, for models that degrade before their window fills.
+export function contextCapTokens(configured: number | undefined, contextWindow: number): number {
+  const cap = configured ?? CONTEXT_CAP_TOKENS;
   return Math.min(cap, contextWindow);
 }
 

@@ -1,30 +1,5 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: agents
-  labels: {factory.example/agents: "true"}
----
-apiVersion: cert-manager.io/v1
-kind: Issuer
-metadata: {name: agents-ca-bootstrap, namespace: agents}
-spec: {selfSigned: {}}
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata: {name: agents-ca, namespace: agents}
-spec:
-  isCA: true
-  commonName: agents-ca
-  secretName: agents-ca
-  duration: 87600h
-  privateKey: {algorithm: ECDSA, size: 256}
-  issuerRef: {name: agents-ca-bootstrap, kind: Issuer}
----
-apiVersion: cert-manager.io/v1
-kind: Issuer
-metadata: {name: agents-ca, namespace: agents}
-spec: {ca: {secretName: agents-ca}}
----
+# Cluster-wide admission policies shared by every factory; apply once per cluster before the first factory.
+# They bind to namespaces by the labels deploy/factory.ts puts on each factory's namespaces.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: agents-pods}
@@ -46,7 +21,7 @@ spec:
     - name: containers
       expression: "object.spec.containers + object.spec.?initContainers.orValue([])"
   validations:
-    - expression: "request.userInfo.username == 'system:serviceaccount:kube-system:statefulset-controller'"
+    - expression: "request.userInfo.username in ['system:serviceaccount:kube-system:statefulset-controller', 'system:kube-controller-manager']"
       messageExpression: "'agent pods are created only by the StatefulSet controller, not ' + request.userInfo.username"
     - expression: "variables.certVolumes.all(v, has(v.csi.volumeAttributes) && v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/common-name') && v.csi.volumeAttributes['csi.cert-manager.io/common-name'] == '${POD_NAME}')"
       message: "certificate common name must be exactly ${POD_NAME}"
@@ -56,8 +31,8 @@ spec:
       message: certificates carry no IP or URI names
     - expression: >-
         variables.certVolumes.all(v, !v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/dns-names') ||
-        v.csi.volumeAttributes['csi.cert-manager.io/dns-names'].split(',').all(n, n.matches(r'^\$\{POD_NAME\}\.[a-z0-9-]+\.agents\.svc$')))
-      message: "DNS names must be ${POD_NAME}.<service>.agents.svc"
+        v.csi.volumeAttributes['csi.cert-manager.io/dns-names'].split(',').all(n, n.matches('^\\$\\{POD_NAME\\}\\.[a-z0-9-]+\\.' + namespaceObject.metadata.name + '\\.svc$')))
+      message: "DNS names must be ${POD_NAME}.<service>.<namespace>.svc"
     - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !(has(v.secret) && v.secret.secretName == 'agents-ca') && !(has(v.projected) && v.projected.sources.exists(s, has(s.secret) && s.secret.name == 'agents-ca')))"
       message: the CA key is not mountable
     - expression: >-
@@ -101,3 +76,43 @@ spec:
   matchResources:
     namespaceSelector:
       matchLabels: {factory.example/agents: "true"}
+
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: sandbox-pods}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  validations:
+    - expression: "request.operation != 'CREATE' || request.userInfo.username in ['system:serviceaccount:kube-system:job-controller', 'system:kube-controller-manager', 'system:serviceaccount:' + namespaceObject.metadata.labels['factory.example/agents-namespace'] + ':launcher']"
+      messageExpression: "'sandbox pods are created only by the launcher and its Jobs, not ' + request.userInfo.username"
+    - expression: "!('factory.example/runtime-class' in namespaceObject.metadata.labels) || (has(object.spec.runtimeClassName) && object.spec.runtimeClassName == namespaceObject.metadata.labels['factory.example/runtime-class'])"
+      message: sandbox pods must use the runtime class named in their namespace's factory.example/runtime-class label
+    - expression: "has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false"
+      message: no service account token
+    - expression: "has(object.spec.enableServiceLinks) && object.spec.enableServiceLinks == false"
+      message: no service links
+    - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC)"
+      message: no host network, PID or IPC namespace
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.persistentVolumeClaim) || has(v.emptyDir))"
+      message: only PVC and emptyDir volumes
+    - expression: "object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(object.spec.initContainers) || object.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) && (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))"
+      message: no privileged containers
+    - expression: "has(object.metadata.labels) && 'phase' in object.metadata.labels && object.metadata.labels['phase'] in ['fetch', 'build', 'run']"
+      message: phase label must be fetch, build or run
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: sandbox-pods}
+spec:
+  policyName: sandbox-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {factory.example/sandboxes: "true"}

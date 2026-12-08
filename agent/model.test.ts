@@ -15,9 +15,9 @@ test('a spec without a provider is refused', () => {
   assert.throws(() => parseModelSpec('claude-opus-5-5'), /provider\/model/);
 });
 
-test('Claude context is capped at 262144 tokens, Haiku at 100000, a smaller window at its size', () => {
+test('context is capped at 262144 tokens, at the configured size when set, and at a smaller window', () => {
   const millionTokens = 1_000_000;
-  assert.equal(contextCapTokens('claude-opus-5-5', millionTokens), 262_144);
-  assert.equal(contextCapTokens('claude-haiku-5-5', millionTokens), 100_000);
-  assert.equal(contextCapTokens('claude-opus-5-5', 200_000), 200_000);
+  assert.equal(contextCapTokens(undefined, millionTokens), 262_144);
+  assert.equal(contextCapTokens(100_000, millionTokens), 100_000);
+  assert.equal(contextCapTokens(undefined, 200_000), 200_000);
 });

@@ -1,0 +1,25 @@
+# One factory per file. Deploy with: deploy/up.sh factories/<name>.yaml
+name: factory # namespace of the agents; sandboxes run in <name>-sandboxes
+image: ai-factory/agent:dev
+
+# Secret key holding each model provider's credential, read from the factory-keys Secret (.env).
+providerKeys:
+  anthropic: ANTHROPIC_OAUTH_TOKEN
+  deepseek: DEEPSEEK_API_KEY
+  typesafe: TYPESAFE_API_KEY
+
+roles:
+  orchestrator: {model: "anthropic/claude-opus-5-5:low"}
+  advisor: {model: "deepseek/deepseek-flash:high"}
+  coder: {model: "anthropic/claude-haiku-5-5:medium", replicas: 3, contextTokens: 100000}
+  coder-fast: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 2}
+  judge: {model: "typesafe/jev-latest"}
+
+sandbox:
+  # runtimeClass: kata-qemu-runtime-rs # set to run sandboxes in a VM runtime; omit for the cluster default
+  egress: open # cilium: builds reach only the npm registry (needs Cilium); open: builds reach any HTTPS host
+  fetchImage: alpine:3.22
+  buildImage: node:24-alpine
+  buildCommand: npm install --no-audit --no-fund && npm test --if-present
+  runCommand: if [ -f server.js ]; then exec node server.js; fi
+  ttlSeconds: 7200

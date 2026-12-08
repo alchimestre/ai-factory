@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Usage: bench/push-scenarios.sh <set> <scenario.json>...   e.g. bench/push-scenarios.sh bench-greet bench/cases/bench-greet/scenarios/*.json
+# Usage: FACTORY=<namespace> bench/push-scenarios.sh <set> <scenario.json>...   e.g. bench/push-scenarios.sh bench-greet bench/cases/bench-greet/scenarios/*.json
 # Uploads the files to <set>/ in the scenarios repo as the factory account, through the Forgejo pod.
 set -euo pipefail
+ns=${FACTORY:?set FACTORY to the factory namespace}
 set_name=$1
 shift
-forgejo=(kubectl -n agents exec -i forgejo-0 -c forgejo --)
+forgejo=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo --)
 password=$(openssl rand -hex 16)
 "${forgejo[@]}" su-exec git forgejo admin user change-password --username factory --password "$password" --must-change-password=false >/dev/null
 for file in "$@"; do

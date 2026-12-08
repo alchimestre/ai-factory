@@ -5,7 +5,8 @@ import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } fro
 import { Agent, setGlobalDispatcher } from 'undici';
 
 const TLS_DIR = '/tls';
-const ORCHESTRATOR_URL = process.env.ORCHESTRATOR_URL ?? 'https://orchestrator-0.orchestrator.agents.svc:8443';
+const ORCHESTRATOR_URL = process.env.ORCHESTRATOR_URL ?? '';
+if (!ORCHESTRATOR_URL) throw new Error('ORCHESTRATOR_URL is not set');
 
 const specFile = process.argv[2];
 if (!specFile) throw new Error('usage: node agent/operator.ts <spec-file>');

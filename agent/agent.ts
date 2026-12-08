@@ -32,7 +32,8 @@ const model = parseModelSpec(required('MODEL'));
 const models = builtinModels();
 const catalogModel = models.getModel(model.provider, model.modelId);
 if (!catalogModel) throw new Error(`no chat model ${model.provider}/${model.modelId}`);
-const contextTokens = contextCapTokens(model.modelId, catalogModel.contextWindow);
+const configuredContext = process.env.CONTEXT_TOKENS;
+const contextTokens = contextCapTokens(configuredContext ? Number(configuredContext) : undefined, catalogModel.contextWindow);
 const isCoder = role === 'coder' || role === 'coder-fast';
 
 setOutboundDispatcher();
@@ -102,7 +103,7 @@ function agentCard(): AgentCard {
     description: `${role} agent of the software factory`,
     version: '1.0.0',
     supportedInterfaces: [
-      { url: `https://${podName}.${role}.agents.svc:${A2A_PORT}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
+      { url: `https://${podName}.${role}.${required('NAMESPACE')}.svc:${A2A_PORT}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
     ],
     capabilities: { streaming: true },
     defaultInputModes: ['text/plain'],

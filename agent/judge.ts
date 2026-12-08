@@ -1,5 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
+import { connect } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
@@ -10,9 +12,10 @@ import { readBody, reply, required, serveMtls } from './service.ts';
 const PORT = 8443;
 const SCENARIO_DIR = '/data/scenarios';
 const REQUEST_TIMEOUT_MS = 30_000;
+const REACHABLE_DEADLINE_MS = 60_000;
+const REACHABLE_POLL_MS = 1_000;
 const MAX_BODY_CHARS = 8_000;
 const CONFIDENCE_FLOOR = 0.7;
-const SANDBOX_ADDRESS = /^sb-[a-z0-9-]+\.sandboxes\.svc:8080$/;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_NOT_FOUND = 404;
@@ -55,10 +58,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts only' });
   const { feature, address } = JSON.parse(await readBody(request)) as { feature?: string; address?: string };
   if (!feature || !FEATURE_PATTERN.test(feature)) return reply(response, HTTP_BAD_REQUEST, { error: `feature must match ${FEATURE_PATTERN.source}` });
-  if (!address || !SANDBOX_ADDRESS.test(address)) return reply(response, HTTP_BAD_REQUEST, { error: 'address must be a sandbox address' });
+  if (!address || !sandboxAddress().test(address)) return reply(response, HTTP_BAD_REQUEST, { error: 'address must be a sandbox address' });
   try {
     const scenarios = await loadScenarios(scenariosUrl, feature);
     if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for feature ${feature}` });
+    await waitReachable(address);
     const verdict = await judgeScenarios(scenarios, address, classifier);
     log('verdict', { caller, feature, address, ...verdict });
     reply(response, HTTP_OK, verdict);
@@ -76,6 +80,26 @@ async function judgeScenarios(scenarios: Scenario[], address: string, classifier
     results.push({ behaviour: scenario.behaviour, outcome: await decide(scenario, observed, classifier) });
   }
   return summarise(results);
+}
+
+// A sandbox reports ready before every CNI has opened its network policy to the judge; a scenario sent then fails
+// for the network, not the app. Only TCP connects, so no request changes the app's state.
+async function waitReachable(address: string): Promise<void> {
+  const [host, port] = address.split(':');
+  const deadline = Date.now() + REACHABLE_DEADLINE_MS;
+  while (!(await connects(host, Number(port)))) {
+    if (Date.now() > deadline) throw new Error(`${address} is not reachable after ${REACHABLE_DEADLINE_MS} ms`);
+    await sleep(REACHABLE_POLL_MS);
+  }
+}
+
+function connects(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port, timeout: REACHABLE_POLL_MS });
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('timeout', () => { socket.destroy(); resolve(false); });
+    socket.once('error', () => resolve(false));
+  });
 }
 
 export function summarise(results: { behaviour: string; outcome: Outcome }[]) {
@@ -153,4 +177,8 @@ export function parseScenario(file: string, text: string): Scenario {
 
 function log(event: string, fields: object = {}): void {
   console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
+}
+
+function sandboxAddress(): RegExp {
+  return new RegExp(`^sb-[a-z0-9-]+\\.${required('SANDBOX_NAMESPACE')}\\.svc:8080$`);
 }

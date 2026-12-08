@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
-# Usage: deploy/forgejo-setup.sh <agent-pod>...   e.g. coder-0 coder-1 coder-2 coder-fast-0 coder-fast-1 integrator-0 judge-0 launcher-0 orchestrator-0
-# Creates one Forgejo user per agent pod, the code and scenarios repos, and their protection rules. Name every coder
-# replica: a coder pod without a user cannot check out or push.
+# Usage: deploy/forgejo-setup.sh <factory-namespace>
+# Creates the admin account, one Forgejo user per agent pod, the code and scenarios repos, and their protection rules.
+# Run it again after changing a replica count: a coder pod without a user cannot check out or push.
 # Rules are recreated on every run because Forgejo picks the oldest matching glob rule.
 set -euo pipefail
 
 OWNER=factory
-FORGEJO=(kubectl -n agents exec -i forgejo-0 -c forgejo --)
 RULE_ORDER_GAP_SECONDS=1.1
 
 main() {
-  [ $# -gt 0 ] || { echo "usage: $0 <agent-pod>..." >&2; exit 2; }
+  [ $# -eq 1 ] || { echo "usage: $0 <factory-namespace>" >&2; exit 2; }
+  FORGEJO=(kubectl -n "$1" exec -i forgejo-0 -c forgejo --)
+  local pods
+  pods=$(agent_pods "$1")
+  forgejo_cli user list --admin | awk '{print $2}' | grep -qx "$OWNER" ||
+    forgejo_cli user create --admin --username "$OWNER" --email "$OWNER@factory.invalid" --random-password --must-change-password=false >/dev/null
   ADMIN_PASSWORD=$(openssl rand -hex 16)
   forgejo_cli user change-password --username "$OWNER" --password "$ADMIN_PASSWORD" --must-change-password=false >/dev/null
   ensure_repo code
   ensure_repo scenarios
-  for pod in "$@"; do
+  for pod in $pods; do
     ensure_user "$pod"
     grant_access "$pod"
   done
-  protect_code "$@"
+  # shellcheck disable=SC2086
+  protect_code $pods
   protect_scenarios
 }
 
@@ -32,6 +37,11 @@ api() {
 }
 
 role_of() { echo "${1%-*}"; }
+
+agent_pods() {
+  kubectl -n "$1" get statefulsets -o json |
+    jq -r '.items[] | select(.metadata.name != "forgejo" and .metadata.name != "operator") | .metadata.name as $name | range(.spec.replicas) | "\($name)-\(.)"'
+}
 
 ensure_user() {
   forgejo_cli user list | awk '{print $2}' | grep -qx "$1" && return

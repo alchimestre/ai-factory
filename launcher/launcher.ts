@@ -5,7 +5,7 @@ import type { TLSSocket } from 'node:tls';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  NAMESPACE, SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, buildLog,
+  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, buildLog,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf,
 } from './sandbox.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
@@ -40,7 +40,9 @@ interface StartRequest { sha?: string; observer?: string }
 const config = {
   orchestrator: requiredEnv('ORCHESTRATOR'),
   observers: new Set(requiredEnv('OBSERVERS').split(',')),
-  agentsNamespace: requiredEnv('AGENTS_NAMESPACE'),
+  observerNamespace: requiredEnv('AGENTS_NAMESPACE'),
+  namespace: requiredEnv('SANDBOX_NAMESPACE'),
+  runtimeClass: process.env.RUNTIME_CLASS || undefined,
   forgejoUrl: requiredEnv('FORGEJO_URL'),
   repo: requiredEnv('CODE_REPO'),
   podIp: requiredEnv('POD_IP'),
@@ -54,11 +56,11 @@ const config = {
 const archiveTokens = new Map<string, { id: string; sha: string }>();
 
 const KINDS: Record<Kind, string> = {
-  claim: `/api/v1/namespaces/${NAMESPACE}/persistentvolumeclaims`,
-  job: `/apis/batch/v1/namespaces/${NAMESPACE}/jobs`,
-  pod: `/api/v1/namespaces/${NAMESPACE}/pods`,
-  service: `/api/v1/namespaces/${NAMESPACE}/services`,
-  policy: `/apis/networking.k8s.io/v1/namespaces/${NAMESPACE}/networkpolicies`,
+  claim: `/api/v1/namespaces/${config.namespace}/persistentvolumeclaims`,
+  job: `/apis/batch/v1/namespaces/${config.namespace}/jobs`,
+  pod: `/api/v1/namespaces/${config.namespace}/pods`,
+  service: `/api/v1/namespaces/${config.namespace}/services`,
+  policy: `/apis/networking.k8s.io/v1/namespaces/${config.namespace}/networkpolicies`,
 };
 
 main();
@@ -101,7 +103,7 @@ async function start({ sha, observer }: StartRequest) {
 
 // shortcut: checked at start only; scaling an observer role up later admits its new replicas until the sandbox's TTL. Recheck in reconcile if roles get scaled mid-wave.
 async function requireSingleReplica(role: string): Promise<void> {
-  const path = `/apis/apps/v1/namespaces/${config.agentsNamespace}/statefulsets/${role}`;
+  const path = `/apis/apps/v1/namespaces/${config.observerNamespace}/statefulsets/${role}`;
   const statefulSet = await kube<{ spec: { replicas: number } }>('GET', path);
   if (statefulSet.spec.replicas !== 1) {
     throw httpError(HTTP_CONFLICT, `role ${role} runs ${statefulSet.spec.replicas} replicas; network policy can only single out one`);
@@ -115,7 +117,7 @@ async function describe(id: string) {
   const sandbox = observe(claim, byName(jobs.items), byName(pods.items));
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
-  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, buildLog: buildLog(pods.items), address: address(id), expiresAt: sandbox.expiresAt };
+  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, buildLog: buildLog(pods.items), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
 }
 
 async function destroy(id: string) {
@@ -142,7 +144,7 @@ async function advance(sandbox: Sandbox, action: Action): Promise<void> {
   if (action === 'build') return createOrKeep('job', buildJob(id, config));
   if (action !== 'run') return;
   await createOrKeep('service', appService(id));
-  await createOrKeep('policy', observerPolicy(id, sandbox.observer));
+  await createOrKeep('policy', observerPolicy(id, sandbox.observer, config.observerNamespace));
   await createOrKeep('pod', runPod(id, config));
 }
 

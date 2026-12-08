@@ -154,7 +154,7 @@ export async function isRepository(cwd: string): Promise<boolean> {
 export async function runGit(podName: string, cwd: string, args: string[]): Promise<string> {
   const identity = [
     '-c', `http.sslCert=${TLS_DIR}/tls.crt`, '-c', `http.sslKey=${TLS_DIR}/tls.key`, '-c', `http.sslCAInfo=${TLS_DIR}/ca.crt`,
-    '-c', `user.name=${podName}`, '-c', `user.email=${podName}@agents.svc`,
+    '-c', `user.name=${podName}`, '-c', `user.email=${podName}@factory.invalid`,
   ];
   const { stdout } = await runFile('git', [...identity, ...args], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT_BYTES });
   return stdout.trim();

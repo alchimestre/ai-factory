@@ -209,16 +209,20 @@ export class Factory {
     return textOf(result);
   }
 
+  // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
   private async runSandbox(sha: string): Promise<Sandbox> {
     const body = JSON.stringify({ sha, observer: this.peers.observer });
-    let sandbox = await this.call<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
-    if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
     const deadline = Date.now() + SANDBOX_DEADLINE_MS;
-    while (PENDING_STATUSES.has(sandbox.status)) {
+    let sandbox = await this.call<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
+    while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
+      if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
       if (Date.now() > deadline) throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} after ${SANDBOX_DEADLINE_MS} ms`);
       await sleep(SANDBOX_POLL_MS);
-      sandbox = await this.call<Sandbox>(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`);
+      sandbox = sandbox.status === 'destroying'
+        ? await this.call<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body })
+        : await this.call<Sandbox>(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`);
     }
+    if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
     return sandbox;
   }
 

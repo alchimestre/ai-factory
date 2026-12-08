@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
-const ORCHESTRATOR_URL = process.env.ORCHESTRATOR_URL ?? 'https://orchestrator-0.orchestrator.agents.svc:8443';
+const ORCHESTRATOR_URL = process.env.ORCHESTRATOR_URL ?? '';
+if (!ORCHESTRATOR_URL) throw new Error('ORCHESTRATOR_URL is not set');
 
 usePodIdentity();
 const spec = readFileSync(0, 'utf8');

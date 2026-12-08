@@ -17,15 +17,17 @@ flowchart LR
 
 ## Agents
 
+Models are set per factory; the column shows `factories/example.yaml`.
+
 | Agent | Does | Model | Source |
 |---|---|---|---|
 | Orchestrator | Splits the specification into features, writes the briefs, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything | Claude Haiku, medium (3 replicas) | `agent/coder.ts` |
-| Fast coder | Same as coder; takes urgent work and rework after a failed first round | Claude Sonnet, medium (2 replicas) | `agent/coder-fast.yaml` |
+| Fast coder | Same as coder; takes urgent work and rework after a failed first round | Claude Sonnet, medium (2 replicas) | `agent/coder.ts` |
 | Advisor | Reviews the orchestrator's plan once before delivery | DeepSeek | `agent/advisor.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches, promotes green candidates; no LLM | none | `agent/integrator.ts` |
-| Launcher | Builds and starts a SHA in the `sandboxes` namespace | none | `launcher/launcher.ts` |
+| Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
 
 ## How a feature lands
 
@@ -41,67 +43,81 @@ flowchart LR
 
 | Boundary | Enforcement |
 |---|---|
-| Agent identity | mTLS certificates from cert-manager's CSI driver, one per pod, checked by admission policy (`deploy/agents.yaml`) |
+| Agent identity | mTLS certificates from cert-manager's CSI driver, one per pod, checked by admission policy (`deploy/cluster.yaml`) |
 | Branch ownership | Forgejo push rules: a coder pushes only `agents/<its pod>/**`; only the integrator pushes `integration` |
 | Hidden scenarios | Only the judge can read the `scenarios` repository |
-| Untrusted builds | Sandboxes run in their own namespace; the build phase reaches only the package registry (`deploy/sandboxes.yaml`) |
+| Untrusted builds | Sandboxes run in their own namespace, in a VM runtime when configured; builds reach only HTTPS, or only the npm registry with Cilium (`deploy/sandbox-policies.ts`) |
 
 ## Requirements
 
 | Need | Version or note |
 |---|---|
-| Kubernetes | k3s tested; one node |
-| CNI | Cilium (sandbox egress policy) |
-| cert-manager | with `cert-manager-csi-driver` |
-| Node.js | 24 or later, for local checks |
-| Docker | builds the agent image (`linux/amd64`) |
-| Keys | Claude subscription token, DeepSeek and Typesafe API keys |
+| Kubernetes | 1.30 or later with `ValidatingAdmissionPolicy`; tested on k3s and OrbStack |
+| cert-manager | with `cert-manager-csi-driver`, both in namespace `cert-manager` |
+| NetworkPolicy | enforced by the CNI, or sandboxes are not isolated from the network |
+| Docker | builds the agent image |
+| Keys | one per model provider in the factory config |
+| Optional | a VM runtime class such as Kata for sandboxes; Cilium to limit builds to the npm registry |
+
+## Configure a factory
+
+Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Files other than the example are git-ignored.
+
+| Key | Meaning |
+|---|---|
+| `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
+| `image` | Agent image |
+| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `advisor`, `coder`, `coder-fast`, `judge` |
+| `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
+| `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
+| `providerKeys` | Secret key name holding each provider's credential |
+| `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |
+| `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
+| `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 
 ## Deploy
 
-1. Create the namespaces, CA, policies and Forgejo:
+1. Install cert-manager and its CSI driver, once per cluster:
 
    ```sh
-   kubectl apply -f deploy/agents.yaml -f deploy/sandboxes.yaml -f deploy/forgejo.yaml
+   helm repo add jetstack https://charts.jetstack.io
+   helm install cert-manager jetstack/cert-manager -n cert-manager --create-namespace --version v1.21.3 --set crds.enabled=true --wait
+   helm install cert-manager-csi-driver jetstack/cert-manager-csi-driver -n cert-manager --version v0.16.1 --wait
    ```
 
-2. Deploy the launcher:
+2. Apply the admission policies shared by all factories, once per cluster:
 
    ```sh
-   kubectl apply -k launcher
+   kubectl apply -f deploy/cluster.yaml
    ```
 
-3. Build the agent image and import it on the node; pods use `imagePullPolicy: Never`:
+3. Build the agent image where the cluster can use it. OrbStack and Docker Desktop see local images; for a remote node, import it there:
 
    ```sh
-   docker build --platform linux/amd64 -f agent/Dockerfile -t ai-factory/agent:dev .
-   docker save ai-factory/agent:dev | ssh <node> 'sudo k3s ctr images import -'
+   docker build -f agent/Dockerfile -t ai-factory/agent:dev .
    ```
 
-4. Fill in the keys; `.env` is git-ignored and becomes the `factory-keys` Secret:
+4. Fill in the keys; `.env` is git-ignored and becomes the factory's `factory-keys` Secret:
 
    ```sh
    cp .env.example .env
    ```
 
-5. Deploy the agents:
+5. Deploy the factory, which also creates its Forgejo users, repositories and push rules:
 
    ```sh
-   kubectl apply -k .
+   npm ci
+   deploy/up.sh factories/example.yaml
    ```
 
-6. Create one Forgejo user per agent pod, the repositories and their push rules:
-
-   ```sh
-   deploy/forgejo-setup.sh coder-0 coder-1 coder-2 coder-fast-0 coder-fast-1 integrator-0 judge-0 launcher-0 orchestrator-0
-   ```
+To run several factories, deploy one file per factory; each gets its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
 ## Run a specification
 
-`bench/orchestrator.sh` pushes a spec's scenarios to Forgejo, sends the spec to the orchestrator and appends one JSON line of results:
+`bench/orchestrator.sh` pushes a spec's scenarios to the factory's Forgejo, sends the spec to its orchestrator and appends one JSON line of results:
 
 ```sh
-bench/orchestrator.sh app results.jsonl 1 anthropic/claude-haiku-5-5:medium anthropic/claude-opus-5-5:low
+FACTORY=factory bench/orchestrator.sh app results.jsonl 1
 ```
 
 | Spec | Features |
@@ -112,11 +128,13 @@ bench/orchestrator.sh app results.jsonl 1 anthropic/claude-haiku-5-5:medium anth
 
 Before a new run, delete `integration` in the `code` repository: coders start from it when it exists.
 
+To compare models, deploy one factory per model set and run the same spec on each.
+
 ## Benchmarks
 
 | Script | Measures |
 |---|---|
-| `bench/run.sh <results> <reps> <model>...` | Coder models on the cases in `bench/cases` |
+| `FACTORY=<name> bench/run.sh <results> <reps> <model>...` | Coder models on the cases in `bench/cases` |
 | `bench/orchestrator.sh` | Orchestrator models on a whole spec |
 | `bench/tool-calls.ts` | Tool-call accuracy on `bench/tool-cases.ts` |
 | `bench/score.ts`, `bench/score-orchestrator.ts` | Pass rate, rounds, time and cost from a results file |
@@ -131,7 +149,7 @@ npm test
 
 ## Limits
 
-- Experimental: tested on one single-node k3s cluster.
+- Experimental: tested on a single-node k3s cluster and on OrbStack.
 - One orchestrator: specifications run one at a time.
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.

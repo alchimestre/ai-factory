@@ -1,10 +1,7 @@
-export const NAMESPACE = 'sandboxes';
 export const SANDBOX_LABEL = 'factory.example/sandbox';
 export const APP_PORT = 8080;
 
 const ANNOTATION_PREFIX = 'factory.example/';
-const OBSERVER_NAMESPACE = 'agents';
-const KATA_RUNTIME = 'kata-qemu-runtime-rs';
 const SHA_PREFIX_LENGTH = 12;
 const WORK_CLAIM_SIZE = '1Gi';
 const WORK_DIR = '/work';
@@ -33,6 +30,9 @@ export interface Sandbox {
 }
 
 export interface SandboxConfig {
+  namespace: string;
+  observerNamespace: string;
+  runtimeClass?: string;
   fetchImage: string;
   buildImage: string;
   buildCommand: string;
@@ -50,8 +50,8 @@ export function sandboxId(sha: string, observer: string): string {
   return `sb-${sha.slice(0, SHA_PREFIX_LENGTH)}-${observer}`;
 }
 
-export function address(id: string): string {
-  return `${id}.${NAMESPACE}.svc:${APP_PORT}`;
+export function address(id: string, namespace: string): string {
+  return `${id}.${namespace}.svc:${APP_PORT}`;
 }
 
 export function roleOf(agent: string): string {
@@ -139,7 +139,7 @@ export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig) 
     command: ['sh', '-c', `set -eo pipefail; wget -q -O - "$ARCHIVE_URL" | tar xz -C ${WORK_DIR} --strip-components=1`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
-  return job(id, 'fetch', FETCH_DEADLINE_SECONDS, container);
+  return job(id, 'fetch', FETCH_DEADLINE_SECONDS, container, config);
 }
 
 export function buildJob(id: string, config: SandboxConfig) {
@@ -154,7 +154,7 @@ export function buildJob(id: string, config: SandboxConfig) {
   };
   // Default ndots 5 sends search-domain lookups first; Cilium's DNS proxy refuses them and musl gives up.
   const dnsConfig = { options: [{ name: 'ndots', value: '1' }] };
-  return job(id, 'build', BUILD_DEADLINE_SECONDS, container, { dnsConfig });
+  return job(id, 'build', BUILD_DEADLINE_SECONDS, container, config, { dnsConfig });
 }
 
 export function runPod(id: string, config: SandboxConfig) {
@@ -176,7 +176,7 @@ export function runPod(id: string, config: SandboxConfig) {
     apiVersion: 'v1',
     kind: 'Pod',
     metadata: { name: `${id}-run`, labels: labels(id, 'run') },
-    spec: sandboxPodSpec(container, volumes),
+    spec: sandboxPodSpec(container, volumes, config),
   };
 }
 
@@ -189,11 +189,11 @@ export function appService(id: string) {
   };
 }
 
-// Cilium leaves statefulset.kubernetes.io/pod-name out of identities, so ingress is granted to the observer's role;
+// Some CNIs (Cilium) leave statefulset.kubernetes.io/pod-name out of identities, so ingress is granted to the observer's role;
 // that equals the observer only while its role runs one replica, which start() enforces through OBSERVERS.
-export function observerPolicy(id: string, observer: string) {
+export function observerPolicy(id: string, observer: string, observerNamespace: string) {
   const from = {
-    namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': OBSERVER_NAMESPACE } },
+    namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': observerNamespace } },
     podSelector: { matchLabels: { app: roleOf(observer) } },
   };
   return {
@@ -208,7 +208,7 @@ export function observerPolicy(id: string, observer: string) {
   };
 }
 
-function job(id: string, phase: string, deadlineSeconds: number, container: object, podOptions: object = {}) {
+function job(id: string, phase: string, deadlineSeconds: number, container: object, config: SandboxConfig, podOptions: object = {}) {
   return {
     apiVersion: 'batch/v1',
     kind: 'Job',
@@ -218,15 +218,15 @@ function job(id: string, phase: string, deadlineSeconds: number, container: obje
       activeDeadlineSeconds: deadlineSeconds,
       template: {
         metadata: { labels: labels(id, phase) },
-        spec: { ...sandboxPodSpec(container, [workVolume(id, false)]), ...podOptions },
+        spec: { ...sandboxPodSpec(container, [workVolume(id, false)], config), ...podOptions },
       },
     },
   };
 }
 
-function sandboxPodSpec(container: object, volumes: object[]) {
+function sandboxPodSpec(container: object, volumes: object[], { runtimeClass }: SandboxConfig) {
   return {
-    runtimeClassName: KATA_RUNTIME,
+    ...(runtimeClass && { runtimeClassName: runtimeClass }),
     automountServiceAccountToken: false,
     enableServiceLinks: false,
     restartPolicy: 'Never',
