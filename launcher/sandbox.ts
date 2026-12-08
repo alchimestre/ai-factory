@@ -1,0 +1,229 @@
+export const NAMESPACE = 'sandboxes';
+export const SANDBOX_LABEL = 'factory.example/sandbox';
+export const APP_PORT = 8080;
+
+const ANNOTATION_PREFIX = 'factory.example/';
+const OBSERVER_NAMESPACE = 'agents';
+const KATA_RUNTIME = 'kata-qemu-runtime-rs';
+const SHA_PREFIX_LENGTH = 12;
+const WORK_CLAIM_SIZE = '1Gi';
+const WORK_DIR = '/work';
+const FETCH_DEADLINE_SECONDS = 300;
+const BUILD_DEADLINE_SECONDS = 1800;
+
+export type PhaseState = 'running' | 'succeeded' | 'failed';
+export type RunState = 'starting' | 'ready' | 'failed';
+export type Action = 'fetch' | 'build' | 'run' | 'destroy' | null;
+export type Status = 'fetching' | 'building' | 'starting' | 'ready' | 'failed' | 'destroying';
+
+export interface Sandbox {
+  id: string;
+  sha: string;
+  observer: string;
+  expiresAt: number;
+  deleting?: boolean;
+  fetch?: PhaseState;
+  build?: PhaseState;
+  run?: RunState;
+}
+
+export interface SandboxConfig {
+  fetchImage: string;
+  buildImage: string;
+  buildCommand: string;
+  runCommand: string;
+}
+
+interface Condition { type: string; status: string }
+export interface KubeObject {
+  metadata: { name: string; annotations?: Record<string, string>; deletionTimestamp?: string };
+  status?: { phase?: string; conditions?: Condition[] };
+}
+
+export function sandboxId(sha: string, observer: string): string {
+  return `sb-${sha.slice(0, SHA_PREFIX_LENGTH)}-${observer}`;
+}
+
+export function address(id: string): string {
+  return `${id}.${NAMESPACE}.svc:${APP_PORT}`;
+}
+
+export function roleOf(agent: string): string {
+  return agent.replace(/-\d+$/, '');
+}
+
+export function nextAction(sandbox: Omit<Sandbox, 'id' | 'sha' | 'observer'>, now: number): Action {
+  if (sandbox.deleting || now >= sandbox.expiresAt) return 'destroy';
+  if (!sandbox.fetch) return 'fetch';
+  if (sandbox.fetch !== 'succeeded') return null;
+  if (!sandbox.build) return 'build';
+  if (sandbox.build !== 'succeeded') return null;
+  return sandbox.run ? null : 'run';
+}
+
+export function sandboxStatus(sandbox: Partial<Sandbox>): Status {
+  if (sandbox.deleting) return 'destroying';
+  if (sandbox.fetch === 'failed' || sandbox.build === 'failed' || sandbox.run === 'failed') return 'failed';
+  if (sandbox.run === 'ready') return 'ready';
+  if (sandbox.run) return 'starting';
+  if (sandbox.build) return 'building';
+  return 'fetching';
+}
+
+export function observe(claim: KubeObject, jobsByName: Map<string, KubeObject>, podsByName: Map<string, KubeObject>): Sandbox {
+  const id = claim.metadata.name;
+  const annotations = claim.metadata.annotations ?? {};
+  return {
+    id,
+    sha: annotations[`${ANNOTATION_PREFIX}sha`] ?? '',
+    observer: annotations[`${ANNOTATION_PREFIX}observer`] ?? '',
+    expiresAt: Number(annotations[`${ANNOTATION_PREFIX}expires-at`]),
+    deleting: Boolean(claim.metadata.deletionTimestamp),
+    fetch: jobState(jobsByName.get(`${id}-fetch`)),
+    build: jobState(jobsByName.get(`${id}-build`)),
+    run: podState(podsByName.get(`${id}-run`)),
+  };
+}
+
+export function jobState(job: KubeObject | undefined): PhaseState | undefined {
+  if (!job) return undefined;
+  const conditions = job.status?.conditions ?? [];
+  const holds = (type: string) => conditions.some((c) => c.type === type && c.status === 'True');
+  if (holds('Complete')) return 'succeeded';
+  if (holds('Failed')) return 'failed';
+  return 'running';
+}
+
+export function podState(pod: KubeObject | undefined): RunState | undefined {
+  if (!pod) return undefined;
+  if (pod.status?.phase === 'Failed' || pod.status?.phase === 'Succeeded') return 'failed';
+  const ready = (pod.status?.conditions ?? []).some((c) => c.type === 'Ready' && c.status === 'True');
+  return ready ? 'ready' : 'starting';
+}
+
+export function workClaim(id: string, sha: string, observer: string, expiresAt: number) {
+  return {
+    apiVersion: 'v1',
+    kind: 'PersistentVolumeClaim',
+    metadata: {
+      name: id,
+      labels: labels(id),
+      annotations: {
+        [`${ANNOTATION_PREFIX}sha`]: sha,
+        [`${ANNOTATION_PREFIX}observer`]: observer,
+        [`${ANNOTATION_PREFIX}expires-at`]: String(expiresAt),
+      },
+    },
+    spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: WORK_CLAIM_SIZE } } },
+  };
+}
+
+export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig) {
+  const container = {
+    name: 'fetch',
+    image: config.fetchImage,
+    env: [{ name: 'ARCHIVE_URL', value: archiveUrl }],
+    command: ['sh', '-c', `set -eo pipefail; wget -q -O - "$ARCHIVE_URL" | tar xz -C ${WORK_DIR} --strip-components=1`],
+    volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
+  };
+  return job(id, 'fetch', FETCH_DEADLINE_SECONDS, container);
+}
+
+export function buildJob(id: string, config: SandboxConfig) {
+  const container = {
+    name: 'build',
+    image: config.buildImage,
+    workingDir: WORK_DIR,
+    command: ['sh', '-c', config.buildCommand],
+    volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
+  };
+  // Default ndots 5 sends search-domain lookups first; Cilium's DNS proxy refuses them and musl gives up.
+  const dnsConfig = { options: [{ name: 'ndots', value: '1' }] };
+  return job(id, 'build', BUILD_DEADLINE_SECONDS, container, { dnsConfig });
+}
+
+export function runPod(id: string, config: SandboxConfig) {
+  const container = {
+    name: 'app',
+    image: config.buildImage,
+    workingDir: WORK_DIR,
+    command: ['sh', '-c', config.runCommand],
+    env: [{ name: 'PORT', value: String(APP_PORT) }],
+    ports: [{ containerPort: APP_PORT }],
+    readinessProbe: { tcpSocket: { port: APP_PORT } },
+    volumeMounts: [
+      { name: 'work', mountPath: WORK_DIR, readOnly: true },
+      { name: 'tmp', mountPath: '/tmp' },
+    ],
+  };
+  const volumes = [workVolume(id, true), { name: 'tmp', emptyDir: {} }];
+  return {
+    apiVersion: 'v1',
+    kind: 'Pod',
+    metadata: { name: `${id}-run`, labels: labels(id, 'run') },
+    spec: sandboxPodSpec(container, volumes),
+  };
+}
+
+export function appService(id: string) {
+  return {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: { name: id, labels: labels(id) },
+    spec: { selector: labels(id, 'run'), ports: [{ port: APP_PORT }] },
+  };
+}
+
+// Cilium leaves statefulset.kubernetes.io/pod-name out of identities, so ingress is granted to the observer's role;
+// that equals the observer only while its role runs one replica, which start() enforces through OBSERVERS.
+export function observerPolicy(id: string, observer: string) {
+  const from = {
+    namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': OBSERVER_NAMESPACE } },
+    podSelector: { matchLabels: { app: roleOf(observer) } },
+  };
+  return {
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata: { name: `${id}-observer`, labels: labels(id) },
+    spec: {
+      podSelector: { matchLabels: labels(id, 'run') },
+      policyTypes: ['Ingress'],
+      ingress: [{ from: [from], ports: [{ port: APP_PORT }] }],
+    },
+  };
+}
+
+function job(id: string, phase: string, deadlineSeconds: number, container: object, podOptions: object = {}) {
+  return {
+    apiVersion: 'batch/v1',
+    kind: 'Job',
+    metadata: { name: `${id}-${phase}`, labels: labels(id) },
+    spec: {
+      backoffLimit: 0,
+      activeDeadlineSeconds: deadlineSeconds,
+      template: {
+        metadata: { labels: labels(id, phase) },
+        spec: { ...sandboxPodSpec(container, [workVolume(id, false)]), ...podOptions },
+      },
+    },
+  };
+}
+
+function sandboxPodSpec(container: object, volumes: object[]) {
+  return {
+    runtimeClassName: KATA_RUNTIME,
+    automountServiceAccountToken: false,
+    enableServiceLinks: false,
+    restartPolicy: 'Never',
+    volumes,
+    containers: [container],
+  };
+}
+
+function workVolume(id: string, readOnly: boolean) {
+  return { name: 'work', persistentVolumeClaim: { claimName: id, readOnly } };
+}
+
+function labels(id: string, phase?: string): Record<string, string> {
+  return phase ? { [SANDBOX_LABEL]: id, phase } : { [SANDBOX_LABEL]: id };
+}
