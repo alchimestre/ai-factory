@@ -11,7 +11,7 @@ import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
 import { coderEnv, coderExtension } from './coder.ts';
-import { parseModelSpec } from './model.ts';
+import { contextCapTokens, parseModelSpec } from './model.ts';
 import { orchestratorExtension } from './orchestrator.ts';
 
 const A2A_PORT = 8443;
@@ -27,6 +27,10 @@ const podName = required('POD_NAME');
 const role = podName.replace(/-\d+$/, '');
 const callerPattern = new RegExp(`^(${required('CALLERS').split(',').join('|')})-\\d+$`);
 const model = parseModelSpec(required('MODEL'));
+const models = builtinModels();
+const catalogModel = models.getModel(model.provider, model.modelId);
+if (!catalogModel) throw new Error(`no chat model ${model.provider}/${model.modelId}`);
+const contextTokens = contextCapTokens(model.modelId, catalogModel.contextWindow);
 const isCoder = role === 'coder';
 
 setOutboundDispatcher();
@@ -36,7 +40,7 @@ if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
-    models: builtinModels(),
+    models,
     registry,
     env: isCoder ? coderEnv : undefined,
     onReport: (report) => log('report', { kind: report.kind, error: String(report.error) }),
@@ -46,6 +50,7 @@ const harness = await Harness.open(
 const agent = {
   model: { provider: model.provider, modelId: model.modelId },
   thinkingLevel: model.thinkingLevel,
+  compaction: { reserveTokens: catalogModel.contextWindow - contextTokens },
   instructions: readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8'),
   maxTurns: MAX_TOOL_ROUNDS,
 };
@@ -55,7 +60,7 @@ const a2a = a2aHttpHandler(
   { authenticate: callerOf },
 );
 const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, serve);
-server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL') }));
+server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL'), contextTokens }));
 setInterval(() => {
   server.setSecureContext(tlsOptions());
   setOutboundDispatcher();
