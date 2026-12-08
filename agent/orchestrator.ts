@@ -29,9 +29,10 @@ type Report = (event: string, fields: object) => void;
 type Attempt = Delivery & { feedback?: string; branch?: string };
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
-export type Delivery = { delivered: boolean; rounds: number; text: string };
+export type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string };
 
 export function orchestratorExtension(peers: Peers, report: Report) {
+  const oneAtATime = serializer();
   const plan = defineTool({
     name: 'plan_features',
     description: 'Send the specification to the planner. Returns the features in delivery order, each with its pace and brief, '
@@ -51,7 +52,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
       + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds. `
-      + 'Returns the outcome. Takes minutes.',
+      + 'A delivered feature is then merged onto integration, so the next feature builds on it. Deliveries run one at a time, '
+      + 'in the order called. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
       brief: str({ description: 'The spec the coder works from: objective, interface, acceptance criteria, boundaries, project facts' }),
@@ -60,18 +62,21 @@ export function orchestratorExtension(peers: Peers, report: Report) {
       })),
     }),
     replay: 'safe',
-    execute: async ({ feature, brief, pace = 'normal' }, api) => {
+    // A coder's branch starts from integration, so a feature delivered before its dependency is integrated rebuilds without it.
+    execute: ({ feature, brief, pace = 'normal' }, api) => oneAtATime(async () => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
         const delivery = await factory.deliver(feature, brief, feature, pace);
         report('delivered', { feature, pace, delivered: delivery.delivered, rounds: delivery.rounds });
-        return outcome(delivery.text);
+        if (!delivery.delivered || !delivery.branch || !delivery.sha) return outcome(delivery.text);
+        const integration = await factory.integrate([{ feature, branch: delivery.branch, sha: delivery.sha }]);
+        return outcome(`${delivery.text}\n\nIntegration:\n${integration}`);
       } catch (error) {
         report('delivery failed', { feature, error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
       }
-    },
+    }),
   });
   const integrate = defineTool({
     name: 'integrate_features',
@@ -146,7 +151,7 @@ export class Factory {
       previousSha = sha;
       const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
       const result = 'passed' in checked ? await this.review(work, sha, checked.passed) : checked;
-      if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome };
+      if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
       feedback = result.feedback;
     }
     return { delivered: false, rounds: lastRound, text: `Not delivered after ${lastRound} rounds, last at ${branch}. Last feedback:\n${feedback}`, feedback, branch };
@@ -318,6 +323,15 @@ export function buildFeedback(sandbox: Sandbox): string {
 
 export function lastSha(reply: string): string | undefined {
   return reply.match(FULL_SHA)?.at(-1);
+}
+
+function serializer() {
+  let queue: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.then(work);
+    queue = run.catch(() => undefined);
+    return run;
+  };
 }
 
 // The agent dedupes on messageId, so a replayed call resumes the same task.
