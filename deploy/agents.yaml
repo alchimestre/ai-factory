@@ -1,0 +1,103 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+  labels: {factory.example/agents: "true"}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: agents-ca-bootstrap, namespace: agents}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: agents-ca, namespace: agents}
+spec:
+  isCA: true
+  commonName: agents-ca
+  secretName: agents-ca
+  duration: 87600h
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {name: agents-ca-bootstrap, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: agents-ca, namespace: agents}
+spec: {ca: {secretName: agents-ca}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: agents-pods}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
+  variables:
+    - name: certVolumes
+      expression: "has(object.spec.volumes) ? object.spec.volumes.filter(v, has(v.csi) && v.csi.driver == 'csi.cert-manager.io') : []"
+    - name: containers
+      expression: "object.spec.containers + object.spec.?initContainers.orValue([])"
+  validations:
+    - expression: "request.userInfo.username == 'system:serviceaccount:kube-system:statefulset-controller'"
+      messageExpression: "'agent pods are created only by the StatefulSet controller, not ' + request.userInfo.username"
+    - expression: "variables.certVolumes.all(v, has(v.csi.volumeAttributes) && v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/common-name') && v.csi.volumeAttributes['csi.cert-manager.io/common-name'] == '${POD_NAME}')"
+      message: "certificate common name must be exactly ${POD_NAME}"
+    - expression: "variables.certVolumes.all(v, v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/issuer-name') && v.csi.volumeAttributes['csi.cert-manager.io/issuer-name'] == 'agents-ca' && v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/issuer-kind') && v.csi.volumeAttributes['csi.cert-manager.io/issuer-kind'] == 'Issuer' && !v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/issuer-group'))"
+      message: certificates come from the agents-ca Issuer only
+    - expression: "variables.certVolumes.all(v, !v.csi.volumeAttributes.exists(k, k in ['csi.cert-manager.io/ip-sans', 'csi.cert-manager.io/uri-sans']))"
+      message: certificates carry no IP or URI names
+    - expression: >-
+        variables.certVolumes.all(v, !v.csi.volumeAttributes.exists(k, k == 'csi.cert-manager.io/dns-names') ||
+        v.csi.volumeAttributes['csi.cert-manager.io/dns-names'].split(',').all(n, n.matches(r'^\$\{POD_NAME\}\.[a-z0-9-]+\.agents\.svc$')))
+      message: "DNS names must be ${POD_NAME}.<service>.agents.svc"
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !(has(v.secret) && v.secret.secretName == 'agents-ca') && !(has(v.projected) && v.projected.sources.exists(s, has(s.secret) && s.secret.name == 'agents-ca')))"
+      message: the CA key is not mountable
+    - expression: >-
+        variables.containers.all(c, c.?env.orValue([]).all(e, e.?valueFrom.?secretKeyRef.?name.orValue('') != 'agents-ca') &&
+        c.?envFrom.orValue([]).all(f, f.?secretRef.?name.orValue('') != 'agents-ca'))
+      message: the CA key is not readable through environment variables
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: agents-pods}
+spec:
+  policyName: agents-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {factory.example/agents: "true"}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: agents-certificaterequests}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [cert-manager.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [certificaterequests, certificates]
+  validations:
+    - expression: "request.resource.resource != 'certificaterequests' || (request.userInfo.username == 'system:serviceaccount:cert-manager:cert-manager-csi-driver' && object.spec.issuerRef.name == 'agents-ca') || (request.userInfo.username == 'system:serviceaccount:cert-manager:cert-manager' && object.spec.issuerRef.name == 'agents-ca-bootstrap')"
+      messageExpression: "'agent certificates come only from the CSI driver, and cert-manager only renews the CA; refused for ' + request.userInfo.username"
+    - expression: "request.resource.resource != 'certificates' || (object.metadata.name == 'agents-ca' && object.spec.issuerRef.name == 'agents-ca-bootstrap')"
+      message: the only Certificate here is the agents-ca CA itself
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: agents-certificaterequests}
+spec:
+  policyName: agents-certificaterequests
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {factory.example/agents: "true"}

@@ -1,0 +1,98 @@
+apiVersion: v1
+kind: Service
+metadata: {name: forgejo, namespace: agents}
+spec:
+  clusterIP: None
+  selector: {app: forgejo}
+  ports: [{name: https, port: 443}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: forgejo-proxy, namespace: agents}
+data:
+  nginx.conf: |
+    events {}
+    http {
+      map $ssl_client_s_dn $agent {
+        default "";
+        ~(^|,)CN=(?<cn>[^,]+) $cn;
+      }
+      server {
+        listen 443 ssl;
+        ssl_certificate /tls/tls.crt;
+        ssl_certificate_key /tls/tls.key;
+        ssl_client_certificate /tls/ca.crt;
+        ssl_verify_client on;
+        client_max_body_size 512m;
+        location / {
+          proxy_pass http://127.0.0.1:3000;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_set_header X-WEBAUTH-USER $agent;
+        }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: forgejo, namespace: agents}
+spec:
+  replicas: 1
+  serviceName: forgejo
+  selector: {matchLabels: {app: forgejo}}
+  template:
+    metadata: {labels: {app: forgejo}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: forgejo
+          image: codeberg.org/forgejo/forgejo:15.0.12
+          env:
+            # Forgejo trusts X-WEBAUTH-USER from any caller that reaches it, so it must listen on localhost only.
+            - {name: FORGEJO__server__HTTP_ADDR, value: 127.0.0.1}
+            - {name: FORGEJO__server__HTTP_PORT, value: "3000"}
+            - {name: FORGEJO__server__ROOT_URL, value: https://forgejo-0.forgejo.agents.svc/}
+            - {name: FORGEJO__server__DISABLE_SSH, value: "true"}
+            - {name: FORGEJO__database__DB_TYPE, value: sqlite3}
+            - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
+            - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION, value: "true"}
+            - {name: FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API, value: "true"}
+            - {name: FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION, value: "false"}
+          volumeMounts: [{name: data, mountPath: /data}]
+        - name: proxy
+          image: nginx:1.29-alpine
+          ports: [{name: https, containerPort: 443}]
+          # nginx reads its certificate only at start; reload when the CSI driver renews it.
+          command:
+            - sh
+            - -c
+            - |
+              served=$(sha256sum /tls/tls.crt)
+              while sleep 60; do
+                current=$(sha256sum /tls/tls.crt)
+                [ "$current" != "$served" ] && nginx -s reload && served=$current
+              done &
+              exec nginx -g 'daemon off;'
+          volumeMounts:
+            - {name: proxy-config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: proxy-config
+          configMap: {name: forgejo-proxy}
+        - name: tls
+          csi:
+            driver: csi.cert-manager.io
+            readOnly: true
+            volumeAttributes:
+              csi.cert-manager.io/issuer-name: agents-ca
+              csi.cert-manager.io/issuer-kind: Issuer
+              csi.cert-manager.io/common-name: ${POD_NAME}
+              csi.cert-manager.io/dns-names: ${POD_NAME}.forgejo.agents.svc
+              csi.cert-manager.io/key-usages: digital signature,server auth
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 5Gi}}
