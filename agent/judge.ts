@@ -124,7 +124,9 @@ async function send(address: string, request: Scenario['request']): Promise<Obse
     const body = (await response.text()).slice(0, MAX_BODY_CHARS);
     return { status: response.status, contentType: response.headers.get('content-type') ?? '', body };
   } catch (error) {
-    return { error: String(error) };
+    // fetch reports every network failure as "fetch failed"; the cause names it (ECONNREFUSED, timeout).
+    const cause = error instanceof Error && error.cause ? `: ${String(error.cause)}` : '';
+    return { error: `${String(error)}${cause}` };
   }
 }
 
