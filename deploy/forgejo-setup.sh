@@ -61,7 +61,7 @@ protect_code() {
     esac
   done
   local IFS=,
-  [ ${#integrators[@]} -gt 0 ] && { push_rule code integration "[${integrators[*]}]"; push_rule code "candidates/**" "[${integrators[*]}]"; }
+  [ ${#integrators[@]} -gt 0 ] && push_rule code integration "[${integrators[*]}]"
   close_everything_else code
 }
 

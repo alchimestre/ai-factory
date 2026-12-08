@@ -22,6 +22,7 @@ test('merges green branches one at a time, refuses stale promotions and reports 
 
   assert.deepEqual(await promote(repo, greet.candidate), { integration: greet.candidate });
   assert.match(String((await promote(repo, count.candidate) as { error?: string }).error), /integration moved/);
+  assert.equal(git(origin, 'for-each-ref', 'refs/candidates'), '');
 
   const countAgain = await mergeFeature(repo, branches.count);
   assert.equal(countAgain.status, 'merged');

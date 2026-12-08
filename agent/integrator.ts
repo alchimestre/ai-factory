@@ -5,6 +5,8 @@ import { readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = '/data/integration';
+// Outside refs/heads, so the catch-all branch protection does not forbid deleting them.
+const CANDIDATES = 'refs/candidates/';
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BRANCH_PATTERN = /^agents\/[a-z0-9-]+-\d+\/[a-z0-9-]+$/;
 const HTTP_OK = 200;
@@ -61,7 +63,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Merges `sha` from the feature branch onto integration (main while integration does not exist) and pushes the
-// result as a candidate branch; integration itself moves only on promotion, after the candidate builds and tests green.
+// result as a candidate ref; integration itself moves only on promotion, after the candidate builds and tests green.
 export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRequest): Promise<MergeResult> {
   const git = gitIn(repo);
   const base = await freshBase(repo);
@@ -76,7 +78,7 @@ export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRe
     return { status: 'conflict', files };
   }
   const candidate = await git(['rev-parse', 'HEAD']);
-  await git(['push', 'origin', `HEAD:refs/heads/candidates/${feature}-${candidate.slice(0, 12)}`]);
+  await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, 12)}`]);
   return { status: 'merged', candidate, base: await git(['rev-parse', base]) };
 }
 
@@ -86,7 +88,19 @@ export async function promote(repo: Repo, candidate: string): Promise<{ integrat
   const base = await freshBase(repo);
   if (!(await isAncestor(git, base, candidate))) return { error: `integration moved past the base of ${candidate}; merge again` };
   await git(['push', 'origin', `${candidate}:refs/heads/${INTEGRATION}`]);
+  await pruneCandidates(git, candidate);
   return { integration: candidate };
+}
+
+// Every candidate not built on top of the new integration head is either promoted or can never be.
+async function pruneCandidates(git: Git, integration: string): Promise<void> {
+  const listing = await git(['ls-remote', 'origin', `${CANDIDATES}*`]);
+  const stale: string[] = [];
+  for (const line of listing.split('\n').filter(Boolean)) {
+    const [sha, ref] = line.split('\t');
+    if (sha === integration || !(await isAncestor(git, integration, sha))) stale.push(`:${ref}`);
+  }
+  if (stale.length) await git(['push', 'origin', ...stale]);
 }
 
 async function freshBase(repo: Repo): Promise<string> {
