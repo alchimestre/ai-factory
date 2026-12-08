@@ -15,6 +15,8 @@ export type Peers = { coders: Record<Pace, CoderPool>; judgeUrl: string; launche
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
+type Attempt = Delivery & { feedback?: string; branch?: string };
+type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
 export type Delivery = { delivered: boolean; rounds: number; text: string };
 
 export function orchestratorExtension(peers: Peers, report: Report) {
@@ -60,27 +62,41 @@ export class Factory {
   }
 
   // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
-  deliver(feature: string, brief: string, scenarioSet = feature, pace: Pace = 'normal'): Promise<Delivery> {
-    return this.peers.coders[pace].use((coderUrl) => this.deliverWith(coderUrl, feature, brief, scenarioSet));
+  // A normal delivery gets one round on the normal pool; if that round fails, the fast pool reworks it from the feedback.
+  async deliver(feature: string, brief: string, scenarioSet = feature, pace: Pace = 'normal'): Promise<Delivery> {
+    const lastRound = pace === 'fast' ? MAX_ROUNDS : 1;
+    const attempt = await this.runRounds(pace, { feature, brief, scenarioSet }, 1, lastRound, '');
+    if (attempt.delivered || pace === 'fast' || attempt.feedback === undefined) return attempt;
+    this.report('escalated', { feature, round: lastRound, from: attempt.branch });
+    const startFrom = attempt.feedback ? attempt.branch : undefined;
+    return this.runRounds('fast', { feature, brief, scenarioSet, startFrom }, lastRound + 1, MAX_ROUNDS, attempt.feedback);
   }
 
-  private async deliverWith(coderUrl: string, feature: string, brief: string, scenarioSet: string): Promise<Delivery> {
+  private runRounds(pace: Pace, work: Work, firstRound: number, lastRound: number, feedback: string): Promise<Attempt> {
+    return this.peers.coders[pace].use((coderUrl) => this.roundsOn(coderUrl, work, firstRound, lastRound, feedback));
+  }
+
+  // `feedback` on a failed attempt means another coder can rework it; a stop for a person or the judge carries none.
+  private async roundsOn(coderUrl: string, work: Work, firstRound: number, lastRound: number, feedback: string): Promise<Attempt> {
+    const { feature, brief, scenarioSet, startFrom } = work;
     const branch = `agents/${podOf(coderUrl)}/${feature}`;
-    let feedback = '';
     let previousSha: string | undefined;
-    for (let round = 1; round <= MAX_ROUNDS; round++) {
-      const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, coderRequest(feature, brief, feedback));
+    for (let round = firstRound; round <= lastRound; round++) {
+      const handedOver = round === firstRound && startFrom !== branch ? startFrom : undefined;
+      const request = coderRequest(feature, brief, feedback, handedOver);
+      const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, request);
       const sha = lastSha(reply);
-      this.report('coded', { feature, round, sha });
+      this.report('coded', { feature, round, sha, coder: podOf(coderUrl) });
       if (!sha || sha === previousSha) {
-        return { delivered: false, rounds: round, text: `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}` };
+        const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
+        return { delivered: false, rounds: round, text, feedback, branch };
       }
       previousSha = sha;
       const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
       if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome };
       feedback = checked.feedback;
     }
-    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}` };
+    return { delivered: false, rounds: lastRound, text: `Not delivered after ${lastRound} rounds, last at ${branch}. Last feedback:\n${feedback}`, feedback, branch };
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<{ outcome: string } | { feedback: string }> {
@@ -152,10 +168,14 @@ export class CoderPool {
   }
 }
 
-export function coderRequest(feature: string, brief: string, feedback: string): string {
+// `startFrom` is another coder's branch holding the attempt to rework, when the work changed hands.
+export function coderRequest(feature: string, brief: string, feedback: string, startFrom?: string): string {
   const request = `Feature: ${feature}\n\n${brief}`;
   if (!feedback) return request;
-  return `${request}\n\n## Rework\n\nThe branch already holds your last attempt. The factory checked it:\n\n${feedback}`;
+  const attempt = startFrom
+    ? `Another coder's last attempt is on \`${startFrom}\`: call \`git_checkout\` with \`from: "${startFrom}"\` to continue it.`
+    : 'The branch already holds your last attempt.';
+  return `${request}\n\n## Rework\n\n${attempt} The factory checked it:\n\n${feedback}`;
 }
 
 export function buildFeedback(sandbox: Sandbox): string {

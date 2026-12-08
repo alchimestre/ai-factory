@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFeedback, CoderPool, coderRequest, lastSha } from './orchestrator.ts';
+import { buildFeedback, CoderPool, coderRequest, Factory, lastSha } from './orchestrator.ts';
 
 const OLD_SHA = 'a'.repeat(40);
 const NEW_SHA = 'b'.repeat(40);
@@ -25,6 +25,27 @@ test('a coder pod takes one delivery at a time and waiting deliveries get the ne
   await Promise.all(Array.from({ length: deliveries }, deliver));
   assert.deepEqual(new Set(used), new Set(['coder-0', 'coder-1']));
   assert.equal(used.length, deliveries);
+});
+
+test('a normal delivery that fails its first round goes to the fast pool, which continues the first branch', async () => {
+  const normalUrl = 'https://coder-0.coder.agents.svc:8443';
+  const fastUrl = 'https://coder-fast-0.coder-fast.agents.svc:8443';
+  const coders = { normal: new CoderPool([normalUrl]), fast: new CoderPool([fastUrl]) };
+  const factory = new Factory({ coders, judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
+  const asked: { url: string; text: string }[] = [];
+  const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-fast-0/greet' }];
+  Object.assign(factory, {
+    askCoder: async (url: string, _messageId: string, text: string) => {
+      asked.push({ url, text });
+      return `Pushed at ${String(asked.length).repeat(40)}`;
+    },
+    check: async () => verdicts.shift(),
+  });
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.rounds, 2);
+  assert.deepEqual(asked.map(({ url }) => url), [normalUrl, fastUrl]);
+  assert.match(asked[1].text, /from: "agents\/coder-0\/greet"[\s\S]*- greets by name/);
 });
 
 test('build feedback carries the log of the failed phase', () => {

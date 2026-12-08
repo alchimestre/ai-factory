@@ -8,7 +8,7 @@ import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil
 import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
-import { obj, str } from '@earendil-works/pi-schema';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
@@ -22,13 +22,16 @@ export function coderExtension(podName: string, repoUrl: string) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
-    description: `Switch the working directory to branch agents/${podName}/<feature>, created from main when it does `
-      + 'not exist yet. Discards uncommitted changes left by earlier work. Call it first.',
-    parameters: obj({ feature: str({ description: 'Feature name: lowercase letters, digits and dashes' }) }),
+    description: `Switch the working directory to branch agents/${podName}/<feature>, created from \`from\` (default main) when it `
+      + 'does not exist yet. Discards uncommitted changes left by earlier work. Call it first.',
+    parameters: obj({
+      feature: str({ description: 'Feature name: lowercase letters, digits and dashes' }),
+      from: opt(str({ description: "Branch to start from when this feature's branch does not exist yet, such as another coder's attempt" })),
+    }),
     replay: 'safe',
     // Parallel with list_files or a read, those see the previous feature's checkout.
     executionMode: 'sequential',
-    execute: async ({ feature }) => {
+    execute: async ({ feature, from = 'main' }) => {
       if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
       const cwd = WORK_DIR;
       const branch = `agents/${podName}/${feature}`;
@@ -38,8 +41,8 @@ export function coderExtension(podName: string, repoUrl: string) {
         await git(cwd, ['reset', '--hard']);
         await git(cwd, ['clean', '-ffdx']);
         const remoteBranch = await git(cwd, ['branch', '--remotes', '--list', `origin/${branch}`]);
-        await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : 'origin/main']);
-        return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ' (new, from main)'}.`;
+        await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${from}`]);
+        return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${from})`}.`;
       });
     },
   });
