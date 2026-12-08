@@ -64,7 +64,7 @@ spec:
             - {name: TTL_SECONDS, value: "7200"}
             - {name: FETCH_IMAGE, value: alpine:3.22}
             - {name: BUILD_IMAGE, value: node:24-alpine}
-            - {name: BUILD_COMMAND, value: npm install --no-audit --no-fund}
+            - {name: BUILD_COMMAND, value: npm install --no-audit --no-fund && npm test}
             - {name: RUN_COMMAND, value: node server.js}
             - name: AGENTS_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
