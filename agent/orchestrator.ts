@@ -30,7 +30,9 @@ export function orchestratorExtension(peers: Peers, report: Report) {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
-        return outcome((await factory.deliver(feature, brief)).text);
+        const delivery = await factory.deliver(feature, brief);
+        report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
+        return outcome(delivery.text);
       } catch (error) {
         report('delivery failed', { feature, error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);

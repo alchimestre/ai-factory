@@ -1,0 +1,1 @@
+{"behaviour": "slugifies mixed text", "request": {"path": "/slug?text=Hello%2C%20World!%20%202026"}, "expect": "Status 200 and a JSON body whose slug is exactly \"hello-world-2026\""}

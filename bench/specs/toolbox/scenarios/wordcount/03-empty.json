@@ -1,0 +1,1 @@
+{"behaviour": "counts nothing in an empty body", "request": {"method": "POST", "path": "/count", "headers": {"Content-Type": "text/plain"}, "body": ""}, "expect": "Status 200 and a JSON body with words 0 and lines 0"}

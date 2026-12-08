@@ -1,0 +1,1 @@
+{"behaviour": "converts a negative temperature", "request": {"path": "/fahrenheit?celsius=-40"}, "expect": "Status 200 and a JSON body with fahrenheit -40"}

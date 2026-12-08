@@ -1,0 +1,1 @@
+{"behaviour": "does not count an extra line after a final newline", "request": {"method": "POST", "path": "/count", "headers": {"Content-Type": "text/plain"}, "body": "a  b\n"}, "expect": "Status 200 and a JSON body with words 2 and lines 1"}

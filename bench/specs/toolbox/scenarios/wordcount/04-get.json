@@ -1,0 +1,1 @@
+{"behaviour": "refuses a GET on the count route", "request": {"path": "/count"}, "expect": "Status 405"}

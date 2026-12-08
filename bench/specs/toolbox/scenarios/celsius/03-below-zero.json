@@ -1,0 +1,1 @@
+{"behaviour": "refuses a temperature below absolute zero", "request": {"path": "/fahrenheit?celsius=-300"}, "expect": "Status 400 and a JSON body with an error"}

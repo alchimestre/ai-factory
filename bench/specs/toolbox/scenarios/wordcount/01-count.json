@@ -1,0 +1,1 @@
+{"behaviour": "counts words and lines", "request": {"method": "POST", "path": "/count", "headers": {"Content-Type": "text/plain"}, "body": "one two\nthree"}, "expect": "Status 200 and a JSON body with words 3 and lines 2"}
