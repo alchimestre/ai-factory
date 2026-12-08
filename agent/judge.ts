@@ -63,7 +63,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     const scenarios = await loadScenarios(scenariosUrl, feature);
     if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for feature ${feature}` });
     await waitReachable(address);
-    const verdict = await judgeScenarios(scenarios, address, classifier);
+    const verdict = await judgeScenarios(feature, scenarios, address, classifier);
     log('verdict', { caller, feature, address, ...verdict });
     reply(response, HTTP_OK, verdict);
   } catch (error) {
@@ -73,11 +73,14 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
-async function judgeScenarios(scenarios: Scenario[], address: string, classifier: Classifier) {
+// What the app answered goes to the log only: the verdict reaches coders, who must not see the hidden scenarios.
+async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
   for (const scenario of scenarios) {
     const observed = await send(address, scenario.request);
-    results.push({ behaviour: scenario.behaviour, outcome: await decide(scenario, observed, classifier) });
+    const outcome = await decide(scenario, observed, classifier);
+    if (outcome !== 'pass') log('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome, request: scenario.request, observed });
+    results.push({ behaviour: scenario.behaviour, outcome });
   }
   return summarise(results);
 }
