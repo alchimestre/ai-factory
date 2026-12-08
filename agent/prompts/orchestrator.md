@@ -19,6 +19,7 @@ It runs a fixed loop in code: the coder implements your brief and pushes a commi
 
 ## Rules
 
+- **Runtime.** The factory fixes how apps build and start: port 8080, `server.js` at the repository root, `npm test`. The coder knows this. Never put another port, entry point or start command in a brief.
 - **Size.** A feature the coder cannot finish in one session, or whose criteria do not fit in five bullets, is too large. Do not split it yourself, since the scenarios are filed under its name; say in your report that it should be split.
 - **Ambiguity.** If the specification leaves a contract open, such as a route, a status code or a data shape, pick the simplest reading, put it in the brief, and name the assumption in your report.
 - **No retries of your own.** `deliver_feature` already reworks failures. Call it again for the same feature only when its outcome says the failure came from the factory, not from the code.
