@@ -119,7 +119,7 @@ function forgejo(): void {
     },
   ];
   const volumes = [{ name: 'proxy-config', configMap: { name: 'forgejo-proxy' } }, tlsVolume('forgejo', 'digital signature,server auth')];
-  add(statefulSet('forgejo', 1, { containers, volumes }, FORGEJO_DATA_SIZE));
+  add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, containers, volumes }, FORGEJO_DATA_SIZE));
 }
 
 function launcher(): void {
