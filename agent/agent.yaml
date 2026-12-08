@@ -27,6 +27,7 @@ spec:
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - {name: CALLERS, value: orchestrator}
+            - {name: CODE_REPO_URL, value: https://forgejo-0.forgejo.agents.svc/factory/code.git}
             - {name: MODEL_CA_FILE, value: /model/ca.crt}
             - name: MODEL_API_KEY
               valueFrom: {secretKeyRef: {name: model-server, key: api-key}}
@@ -38,10 +39,13 @@ spec:
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: model, mountPath: /model, readOnly: true}
+            - {name: prompts, mountPath: /prompts, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
       volumes:
         - name: model
           secret: {secretName: model-server, items: [{key: ca.crt, path: ca.crt}]}
+        - name: prompts
+          configMap: {name: prompts}
         - name: tls
           csi:
             driver: csi.cert-manager.io

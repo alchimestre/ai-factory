@@ -1,7 +1,8 @@
 FROM node:24-alpine
+RUN apk add --no-cache git
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY agent/agent.ts agent/
+COPY agent/agent.ts agent/coder.ts agent/
 USER node
 CMD ["node", "agent/agent.ts"]

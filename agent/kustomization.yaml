@@ -7,6 +7,8 @@ generatorOptions:
 configMapGenerator:
   - name: model-server
     envs: [model-server.env]
+  - name: prompts
+    files: [prompts/coder.md]
 secretGenerator:
   - name: model-server
     files: [api-key=model-server.key, ca.crt=model-server.crt]

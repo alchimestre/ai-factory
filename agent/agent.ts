@@ -11,6 +11,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
+import { coderEnv, coderExtension } from './coder.ts';
 
 const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
@@ -18,6 +19,8 @@ const MODEL_MAX_TOKENS = 32_000;
 const HTTP_NOT_FOUND = 404;
 const TLS_DIR = '/tls';
 const DATA_DIR = '/data';
+const PROMPT_DIR = '/prompts';
+const MAX_TOOL_ROUNDS = 200;
 const MODEL_PROVIDER = 'factory-model';
 const context = BACKGROUND_CONTEXT;
 
@@ -25,18 +28,26 @@ const podName = required('POD_NAME');
 const role = podName.replace(/-\d+$/, '');
 const callerPattern = new RegExp(`^(${required('CALLERS').split(',').join('|')})-\\d+$`);
 const model = modelFromEnv();
+const isCoder = role === 'coder';
 
 trustModelServer();
+const registry = createRegistry();
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL')));
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
     models: modelsFor(model),
-    registry: createRegistry(),
+    registry,
+    env: isCoder ? coderEnv : undefined,
     onReport: (report) => log('report', { kind: report.kind, error: String(report.error) }),
   },
   context,
 );
-const agent = { model: { provider: model.provider, modelId: model.id } };
+const agent = {
+  model: { provider: model.provider, modelId: model.id },
+  instructions: isCoder ? readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8') : undefined,
+  maxTurns: MAX_TOOL_ROUNDS,
+};
 const root = await harness.root(context, { agent });
 const a2a = a2aHttpHandler(
   createDurableA2A({ harness, card: agentCard(), conversation: conversationFor }),
