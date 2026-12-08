@@ -50,7 +50,7 @@ const harness = await Harness.open(
 const agent = {
   model: { provider: model.provider, modelId: model.modelId },
   thinkingLevel: model.thinkingLevel,
-  compaction: { reserveTokens: catalogModel.contextWindow - contextTokens },
+  compaction: { reserveTokens: Math.max(catalogModel.contextWindow - contextTokens, catalogModel.maxTokens) },
   instructions: readFileSync(`${PROMPT_DIR}/${role}.md`, 'utf8'),
   maxTurns: MAX_TOOL_ROUNDS,
 };
