@@ -142,6 +142,7 @@ function coderPool(variable: string): CoderPool {
 function peersFromEnv() {
   return {
     coders: { normal: coderPool('CODER_URLS'), fast: coderPool('FAST_CODER_URLS') },
+    integratorUrl: required('INTEGRATOR_URL'),
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],

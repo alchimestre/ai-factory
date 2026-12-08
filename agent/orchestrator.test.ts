@@ -31,7 +31,7 @@ test('a normal delivery that fails its first round goes to the fast pool, which 
   const normalUrl = 'https://coder-0.coder.agents.svc:8443';
   const fastUrl = 'https://coder-fast-0.coder-fast.agents.svc:8443';
   const coders = { normal: new CoderPool([normalUrl]), fast: new CoderPool([fastUrl]) };
-  const factory = new Factory({ coders, judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
+  const factory = new Factory({ coders, integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
   const asked: { url: string; text: string }[] = [];
   const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-fast-0/greet' }];
   Object.assign(factory, {

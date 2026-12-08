@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { connectAgent, isTask, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
-import { FEATURE_PATTERN } from './coder.ts';
+import { FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 5_000;
@@ -11,7 +11,9 @@ const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
 const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 
 export type Pace = 'normal' | 'fast';
-export type Peers = { coders: Record<Pace, CoderPool>; judgeUrl: string; launcherUrl: string; observer: string };
+export type Peers = { coders: Record<Pace, CoderPool>; integratorUrl: string; judgeUrl: string; launcherUrl: string; observer: string };
+export type Delivered = { feature: string; branch: string; sha: string };
+type Merge = { status: 'merged'; candidate: string } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
 type Sandbox = { id: string; status: string; phases: Record<string, string>; buildLog?: string; address: string; error?: string };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
@@ -45,7 +47,30 @@ export function orchestratorExtension(peers: Peers, report: Report) {
       }
     },
   });
-  return defineExtension({ name: 'orchestrator', tools: [deliver] });
+  const integrate = defineTool({
+    name: 'integrate_features',
+    description: 'Merge delivered features into the integration branch one at a time, in the order given. Each merge is '
+      + 'built and tested before integration moves; a feature that conflicts or breaks the build is reported and left out. '
+      + 'Then the judge checks every integrated feature on the final build. Takes minutes.',
+    parameters: obj({
+      features: arr(obj({
+        feature: str({ description: 'Feature name' }),
+        branch: str({ description: 'Branch from the delivery outcome, agents/<pod>/<feature>' }),
+        sha: str({ description: 'Full 40-character SHA from the delivery outcome' }),
+      })),
+    }),
+    replay: 'safe',
+    execute: async ({ features }, api) => {
+      const factory = new Factory(peers, `${api.taskId}-integration`, report);
+      try {
+        return outcome(await factory.integrate(features));
+      } catch (error) {
+        report('integration failed', { error: String(error) });
+        return outcome(`The factory failed, not the code: ${error}`, true);
+      }
+    },
+  });
+  return defineExtension({ name: 'orchestrator', tools: [deliver, integrate] });
 }
 
 // Every side effect is keyed by the run and round, so a replayed delivery resumes instead of duplicating work:
@@ -113,7 +138,67 @@ export class Factory {
       if (verdict.verdict === 'unsure') return { outcome: `Stopped at ${commit} for a person: the judge could not decide on: ${verdict.unsure.join('; ')}.` };
       return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map((behaviour) => `- ${behaviour}`).join('\n')}` };
     } finally {
-      await this.call(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' });
+      await this.destroy(sandbox);
+    }
+  }
+
+  // The launcher keys sandboxes on the SHA, so the promoted candidate's sandbox is the integration head's: reuse it
+  // instead of deleting it and asking for the same SHA again, which returns the one being destroyed.
+  async integrate(features: Delivered[]): Promise<string> {
+    const lines: string[] = [];
+    const integrated: string[] = [];
+    let head: { sha: string; sandbox?: Sandbox } | undefined;
+    for (const delivered of features) {
+      const merged = await this.integrateOne(delivered);
+      lines.push(`${delivered.feature}: ${merged.text}`);
+      if (!merged.integration) continue;
+      integrated.push(delivered.feature);
+      if (merged.integration === head?.sha) continue;
+      if (head?.sandbox) await this.destroy(head.sandbox);
+      head = { sha: merged.integration, sandbox: merged.sandbox };
+    }
+    if (head) lines.push(...await this.judgeIntegration(integrated, head.sha, head.sandbox));
+    return lines.join('\n');
+  }
+
+  private async integrateOne(delivered: Delivered): Promise<{ text: string; integration?: string; sandbox?: Sandbox }> {
+    const merge = await this.call<Merge>(this.peers.integratorUrl, '/merges', { method: 'POST', body: JSON.stringify(delivered) });
+    this.report('merge', { ...delivered, ...merge });
+    if (merge.status === 'already integrated') return { text: 'already on integration.', integration: merge.integration };
+    if (merge.status === 'conflict') return { text: `conflicts with integration in ${merge.files.join(', ')}. Redeliver it so the coder merges integration and resolves them.` };
+    if (merge.status !== 'merged') return { text: `the integrator refused it: ${merge.error}` };
+    const sandbox = await this.runSandbox(merge.candidate);
+    this.report('sandbox', { feature: delivered.feature, sha: merge.candidate, status: sandbox.status, phases: sandbox.phases });
+    let promoted = false;
+    try {
+      if (sandbox.status === 'failed') return { text: `merged with integration, it breaks the build. Redeliver it with this feedback:\n${buildFeedback(sandbox)}` };
+      if (sandbox.status !== 'ready' && sandbox.status !== 'built') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
+      const promotion = await this.call<{ integration?: string; error?: string }>(this.peers.integratorUrl, '/promotions', { method: 'POST', body: JSON.stringify({ candidate: merge.candidate }) });
+      this.report('promotion', { feature: delivered.feature, candidate: merge.candidate, ...promotion });
+      if (!promotion.integration) return { text: `integration did not move: ${promotion.error}` };
+      promoted = true;
+      return { text: `integrated at ${promotion.integration}.`, integration: promotion.integration, sandbox };
+    } finally {
+      if (!promoted) await this.destroy(sandbox);
+    }
+  }
+
+  private async judgeIntegration(features: string[], head: string, kept?: Sandbox): Promise<string[]> {
+    const sandbox = kept ?? await this.runSandbox(head);
+    this.report('sandbox', { feature: INTEGRATION, sha: head, status: sandbox.status, phases: sandbox.phases });
+    try {
+      if (sandbox.status === 'failed') return [`Integration at ${head} fails its build: ${buildFeedback(sandbox)}`];
+      if (sandbox.status === 'built') return [`Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.`];
+      if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
+      const lines = [`Integration at ${head}, judged:`];
+      for (const feature of features) {
+        const verdict = await this.askJudge(feature, sandbox.address);
+        this.report('judged', { feature, sha: head, ...verdict });
+        lines.push(`- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.join('; ')}` : ''}`}`);
+      }
+      return lines;
+    } finally {
+      await this.destroy(sandbox);
     }
   }
 
@@ -135,6 +220,10 @@ export class Factory {
       sandbox = await this.call<Sandbox>(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`);
     }
     return sandbox;
+  }
+
+  private async destroy(sandbox: Sandbox): Promise<void> {
+    await this.call(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' });
   }
 
   private askJudge(feature: string, address: string): Promise<Verdict> {

@@ -27,7 +27,7 @@ for model in "$@"; do
     jq -nc --arg label "$label" --arg coder "$coder_model" --argjson rep "$rep" --arg run "$run" --argjson features "$feature_count" \
       --argjson result "$run_result" --argjson events "$events" \
       '{label: $label, coder: $coder, rep: $rep, run: $run, features: $features,
-        delivered: ([$events[] | select(.event == "delivered" and .delivered)] | length),
+        delivered: ([$events[] | select(.event == "delivered")] | group_by(.feature) | map(select(last.delivered)) | length),
         rounds: ([$events[] | select(.event == "delivered") | .rounds] | add // 0),
         factoryErrors: ([$events[] | select(.event == "delivery failed")] | length),
         seconds: $result.seconds, usage: $result.usage, state: $result.state, report: $result.report}' | tee -a "$results"

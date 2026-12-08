@@ -1,0 +1,117 @@
+import { mkdirSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
+import { readBody, reply, required, serveMtls } from './service.ts';
+
+const PORT = 8443;
+const WORK_DIR = '/data/integration';
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const BRANCH_PATTERN = /^agents\/[a-z0-9-]+-\d+\/[a-z0-9-]+$/;
+const HTTP_OK = 200;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_NOT_FOUND = 404;
+const HTTP_CONFLICT = 409;
+
+export type MergeRequest = { feature: string; branch: string; sha: string };
+export type MergeResult =
+  | { status: 'merged'; candidate: string; base: string }
+  | { status: 'conflict'; files: string[] }
+  | { status: 'already integrated'; integration: string };
+type Git = (args: string[]) => Promise<string>;
+export type Repo = { dir: string; url: string; podName: string };
+
+const podName = process.env.POD_NAME ?? '';
+const role = podName.replace(/-\d+$/, '');
+
+if (import.meta.main) main();
+
+function main(): void {
+  const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
+  mkdirSync(WORK_DIR, { recursive: true });
+  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => serialized(() => handle(request, response, caller, repo)),
+    () => log('started', { port: PORT }));
+}
+
+// One working copy: a merge and a promotion must not interleave.
+let queue: Promise<unknown> = Promise.resolve();
+function serialized(work: () => Promise<void>): Promise<void> {
+  const run = queue.then(work);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo) {
+  const body = JSON.parse(await readBody(request)) as Partial<MergeRequest & { candidate: string }>;
+  if (request.method === 'POST' && request.url === '/merges') {
+    const { feature = '', branch = '', sha = '' } = body;
+    if (!FEATURE_PATTERN.test(feature) || !BRANCH_PATTERN.test(branch) || !SHA_PATTERN.test(sha)) {
+      return reply(response, HTTP_BAD_REQUEST, { error: 'needs feature, branch agents/<pod>/<feature> and a full sha' });
+    }
+    const result = await mergeFeature(repo, { feature, branch, sha });
+    log('merge', { caller, feature, branch, sha, ...result });
+    return reply(response, HTTP_OK, result);
+  }
+  if (request.method === 'POST' && request.url === '/promotions') {
+    if (!SHA_PATTERN.test(body.candidate ?? '')) return reply(response, HTTP_BAD_REQUEST, { error: 'candidate must be a full sha' });
+    const result = await promote(repo, body.candidate ?? '');
+    log('promotion', { caller, candidate: body.candidate, ...result });
+    return reply(response, 'error' in result ? HTTP_CONFLICT : HTTP_OK, result);
+  }
+  reply(response, HTTP_NOT_FOUND, { error: 'POST /merges or POST /promotions only' });
+}
+
+// Merges `sha` from the feature branch onto integration (main while integration does not exist) and pushes the
+// result as a candidate branch; integration itself moves only on promotion, after the candidate builds and tests green.
+export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRequest): Promise<MergeResult> {
+  const git = gitIn(repo);
+  const base = await freshBase(repo);
+  if (!(await isAncestor(git, sha, `origin/${branch}`))) throw new Error(`${sha} is not on ${branch}`);
+  if (await isAncestor(git, sha, base)) return { status: 'already integrated', integration: await git(['rev-parse', base]) };
+  await git(['checkout', '--detach', base]);
+  try {
+    await git(['merge', '--no-ff', '--message', `Integrate ${branch} at ${sha}`, sha]);
+  } catch {
+    const files = (await git(['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(Boolean);
+    await git(['merge', '--abort']);
+    return { status: 'conflict', files };
+  }
+  const candidate = await git(['rev-parse', 'HEAD']);
+  await git(['push', 'origin', `HEAD:refs/heads/candidates/${feature}-${candidate.slice(0, 12)}`]);
+  return { status: 'merged', candidate, base: await git(['rev-parse', base]) };
+}
+
+// Fast-forwards integration to a candidate; refuses one that does not contain the current integration head.
+export async function promote(repo: Repo, candidate: string): Promise<{ integration: string } | { error: string }> {
+  const git = gitIn(repo);
+  const base = await freshBase(repo);
+  if (!(await isAncestor(git, base, candidate))) return { error: `integration moved past the base of ${candidate}; merge again` };
+  await git(['push', 'origin', `${candidate}:refs/heads/${INTEGRATION}`]);
+  return { integration: candidate };
+}
+
+async function freshBase(repo: Repo): Promise<string> {
+  const git = gitIn(repo);
+  if (!(await isRepository(repo.dir))) await git(['clone', '--config', 'core.symlinks=false', repo.url, '.']);
+  await git(['fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
+  await git(['reset', '--hard']);
+  await git(['clean', '-ffdx']);
+  const hasIntegration = await git(['branch', '--remotes', '--list', `origin/${INTEGRATION}`]);
+  return hasIntegration ? `origin/${INTEGRATION}` : 'origin/main';
+}
+
+async function isAncestor(git: Git, ancestor: string, descendant: string): Promise<boolean> {
+  try {
+    await git(['merge-base', '--is-ancestor', ancestor, descendant]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gitIn({ dir, podName: name }: Repo): Git {
+  return (args) => runGit(name, dir, args);
+}
+
+function log(event: string, fields: object = {}): void {
+  console.log(JSON.stringify({ time: new Date().toISOString(), component: role, event, ...fields }));
+}

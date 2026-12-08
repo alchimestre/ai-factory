@@ -29,6 +29,7 @@ spec:
             - {name: CALLERS, value: operator}
             - {name: CODER_URLS, value: "https://coder-0.coder.agents.svc:8443,https://coder-1.coder.agents.svc:8443,https://coder-2.coder.agents.svc:8443"}
             - {name: FAST_CODER_URLS, value: "https://coder-fast-0.coder-fast.agents.svc:8443,https://coder-fast-1.coder-fast.agents.svc:8443"}
+            - {name: INTEGRATOR_URL, value: "https://integrator-0.integrator.agents.svc:8443"}
             - {name: JUDGE_URL, value: "https://judge-0.judge.agents.svc:8443"}
             - {name: LAUNCHER_URL, value: "https://launcher-0.launcher.agents.svc:8443"}
             - {name: MODEL, value: "anthropic/claude-opus-5-5:low"}

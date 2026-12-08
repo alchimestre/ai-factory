@@ -1,24 +1,20 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import https from 'node:https';
-import type { TLSSocket } from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { parseModelSpec } from './model.ts';
+import { readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
-const TLS_DIR = '/tls';
 const SCENARIO_DIR = '/data/scenarios';
-const TLS_RELOAD_INTERVAL_MS = 3_600_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_BODY_CHARS = 8_000;
 const CONFIDENCE_FLOOR = 0.7;
 const SANDBOX_ADDRESS = /^sb-[a-z0-9-]+\.sandboxes\.svc:8080$/;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
-const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
 const HTTP_UNPROCESSABLE = 422;
 
@@ -49,19 +45,13 @@ if (import.meta.main) main();
 
 function main(): void {
   const scenariosUrl = required('SCENARIOS_REPO_URL');
-  const callers = new Set(required('CALLERS').split(',').map((callerRole) => new RegExp(`^${callerRole}-\\d+$`)));
   const classifier = classifierFromEnv();
   mkdirSync(SCENARIO_DIR, { recursive: true });
-  const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, (request, response) =>
-    void handle(request, response, callers, scenariosUrl, classifier).catch((error) => reply(response, HTTP_BAD_REQUEST, { error: String(error) })));
-  server.listen(PORT, () => log('started', { port: PORT, model: required('MODEL') }));
-  setInterval(() => server.setSecureContext(tlsOptions()), TLS_RELOAD_INTERVAL_MS);
-  process.on('SIGTERM', () => server.close(() => process.exit(0)));
+  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, scenariosUrl, classifier),
+    () => log('started', { port: PORT, model: required('MODEL') }));
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, callers: Set<RegExp>, scenariosUrl: string, classifier: Classifier) {
-  const caller = String((request.socket as TLSSocket).getPeerCertificate().subject?.CN);
-  if (![...callers].some((pattern) => pattern.test(caller))) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
+async function handle(request: IncomingMessage, response: ServerResponse, caller: string, scenariosUrl: string, classifier: Classifier) {
   if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts only' });
   const { feature, address } = JSON.parse(await readBody(request)) as { feature?: string; address?: string };
   if (!feature || !FEATURE_PATTERN.test(feature)) return reply(response, HTTP_BAD_REQUEST, { error: `feature must match ${FEATURE_PATTERN.source}` });
@@ -159,29 +149,6 @@ export function parseScenario(file: string, text: string): Scenario {
     && typeof scenario.request?.path === 'string' && scenario.request.path.startsWith('/');
   if (!valid) throw new Error(`${file}: needs behaviour, expect and request.path starting with /`);
   return scenario;
-}
-
-function readBody(request: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    request.on('data', (chunk: Buffer) => chunks.push(chunk));
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    request.on('error', reject);
-  });
-}
-
-function reply(response: ServerResponse, status: number, body: object): void {
-  response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
-}
-
-function tlsOptions() {
-  return { key: readFileSync(`${TLS_DIR}/tls.key`), cert: readFileSync(`${TLS_DIR}/tls.crt`), ca: readFileSync(`${TLS_DIR}/ca.crt`) };
-}
-
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required`);
-  return value;
 }
 
 function log(event: string, fields: object = {}): void {

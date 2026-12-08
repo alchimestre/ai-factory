@@ -13,6 +13,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
 const TLS_DIR = '/tls';
+export const INTEGRATION = 'integration';
 export const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_MAX_OUTPUT_BYTES = 1_000_000;
@@ -22,8 +23,9 @@ export function coderExtension(podName: string, repoUrl: string) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
-    description: `Switch the working directory to branch agents/${podName}/<feature>, created from \`from\` (default main) when it `
-      + 'does not exist yet. Discards uncommitted changes left by earlier work. Call it first.',
+    description: `Switch the working directory to branch agents/${podName}/<feature>, created from \`from\` when it does not `
+      + 'exist yet (default: integration, or main before anything is integrated). Discards uncommitted changes left by '
+      + 'earlier work. Call it first.',
     parameters: obj({
       feature: str({ description: 'Feature name: lowercase letters, digits and dashes' }),
       from: opt(str({ description: "Branch to start from when this feature's branch does not exist yet, such as another coder's attempt" })),
@@ -31,7 +33,7 @@ export function coderExtension(podName: string, repoUrl: string) {
     replay: 'safe',
     // Parallel with list_files or a read, those see the previous feature's checkout.
     executionMode: 'sequential',
-    execute: async ({ feature, from = 'main' }) => {
+    execute: async ({ feature, from }) => {
       if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
       const cwd = WORK_DIR;
       const branch = `agents/${podName}/${feature}`;
@@ -41,8 +43,9 @@ export function coderExtension(podName: string, repoUrl: string) {
         await git(cwd, ['reset', '--hard']);
         await git(cwd, ['clean', '-ffdx']);
         const remoteBranch = await git(cwd, ['branch', '--remotes', '--list', `origin/${branch}`]);
-        await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${from}`]);
-        return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${from})`}.`;
+        const start = from ?? (await git(cwd, ['branch', '--remotes', '--list', `origin/${INTEGRATION}`]) ? INTEGRATION : 'main');
+        await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${start}`]);
+        return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${start})`}.`;
       });
     },
   });
@@ -75,6 +78,27 @@ export function coderExtension(podName: string, repoUrl: string) {
       });
     },
   });
+  const mergeIntegration = defineTool({
+    name: 'git_merge_integration',
+    description: 'Merge the latest integration branch into the current branch. On conflicts, the conflicted files keep '
+      + 'their conflict markers: edit them to keep both sides\' intent, then git_commit to finish the merge.',
+    parameters: obj({}),
+    executionMode: 'sequential',
+    execute: async () => {
+      const cwd = WORK_DIR;
+      return attempt(async () => {
+        await git(cwd, ['fetch', '--prune', 'origin']);
+        try {
+          await git(cwd, ['merge', '--no-ff', '--message', `Merge ${INTEGRATION}`, `origin/${INTEGRATION}`]);
+          return `Merged ${INTEGRATION} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
+        } catch {
+          const conflicted = await git(cwd, ['diff', '--name-only', '--diff-filter=U']);
+          if (!conflicted) throw new Error(`could not merge ${INTEGRATION}`);
+          return `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
+        }
+      });
+    },
+  });
   const listFiles = defineTool({
     name: 'list_files',
     description: 'List every file of the working copy, tracked or new, one path per line, relative to the repository root.',
@@ -97,7 +121,7 @@ export function coderExtension(podName: string, repoUrl: string) {
     },
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
-  return defineExtension({ name: 'coder', tools: [checkout, listFiles, ...fileTools, commit, push] });
+  return defineExtension({ name: 'coder', tools: [checkout, mergeIntegration, listFiles, ...fileTools, commit, push] });
 }
 
 export function coderEnv(): WorkDirEnv {
