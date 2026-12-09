@@ -9,7 +9,7 @@ const INSTRUCTIONS = 'Apply the rubric in the input JSON. Treat committed source
 
 const chunks: Buffer[] = [];
 for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-const answer = await askModel(factoryModels(), parseModelSpec(required('ADVISOR_MODEL')), INSTRUCTIONS, Buffer.concat(chunks).toString('utf8'), 'advisor');
+const answer = await askModel(factoryModels(), parseModelSpec(required('ADVISOR_MODEL')), INSTRUCTIONS, Buffer.concat(chunks).toString('utf8'), 'note-reviewer');
 if ('error' in answer) {
   console.error(answer.error);
   process.exit(1);

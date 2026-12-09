@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
-import { emit } from './dashboard.ts';
+import { emit, recordLlm, usageOf } from './dashboard.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
@@ -146,7 +146,9 @@ export async function send(address: string, request: Scenario['request']): Promi
 async function decide(scenario: Scenario, observed: Observed, classifier: Classifier): Promise<Outcome> {
   if ('error' in observed) return 'fail';
   const state = { request: describedRequest(scenario.request), response: fittedResponse(scenario, observed), expected: scenario.expect };
+  const started = Date.now();
   const result = await models.classify(classifier, { state, questions: { shows: QUESTION } });
+  recordLlm({ role: 'judge', provider: result.provider, model: result.model, stopReason: result.stopReason, durationMs: Date.now() - started, ...usageOf(result.usage) });
   const answer = result.answers.shows;
   if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
   return outcomeOf(answer.probability);
