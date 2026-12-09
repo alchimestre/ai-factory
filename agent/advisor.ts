@@ -1,7 +1,7 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { Models } from '@earendil-works/pi-ai';
-import { emit, tunedModel, type Role } from './dashboard.ts';
+import { recordLlm, tunedModel, usageOf } from './dashboard.ts';
 import type { ModelSpec } from './model.ts';
 
 // The advisor is a fresh-context, different-model reviewer that the planner and orchestrator consult; it sees only what it is given.
@@ -25,13 +25,15 @@ export function advisorExtension(models: Models, spec: ModelSpec, instructions: 
 }
 
 // One fresh-context completion: no history, no tools.
-export async function askModel(models: Models, spec: ModelSpec, instructions: string, content: string, role: Role, feature?: string): Promise<{ text: string } | { error: string }> {
+export async function askModel(models: Models, spec: ModelSpec, instructions: string, content: string, role: string, feature?: string): Promise<{ text: string } | { error: string }> {
   const model = models.getModel(spec.provider, spec.modelId);
   if (!model) throw new Error(`no model ${spec.provider}/${spec.modelId}`);
   const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
-  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: Date.now() }] }, { reasoning });
+  const started = Date.now();
+  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: started }] }, { reasoning });
   const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('');
-  emit('llm', { role, model: spec.modelId, text, stopReason: answer.stopReason, input: answer.usage.input, output: answer.usage.output, cost: answer.usage.cost.total }, feature);
+  const call = { role, provider: spec.provider, model: spec.modelId, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) };
+  recordLlm(call, { text }, feature);
   if (answer.stopReason === 'error' || !text) return { error: answer.errorMessage ?? answer.stopReason };
   return { text };
 }

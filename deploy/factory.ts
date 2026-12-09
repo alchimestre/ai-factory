@@ -255,7 +255,8 @@ function agents(): void {
   const scenarios = value('SCENARIOS_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`);
   agent({ role: 'judge', port: 'https', command: ['node', 'agent/judge.ts'], env: [value('CALLERS', 'orchestrator'), scenarios, value('SANDBOX_NAMESPACE', sandboxNs), ...modelEnv(roles.judge)] });
   agent({ role: 'reviewer', port: 'https', prompts: true, command: ['node', 'agent/reviewer.ts'], env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(roles.reviewer)] });
-  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', NOTE_REVIEWER), ...advisor] });
+  // The note reviewer runs under truthiness, which keeps its stdout; PID 1's stdout is the container log.
+  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', NOTE_REVIEWER), value('LLM_LOG', '/proc/1/fd/1'), ...advisor] });
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 

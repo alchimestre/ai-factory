@@ -1,11 +1,15 @@
+import { appendFileSync } from 'node:fs';
 import { defineExtension, GenerationTask, hook, ToolTask } from '@earendil-works/pi-durable';
-import type { Models } from '@earendil-works/pi-ai';
+import type { Models, Usage } from '@earendil-works/pi-ai';
 import { parseModelSpec, type ModelSpec } from './model.ts';
 
 // The factory's side of the dashboard: model, tool, message and diff events go out to it, live tuning comes back.
 // Both are no-ops without DASHBOARD_URL. Content goes here instead of the logs.
 const DASHBOARD_URL = process.env.DASHBOARD_URL ?? '';
 const SOURCE = process.env.POD_NAME ?? 'unknown';
+const POD_ROLE = SOURCE.replace(/-\d+$/, '');
+// A process whose stdout is consumed by its parent (the note reviewer) logs model calls to this file instead.
+const LLM_LOG = process.env.LLM_LOG ?? '';
 const FLUSH_DELAY_MS = 500;
 const POST_TIMEOUT_MS = 5_000;
 const TUNING_TIMEOUT_MS = 2_000;
@@ -28,6 +32,21 @@ export function emit(kind: EventKind, data: Record<string, unknown>, feature?: s
   // The dashboard being down must not grow memory: the oldest events go first.
   if (queue.length > MAX_QUEUED_EVENTS) queue.splice(0, queue.length - MAX_QUEUED_EVENTS);
   flushTimer ??= setTimeout(flush, FLUSH_DELAY_MS).unref();
+}
+
+export type TokenUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+export type LlmCall = { role: string; provider: string; model: string; stopReason: string; durationMs: number } & TokenUsage;
+
+// One log line per model call, read by Grafana through Loki; text and thinking go only to the dashboard.
+export function recordLlm(call: LlmCall, content?: Record<string, unknown>, feature?: string): void {
+  const line = `${JSON.stringify({ time: new Date().toISOString(), component: 'llm', event: 'call', feature, ...call })}\n`;
+  if (LLM_LOG) appendFileSync(LLM_LOG, line);
+  else process.stdout.write(line);
+  if (content) emit('llm', { ...call, ...content }, feature);
+}
+
+export function usageOf(usage: Usage | undefined): TokenUsage {
+  return { input: usage?.input ?? 0, output: usage?.output ?? 0, cacheRead: usage?.cacheRead ?? 0, cacheWrite: usage?.cacheWrite ?? 0, cost: usage?.cost.total ?? 0 };
 }
 
 async function flush(): Promise<void> {
@@ -63,8 +82,8 @@ export function telemetryExtension(diffOf?: () => Promise<Diff | undefined>) {
           const text = message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
           const thinking = message.content.flatMap((block) => (block.type === 'thinking' ? [block.thinking] : [])).join('');
           const toolCalls = message.content.flatMap((block) => (block.type === 'toolCall' ? [block.name] : []));
-          const { input, output, cost } = message.usage;
-          emit('llm', { conversation: api.conversationId, model: message.model, text, thinking, toolCalls, stopReason: message.stopReason, input, output, cost: cost.total });
+          const call = { role: POD_ROLE, provider: message.provider, model: message.model, stopReason: message.stopReason, durationMs: Date.now() - message.timestamp, ...usageOf(message.usage) };
+          recordLlm(call, { conversation: api.conversationId, text, thinking, toolCalls });
         },
       }),
       hook(ToolTask, {
