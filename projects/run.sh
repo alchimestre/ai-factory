@@ -23,6 +23,8 @@ git -C "$work" bundle create -q "$work/seed.bundle" main
 # Written straight into the bare repository: branch protection closes main to every account.
 "${forgejo[@]}" su-exec git sh -c "cat > /tmp/seed.bundle && git -C $bare fetch -q --force /tmp/seed.bundle main:main && rm /tmp/seed.bundle" < "$work/seed.bundle"
 "${forgejo[@]}" su-exec git git -C "$bare" update-ref -d refs/heads/integration || true
+# Coders resume a feature from its existing branch; one left by an earlier seed shares no history with the new main.
+"${forgejo[@]}" su-exec git sh -c "git -C $bare for-each-ref --format='delete %(refname)' refs/heads/agents | git -C $bare update-ref --stdin"
 
 for set_dir in "$project_dir"/scenarios/*/; do
   "$here/../bench/push-scenarios.sh" "$(basename "$set_dir")" "$set_dir"*.json
