@@ -4,7 +4,7 @@ import type { Models } from '@earendil-works/pi-ai';
 import { emit, tunedModel, type Role } from './dashboard.ts';
 import type { ModelSpec } from './model.ts';
 
-// The advisor is a fresh-context, different-model reviewer that planner, coders and orchestrator consult; it sees only what it is given.
+// The advisor is a fresh-context, different-model reviewer that the planner and orchestrator consult; it sees only what it is given.
 export function advisorExtension(models: Models, spec: ModelSpec, instructions: string) {
   if (!models.getModel(spec.provider, spec.modelId)) throw new Error(`no advisor model ${spec.provider}/${spec.modelId}`);
   const consult = defineTool({

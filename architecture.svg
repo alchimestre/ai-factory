@@ -44,7 +44,7 @@
 
   <rect x="760" y="50" width="180" height="56" rx="8" class="llm"/>
   <text x="850" y="75" text-anchor="middle" font-weight="600">Advisor</text>
-  <text x="850" y="93" text-anchor="middle" class="muted">Claude Sonnet · one-shot call</text>
+  <text x="850" y="93" text-anchor="middle" class="muted">DeepSeek · low · one-shot call</text>
 
   <path d="M180,78 L250,78" class="line" marker-end="url(#a)"/><text x="215" y="70" text-anchor="middle" class="edge">spec</text>
   <path d="M430,78 L500,78" class="line" marker-start="url(#a)" marker-end="url(#a)"/><text x="465" y="70" text-anchor="middle" class="edge">spec / plan</text>
@@ -62,7 +62,7 @@
   <text x="530" y="232" text-anchor="middle" class="edge">ask_coder</text>
 
   <path d="M380,106 L380,170" class="line" marker-end="url(#a)"/><text x="388" y="145" class="edge">brief, rework (A2A)</text>
-  <path d="M740,170 L830,106" class="call" marker-end="url(#c)"/><text x="792" y="150" class="edge">consult</text>
+  <path d="M420,106 L420,128 L850,128 L850,106" class="call" fill="none" marker-end="url(#c)"/><text x="720" y="122" text-anchor="middle" class="edge">consult</text>
 
   <path d="M270,106 L270,380" class="line"/>
   <path d="M100,380 L700,380" class="line"/>
