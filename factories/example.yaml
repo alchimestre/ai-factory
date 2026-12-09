@@ -11,7 +11,7 @@ providerKeys:
 roles:
   orchestrator: {model: "anthropic/claude-opus-5-5:low"}
   planner: {model: "anthropic/claude-opus-5-5:high"}
-  advisor: {model: "deepseek/deepseek-flash:high"}
+  advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
   judge: {model: "typesafe/jev-latest"}

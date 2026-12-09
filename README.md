@@ -13,7 +13,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
 | Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
-| Advisor | One fresh-context call that doubts a plan or a design; planner, coders and orchestrator consult it | DeepSeek | `agent/advisor.ts` |
+| Advisor | One fresh-context call that doubts a plan or a design; planner, coders and orchestrator consult it | Claude Sonnet, medium | `agent/advisor.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it; blocking findings go back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches, promotes green candidates, and keeps the [notes](#notes) about the code on `integration` | Advisor's model, for notes only | `agent/integrator.ts` |
