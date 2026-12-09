@@ -145,7 +145,7 @@ export async function send(address: string, request: Scenario['request']): Promi
 
 async function decide(scenario: Scenario, observed: Observed, classifier: Classifier): Promise<Outcome> {
   if ('error' in observed) return 'fail';
-  const state = { request: scenario.request, response: fittedResponse(scenario, observed), expected: scenario.expect };
+  const state = { request: describedRequest(scenario.request), response: fittedResponse(scenario, observed), expected: scenario.expect };
   const result = await models.classify(classifier, { state, questions: { shows: QUESTION } });
   const answer = result.answers.shows;
   if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
@@ -181,10 +181,18 @@ export function requestBody(request: Scenario['request']): string | Uint8Array<A
 // The classifier rejects text over its limit; the response body gives way, since the request and expectation are short.
 export function fittedResponse<T extends { body: string }>(scenario: Scenario, response: T): T {
   const limit = CLASSIFIER_TEXT_BYTES - CLASSIFIER_FRAMING_BYTES;
-  const sizeOf = (body: string) => Buffer.byteLength(JSON.stringify({ request: scenario.request, response: { ...response, body }, expected: scenario.expect }));
+  const request = describedRequest(scenario.request);
+  const sizeOf = (body: string) => Buffer.byteLength(JSON.stringify({ request, response: { ...response, body }, expected: scenario.expect }));
   let body = response.body;
   for (let size = sizeOf(body); size > limit && body; size = sizeOf(body)) body = body.slice(0, Math.floor((body.length * limit) / size));
   return body === response.body ? response : { ...response, body };
+}
+
+// A binary body as hex can outgrow the classifier limit and push the response body out; its size is what the classifier can judge.
+function describedRequest(request: Scenario['request']) {
+  if (request.bodyHex === undefined) return request;
+  const { bodyHex, bodyLength, ...rest } = request;
+  return { ...rest, bodyBytes: Math.max(bodyHex.length / 2, bodyLength ?? 0) };
 }
 
 function classifierFromEnv(): Classifier {

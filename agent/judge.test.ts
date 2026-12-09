@@ -37,6 +37,13 @@ test('a long response body is cut so the classifier text stays under its limit',
   assert.equal(fittedResponse(scenario, short), short);
 });
 
+test('a large binary request body does not push the response out of the classifier text', () => {
+  const photoBytes = 15_000;
+  const scenario = { behaviour: 'uploads a photo', request: { method: 'POST', path: '/api/photos', bodyHex: 'ff'.repeat(photoBytes) }, expect: 'Status 201' };
+  const response = { status: 201, contentType: 'application/json', body: '{"id":"a1","status":"done"}' };
+  assert.equal(fittedResponse(scenario, response), response);
+});
+
 test('a redirect is observed, not followed', async () => {
   const server = createServer((_, response) => {
     response.writeHead(HTTP_FOUND, { location: '/welcome' }).end();
