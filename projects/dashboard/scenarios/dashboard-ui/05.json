@@ -1,8 +1,0 @@
-{
-  "behaviour": "keeps 404 for unknown API paths",
-  "request": {
-    "method": "GET",
-    "path": "/api/nothing-here"
-  },
-  "expect": "Status 404 with a JSON error"
-}

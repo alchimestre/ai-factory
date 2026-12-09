@@ -1,8 +1,0 @@
-{
-  "behaviour": "rejects an invalid limit",
-  "request": {
-    "method": "GET",
-    "path": "/api/events?limit=0"
-  },
-  "expect": "Status 400 with a JSON error"
-}

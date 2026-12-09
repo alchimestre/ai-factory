@@ -1,8 +1,0 @@
-{
-  "behaviour": "stored nothing from a rejected batch",
-  "request": {
-    "method": "GET",
-    "path": "/api/events?source=scout-73"
-  },
-  "expect": "Status 200 and JSON {\"events\": []}"
-}

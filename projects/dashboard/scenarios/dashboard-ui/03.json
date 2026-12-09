@@ -1,8 +1,0 @@
-{
-  "behaviour": "serves the styles",
-  "request": {
-    "method": "GET",
-    "path": "/app.css"
-  },
-  "expect": "Status 200 with a CSS content type and a non-empty CSS body"
-}

@@ -1,8 +1,0 @@
-{
-  "behaviour": "shows only the newest diff",
-  "request": {
-    "method": "GET",
-    "path": "/api/diffs/epsilon"
-  },
-  "expect": "Status 200 and JSON whose files are only lib/a.js with added 1 and removed 1, and whose patch contains \"+final line\" and not \"notes.md\""
-}

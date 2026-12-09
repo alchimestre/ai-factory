@@ -1,8 +1,0 @@
-{
-  "behaviour": "rejects an unknown kind filter",
-  "request": {
-    "method": "GET",
-    "path": "/api/events?kind=gossip"
-  },
-  "expect": "Status 400 with a JSON error"
-}

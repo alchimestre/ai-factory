@@ -1,8 +1,0 @@
-{
-  "behaviour": "shows one conversation as a thread",
-  "request": {
-    "method": "GET",
-    "path": "/api/conversations?agents=relay-5,herald-0"
-  },
-  "expect": "Status 200 and JSON {\"messages\": [...]} with exactly two messages in order: from herald-0 to relay-5 text \"Implement gamma\", then from relay-5 to herald-0 text \"Done at abc\""
-}

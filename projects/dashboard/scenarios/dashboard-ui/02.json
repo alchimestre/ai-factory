@@ -1,8 +1,0 @@
-{
-  "behaviour": "serves the script bundle",
-  "request": {
-    "method": "GET",
-    "path": "/app.js"
-  },
-  "expect": "Status 200 with a JavaScript content type and a non-empty JavaScript body"
-}

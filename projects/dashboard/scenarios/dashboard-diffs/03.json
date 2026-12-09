@@ -1,8 +1,0 @@
-{
-  "behaviour": "serves the patch of a feature",
-  "request": {
-    "method": "GET",
-    "path": "/api/diffs/epsilon"
-  },
-  "expect": "Status 200 and JSON with branch \"agents/relay-9/epsilon\", the files as above, and a patch string containing \"+another line\""
-}

@@ -1,8 +1,0 @@
-{
-  "behaviour": "serves the page for app paths",
-  "request": {
-    "method": "GET",
-    "path": "/diffs"
-  },
-  "expect": "Status 200 with the same HTML page titled \"AI factory\""
-}

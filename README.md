@@ -149,19 +149,22 @@ To compare models, deploy one factory per model set and run the same spec on eac
 
 ## Build a project
 
-`projects/run.sh` replaces the code repository's `main` with `<project>/seed`, deletes `integration`, pushes the project's scenarios, sends its spec to the orchestrator and prints the result. `<project>` is a name under `projects/` or a directory path, absolute or relative to the current directory:
+`bench/project.sh` replaces the code repository's `main` with `<project>/seed`, deletes `integration`, pushes the project's scenarios, sends its spec to the orchestrator and prints the result. `<project>` is a name under the git-ignored `projects/` or a directory path, absolute or relative to the current directory:
 
 ```sh
-FACTORY=factory projects/run.sh dashboard
+FACTORY=factory bench/project.sh dashboard
 ```
 
-| Project | What the factory builds |
+| Project entry | Holds |
 |---|---|
-| `projects/dashboard` | The factory dashboard: live feed, agent conversations, diffs, tuning |
+| `seed/` | The starting code, committed as the new `main` |
+| `prepare.sh` | Optional; runs with the seed copy's directory as its argument before the commit |
+| `spec.md` | The specification sent to the orchestrator |
+| `scenarios/<set>/*.json` | Hidden acceptance scenarios, one set per feature |
 
 ## Dashboard
 
-1. Build the image from `integration` once the factory has delivered `projects/dashboard`:
+1. Build the image from `integration` once the factory has delivered the dashboard project:
    ```sh
    FACTORY=factory deploy/dashboard.sh factory-dashboard:dev
    ```

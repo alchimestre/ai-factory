@@ -1,8 +1,0 @@
-{
-  "behaviour": "lists conversations between pairs",
-  "request": {
-    "method": "GET",
-    "path": "/api/conversations"
-  },
-  "expect": "Status 200 and JSON {\"conversations\": [...]} including one with agents [\"herald-0\", \"relay-5\"] and messages 2, and one with agents [\"relay-5\", \"relay-6\"] and messages 1; the relay-5/relay-6 one, being newer, comes before the herald-0/relay-5 one"
-}
