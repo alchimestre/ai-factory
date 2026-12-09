@@ -41,7 +41,7 @@ const isCoder = role === 'coder';
 
 setOutboundDispatcher();
 const registry = createRegistry();
-if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE')));
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE'), required('INTEGRATOR_URL')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 registry.install(telemetryExtension(isCoder ? () => workingDiff(podName) : undefined));
 registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
@@ -71,7 +71,7 @@ const peerAgent = {
   ...agent,
   instructions: readFileSync(`${PROMPT_DIR}/peer.md`, 'utf8'),
   // createConversation reads each tool's `name`; bare strings are stored as undefined and the conversation fails.
-  tools: ['git_status', 'list_files', 'read'].map((name) => ({ name })),
+  tools: ['git_status', 'list_files', 'read', 'lookup_notes'].map((name) => ({ name })),
   maxTurns: PEER_MAX_TOOL_ROUNDS,
 };
 const root = await harness.root(context, { agent });

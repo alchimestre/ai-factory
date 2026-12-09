@@ -1,10 +1,15 @@
 import { mkdirSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
+import { draftNote, lookupNotes, type Notes, notesByPath, notesIn, notesIndex, type Quote, refreshNotes } from './notes.ts';
+import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = '/data/integration';
+const NOTES_DIR = '/data/truthiness';
+const MAX_NOTE_CHARS = 1_000;
+const MAX_QUOTES = 5;
+const ORCHESTRATOR = /^orchestrator-\d+$/;
 // Outside refs/heads, so the catch-all branch protection does not forbid deleting them.
 const CANDIDATES = 'refs/candidates/';
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -12,6 +17,7 @@ const BRANCH_PATTERN = /^agents\/[a-z0-9-]+-\d+\/[a-z0-9-]+$/;
 const HTTP_CONFLICT = 409;
 
 type MergeRequest = { feature: string; branch: string; sha: string };
+type NotesRequest = { query: string; text: string; quotes: Quote[] };
 type MergeResult =
   | { status: 'merged'; candidate: string; base: string; sameTree: boolean }
   | { status: 'conflict'; files: string[] }
@@ -26,9 +32,15 @@ if (import.meta.main) main();
 
 function main(): void {
   const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
+  const notes = notesIn(NOTES_DIR, podName);
   mkdirSync(WORK_DIR, { recursive: true });
-  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => serialized(() => handle(request, response, caller, repo)),
-    () => log('started', { port: PORT }));
+  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => route(request, response, caller, repo, notes), () => {
+    log('started', { port: PORT });
+    serialized(async () => {
+      const head = await gitIn(repo)(['rev-parse', await freshBase(repo)]);
+      void inNotesQueue(() => refreshNotes(notes, repo.dir, head)).catch((error) => log('notes refresh failed', { error: String(error) }));
+    }).catch((error) => log('notes refresh failed', { error: String(error) }));
+  });
 }
 
 // One working copy: a merge and a promotion must not interleave.
@@ -39,7 +51,21 @@ function serialized(work: () => Promise<void>): Promise<void> {
   return run;
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo) {
+// Notes have their own queue, so a draft waiting on its reviewer does not hold up merges.
+let notesQueue: Promise<unknown> = Promise.resolve();
+function inNotesQueue<T>(work: () => Promise<T>): Promise<T> {
+  const run = notesQueue.then(work);
+  notesQueue = run.catch(() => undefined);
+  return run;
+}
+
+function route(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes): Promise<void> {
+  if (request.url?.startsWith('/notes')) return inNotesQueue(() => handleNotes(request, response, caller, notes));
+  if (!ORCHESTRATOR.test(caller)) return Promise.resolve(reply(response, HTTP_FORBIDDEN, { error: 'only the orchestrator merges and promotes' }));
+  return serialized(() => handle(request, response, caller, repo, notes));
+}
+
+async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes) {
   const body = JSON.parse(await readBody(request)) as Partial<MergeRequest & { candidate: string }>;
   if (request.method === 'POST' && request.url === '/merges') {
     const { feature = '', branch = '', sha = '' } = body;
@@ -54,9 +80,35 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     if (!SHA_PATTERN.test(body.candidate ?? '')) return reply(response, HTTP_BAD_REQUEST, { error: 'candidate must be a full sha' });
     const result = await promote(repo, body.candidate ?? '');
     log('promotion', { caller, candidate: body.candidate, ...result });
-    return reply(response, 'error' in result ? HTTP_CONFLICT : HTTP_OK, result);
+    reply(response, 'error' in result ? HTTP_CONFLICT : HTTP_OK, result);
+    if ('integration' in result) void inNotesQueue(() => refreshNotes(notes, repo.dir, result.integration)).catch((error) => log('notes refresh failed', { error: String(error) }));
+    return;
   }
   reply(response, HTTP_NOT_FOUND, { error: 'POST /merges or POST /promotions only' });
+}
+
+// Notes about the code on integration: the orchestrator reads them for the planner and the reviewer; coders look them up and draft new ones.
+async function handleNotes(request: IncomingMessage, response: ServerResponse, caller: string, notes: Notes) {
+  if (request.method === 'GET' && request.url === '/notes') return reply(response, HTTP_OK, { notes: await notesByPath(notes) });
+  if (request.method === 'GET' && request.url === '/notes/index') return reply(response, HTTP_OK, { index: await notesIndex(notes) });
+  const { query, text, quotes } = JSON.parse(await readBody(request)) as Partial<NotesRequest>;
+  if (request.method === 'POST' && request.url === '/notes/lookup') {
+    if (typeof query !== 'string' || !query.trim()) return reply(response, HTTP_BAD_REQUEST, { error: 'needs a query' });
+    return reply(response, HTTP_OK, await lookupNotes(notes, query));
+  }
+  if (request.method === 'POST' && request.url === '/notes/drafts') {
+    if (!validDraft(text, quotes)) return reply(response, HTTP_BAD_REQUEST, { error: `needs text up to ${MAX_NOTE_CHARS} characters and 1 to ${MAX_QUOTES} quotes, each a path and one non-empty line` });
+    const result = await draftNote(notes, { text: text as string, quotes: quotes as Quote[], author: caller });
+    log('note drafted', { caller, ...result });
+    return reply(response, HTTP_OK, result);
+  }
+  reply(response, HTTP_NOT_FOUND, { error: 'GET /notes, GET /notes/index, POST /notes/lookup or POST /notes/drafts only' });
+}
+
+function validDraft(text: unknown, quotes: unknown): boolean {
+  if (typeof text !== 'string' || !text.trim() || text.length > MAX_NOTE_CHARS) return false;
+  if (!Array.isArray(quotes) || !quotes.length || quotes.length > MAX_QUOTES) return false;
+  return quotes.every((quote: Partial<Quote>) => typeof quote?.path === 'string' && quote.path !== '' && typeof quote.line === 'string' && quote.line.trim() !== '' && !quote.line.includes('\n'));
 }
 
 // Merges `sha` from the feature branch onto integration (main while integration does not exist) and pushes the

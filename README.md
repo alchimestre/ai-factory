@@ -16,7 +16,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Advisor | One fresh-context call that doubts a plan or a design; planner, coders and orchestrator consult it | DeepSeek | `agent/advisor.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it; blocking findings go back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
-| Integrator | Merges delivered branches, promotes green candidates; no LLM | none | `agent/integrator.ts` |
+| Integrator | Merges delivered branches, promotes green candidates, and keeps the [notes](#notes) about the code on `integration` | Advisor's model, for notes only | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
 
 ## How a feature lands
@@ -30,6 +30,20 @@ Models are set per factory; the column shows `factories/example.yaml`.
 7. The candidate is built and tested; only a green candidate is fast-forwarded onto `integration`.
 8. A conflict or a broken build goes back to a coder, who merges `integration` and resolves it.
 9. The judge rechecks every integrated feature on the final build.
+
+## Notes
+
+The integrator keeps a [Truthiness](https://github.com/alchimestre/truthiness) store of facts about the code on `integration`, each checked against its source and rechecked after every promotion.
+
+| Agent | Sees |
+|---|---|
+| Planner | The notes index, appended to the specification |
+| Coder | `lookup_notes`; `draft_note` proposes a note quoting lines of its code |
+| Peer coder | `lookup_notes` |
+| Reviewer | Notes on the files its diff touches |
+| Judge, advisor | Nothing, so their checks stay independent of the code |
+
+A draft is checked by the advisor's model (`agent/note-reviewer.ts`) and published only once its quoted lines are on `integration`.
 
 ## Security model
 

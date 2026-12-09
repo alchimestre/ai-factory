@@ -46,6 +46,7 @@ const CA_VALIDITY = '87600h';
 const PROMPT_DIR = new URL('../agent/prompts/', import.meta.url);
 // Must match EXTENSIONS_DIR in agent/agent.ts.
 const EXTENSIONS_DIR = '/app/extensions';
+const NOTE_REVIEWER = '/app/agent/note-reviewer.ts';
 const AGENTS_LABEL = 'factory.example/agents';
 const SANDBOXES_LABEL = 'factory.example/sandboxes';
 const OWNER_LABEL = 'factory.example/agents-namespace';
@@ -250,11 +251,11 @@ function agents(): void {
     ],
   });
   agent({ role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(roles.planner), ...advisor] });
-  agent({ role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, ...modelEnv(roles.coder), ...advisor] });
+  agent({ role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('INTEGRATOR_URL', agentUrl('integrator', 0)), ...modelEnv(roles.coder), ...advisor] });
   const scenarios = value('SCENARIOS_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`);
   agent({ role: 'judge', port: 'https', command: ['node', 'agent/judge.ts'], env: [value('CALLERS', 'orchestrator'), scenarios, value('SANDBOX_NAMESPACE', sandboxNs), ...modelEnv(roles.judge)] });
   agent({ role: 'reviewer', port: 'https', prompts: true, command: ['node', 'agent/reviewer.ts'], env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(roles.reviewer)] });
-  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator'), codeRepo] });
+  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', NOTE_REVIEWER), ...advisor] });
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 
