@@ -5,9 +5,9 @@ const PACKAGE_REGISTRY = 'registry.npmjs.org';
 export const NPM_CACHE_PORT = 4873;
 const NPM_CACHE_POD = { app: 'npm-cache' };
 
-// Network and RBAC objects of a factory's sandbox namespace. `cilium` limits builds to the package registry;
-// `open` lets builds reach any HTTPS host, the most a standard NetworkPolicy can express.
-export function sandboxPolicies(agentsNs: string, sandboxNs: string, egress: 'cilium' | 'open'): object[] {
+// Network and RBAC objects of a factory's sandbox namespace. `cilium` limits builds to the package registry and `allowedHosts`;
+// `open` lets builds reach any HTTPS host, the most a standard NetworkPolicy can express, so `allowedHosts` is already covered.
+export function sandboxPolicies(agentsNs: string, sandboxNs: string, egress: 'cilium' | 'open', allowedHosts: string[] = []): object[] {
   const metadata = (name: string) => ({ name, namespace: sandboxNs });
   const launcherPods = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': agentsNs } }, podSelector: { matchLabels: { app: 'launcher' } } };
   return [
@@ -18,7 +18,7 @@ export function sandboxPolicies(agentsNs: string, sandboxNs: string, egress: 'ci
       metadata: metadata('fetch-from-launcher'),
       spec: { podSelector: { matchLabels: { phase: 'fetch' } }, policyTypes: ['Egress'], egress: [{ to: [launcherPods], ports: [{ port: ARCHIVE_PORT }] }] },
     },
-    egress === 'cilium' ? ciliumBuildEgress(metadata('build-registry-only'), agentsNs) : openBuildEgress(metadata('build-https'), agentsNs),
+    egress === 'cilium' ? ciliumBuildEgress(metadata('build-registry-only'), agentsNs, allowedHosts) : openBuildEgress(metadata('build-https'), agentsNs),
     ...launcherAccess(agentsNs, sandboxNs),
   ];
 }
@@ -28,7 +28,7 @@ export function npmCacheHost(agentsNs: string): string {
   return `npm-cache.${agentsNs}.svc.cluster.local`;
 }
 
-function ciliumBuildEgress(metadata: object, agentsNs: string): object {
+function ciliumBuildEgress(metadata: object, agentsNs: string, allowedHosts: string[]): object {
   return {
     apiVersion: 'cilium.io/v2',
     kind: 'CiliumNetworkPolicy',
@@ -38,13 +38,13 @@ function ciliumBuildEgress(metadata: object, agentsNs: string): object {
       egress: [
         {
           toEndpoints: [{ matchLabels: { 'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns' } }],
-          toPorts: [{ ports: [{ port: String(DNS_PORT), protocol: 'ANY' }], rules: { dns: [{ matchName: PACKAGE_REGISTRY }, { matchName: npmCacheHost(agentsNs) }] } }],
+          toPorts: [{ ports: [{ port: String(DNS_PORT), protocol: 'ANY' }], rules: { dns: [{ matchName: PACKAGE_REGISTRY }, { matchName: npmCacheHost(agentsNs) }, ...allowedHosts.map((host) => ({ matchName: host }))] } }],
         },
         {
           toEndpoints: [{ matchLabels: { 'k8s:io.kubernetes.pod.namespace': agentsNs, ...NPM_CACHE_POD } }],
           toPorts: [{ ports: [{ port: String(NPM_CACHE_PORT), protocol: 'TCP' }] }],
         },
-        { toFQDNs: [{ matchName: PACKAGE_REGISTRY }], toPorts: [{ ports: [{ port: String(HTTPS_PORT), protocol: 'TCP' }] }] },
+        { toFQDNs: [PACKAGE_REGISTRY, ...allowedHosts].map((host) => ({ matchName: host })), toPorts: [{ ports: [{ port: String(HTTPS_PORT), protocol: 'TCP' }] }] },
       ],
     },
   };

@@ -65,6 +65,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `providerKeys` | Secret key name holding each provider's credential |
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |
 | `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
+| `sandbox.allowedHosts` | Extra HTTPS hosts build pods may reach under `cilium`, e.g. `proxy.golang.org`, `sum.golang.org`; `open` already allows any HTTPS host |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `dashboard.image` | Dashboard image; omit for no dashboard. Agents send it their model answers, tool calls, messages and diffs, and read its tuning |
 
@@ -105,6 +106,14 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 
 To run several factories, deploy one file per factory; each gets its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
+## Sandbox images
+
+Go projects build and run in `ai-factory/sandbox-go:dev`, which `deploy/sandbox-go.Dockerfile` builds. Set it as `sandbox.buildImage` and load it into the cluster like the agent image:
+
+```sh
+docker build --platform linux/amd64 -f deploy/sandbox-go.Dockerfile -t ai-factory/sandbox-go:dev deploy
+```
+
 ## Run a specification
 
 `bench/orchestrator.sh` pushes a spec's scenarios to the factory's Forgejo, sends the spec to its orchestrator and appends one JSON line of results:
@@ -125,7 +134,7 @@ To compare models, deploy one factory per model set and run the same spec on eac
 
 ## Build a project
 
-`projects/run.sh` replaces the code repository's `main` with `projects/<project>/seed`, deletes `integration`, pushes the project's scenarios, sends its spec to the orchestrator and prints the result:
+`projects/run.sh` replaces the code repository's `main` with `<project>/seed`, deletes `integration`, pushes the project's scenarios, sends its spec to the orchestrator and prints the result. `<project>` is a name under `projects/` or a directory path, absolute or relative to the current directory:
 
 ```sh
 FACTORY=factory projects/run.sh dashboard

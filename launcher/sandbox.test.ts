@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, sandboxStatus, jobState, podState, failureLog } from './sandbox.ts';
-import type { KubeObject, Sandbox } from './sandbox.ts';
+import { nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID } from './sandbox.ts';
+import type { KubeObject, Sandbox, SandboxConfig } from './sandbox.ts';
 
 const NOW = 1_000;
 const LATER = 2_000;
@@ -52,4 +52,18 @@ test('a failed phase is reported with its log', () => {
   assert.equal(failureLog([build, run], { build: 'failed' }), 'not ok 1 - greet');
   assert.equal(failureLog([build, run], { build: 'succeeded', run: 'failed' }), 'Error: Cannot find module');
   assert.equal(failureLog([build, run], { build: 'succeeded', run: 'ready' }), undefined);
+});
+
+const SANDBOX_CONFIG: SandboxConfig = {
+  fetchImage: 'alpine:3.22',
+  buildImage: 'ai-factory/sandbox-go:dev',
+  buildCommand: 'go mod download',
+  runCommand: 'exec ./app',
+  npmRegistry: 'https://registry.example.invalid/',
+};
+type PodManifest = { spec: { securityContext?: { runAsUser?: number }; template?: { spec: { securityContext?: { runAsUser?: number } } } } };
+
+test('fetch, build and run pods share one uid, so files fetch extracts stay writable by the build', () => {
+  const manifests = [fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG), buildJob('sb', SANDBOX_CONFIG), runPod('sb', SANDBOX_CONFIG)] as PodManifest[];
+  for (const manifest of manifests) assert.equal((manifest.spec.template?.spec ?? manifest.spec).securityContext?.runAsUser, SANDBOX_UID);
 });

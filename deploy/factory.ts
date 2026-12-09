@@ -17,6 +17,7 @@ export type FactoryConfig = {
     buildCommand: string;
     runCommand: string;
     ttlSeconds: number;
+    allowedHosts?: string[];
   };
   roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'reviewer' | 'judge', Role>;
   dashboard?: { image: string };
@@ -60,7 +61,7 @@ let objectCount = 0;
 namespaces();
 certificateAuthority();
 forgejo();
-for (const manifest of sandboxPolicies(ns, sandboxNs, config.sandbox.egress)) add(manifest);
+for (const manifest of sandboxPolicies(ns, sandboxNs, config.sandbox.egress, config.sandbox.allowedHosts)) add(manifest);
 npmCache();
 launcher();
 prompts();

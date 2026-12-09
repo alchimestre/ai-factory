@@ -13,6 +13,8 @@ const REPO_RUN_SCRIPT = 'factory/run';
 const BUILD_LOG_FILE = '/tmp/build.log';
 // Kubernetes truncates a termination message at 4096 bytes.
 const BUILD_LOG_TAIL_BYTES = 4000;
+// Fetch extracts as this uid, so the build (same uid) can write what fetch left; must match the build image's USER.
+export const SANDBOX_UID = 1000;
 
 type PhaseState = 'running' | 'succeeded' | 'failed';
 type RunState = 'starting' | 'ready' | 'none' | 'failed';
@@ -233,6 +235,7 @@ function sandboxPodSpec(container: object, volumes: object[], { runtimeClass }: 
     ...(runtimeClass && { runtimeClassName: runtimeClass }),
     automountServiceAccountToken: false,
     enableServiceLinks: false,
+    securityContext: { runAsUser: SANDBOX_UID, runAsGroup: SANDBOX_UID },
     restartPolicy: 'Never',
     volumes,
     containers: [{ ...container, resources: SANDBOX_RESOURCES }],
