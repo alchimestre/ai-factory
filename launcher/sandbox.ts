@@ -1,6 +1,6 @@
 export const SANDBOX_LABEL = 'factory.example/sandbox';
 const APP_PORT = 8080;
-const SANDBOX_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
+const DEFAULT_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
 
 const ANNOTATION_PREFIX = 'factory.example/';
 const SHA_PREFIX_LENGTH = 12;
@@ -36,9 +36,12 @@ export interface SandboxConfig {
   runtimeClass?: string;
   fetchImage: string;
   buildImage: string;
+  runImage?: string;
   buildCommand: string;
   runCommand: string;
   npmRegistry: string;
+  env?: Record<string, string>;
+  resources?: object;
 }
 
 interface Condition { type: string; status: string }
@@ -153,7 +156,7 @@ export function buildJob(id: string, config: SandboxConfig) {
     name: 'build',
     image: config.buildImage,
     workingDir: WORK_DIR,
-    env: [{ name: 'npm_config_registry', value: config.npmRegistry }],
+    env: [...extraEnv(config), { name: 'npm_config_registry', value: config.npmRegistry }],
     command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
@@ -165,10 +168,10 @@ export function buildJob(id: string, config: SandboxConfig) {
 export function runPod(id: string, config: SandboxConfig) {
   const container = {
     name: 'app',
-    image: config.buildImage,
+    image: config.runImage ?? config.buildImage,
     workingDir: WORK_DIR,
     command: ['sh', '-c', `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${config.runCommand}; fi`],
-    env: [{ name: 'PORT', value: String(APP_PORT) }],
+    env: [...extraEnv(config), { name: 'PORT', value: String(APP_PORT) }],
     ports: [{ containerPort: APP_PORT }],
     readinessProbe: { tcpSocket: { port: APP_PORT } },
     terminationMessagePolicy: 'FallbackToLogsOnError',
@@ -230,7 +233,7 @@ function job(id: string, phase: string, deadlineSeconds: number, container: obje
   };
 }
 
-function sandboxPodSpec(container: object, volumes: object[], { runtimeClass }: SandboxConfig) {
+function sandboxPodSpec(container: object, volumes: object[], { runtimeClass, resources }: SandboxConfig) {
   return {
     ...(runtimeClass && { runtimeClassName: runtimeClass }),
     automountServiceAccountToken: false,
@@ -238,8 +241,13 @@ function sandboxPodSpec(container: object, volumes: object[], { runtimeClass }: 
     securityContext: { runAsUser: SANDBOX_UID, runAsGroup: SANDBOX_UID },
     restartPolicy: 'Never',
     volumes,
-    containers: [{ ...container, resources: SANDBOX_RESOURCES }],
+    containers: [{ ...container, resources: resources ?? DEFAULT_RESOURCES }],
   };
+}
+
+// Listed before the factory's own variables, which come last and so win a name clash.
+function extraEnv({ env = {} }: SandboxConfig) {
+  return Object.entries(env).map(([name, value]) => ({ name, value }));
 }
 
 function workVolume(id: string, readOnly: boolean) {

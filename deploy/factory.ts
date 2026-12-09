@@ -1,7 +1,9 @@
 // Usage: node deploy/factory.ts <factory.yaml>   prints the factory's manifests; pipe them to `kubectl apply -f -`.
 import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
+import { extensionManifests, loadExtension, mergeSandbox, promptsWith, type Extension, type SandboxSettings } from './extensions.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 
 export type Role = { model: string; replicas?: number; contextTokens?: number };
@@ -9,16 +11,9 @@ export type FactoryConfig = {
   name: string;
   image: string;
   providerKeys: Record<string, string>;
-  sandbox: {
-    runtimeClass?: string;
-    egress: 'cilium' | 'open';
-    fetchImage: string;
-    buildImage: string;
-    buildCommand: string;
-    runCommand: string;
-    ttlSeconds: number;
-    allowedHosts?: string[];
-  };
+  // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
+  extensions?: string[];
+  sandbox: Partial<SandboxSettings>;
   roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'reviewer' | 'judge', Role>;
   dashboard?: { image: string };
 };
@@ -46,12 +41,17 @@ const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:6.1.2';
 const AGENT_USER_GROUP = 1000;
 const CA_VALIDITY = '87600h';
 const PROMPT_DIR = new URL('../agent/prompts/', import.meta.url);
+// Must match EXTENSIONS_DIR in agent/agent.ts.
+const EXTENSIONS_DIR = '/app/extensions';
 const AGENTS_LABEL = 'factory.example/agents';
 const SANDBOXES_LABEL = 'factory.example/sandboxes';
 const OWNER_LABEL = 'factory.example/agents-namespace';
 const RUNTIME_LABEL = 'factory.example/runtime-class';
 
-const config = parse(readFileSync(required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>'), 'utf8')) as FactoryConfig;
+const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
+const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
+const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(configFile), dir)));
+const sandbox = mergeSandbox(config.sandbox, extensions);
 const app = new App();
 const chart = new Chart(app, config.name);
 const ns = config.name;
@@ -61,18 +61,20 @@ let objectCount = 0;
 namespaces();
 certificateAuthority();
 forgejo();
-for (const manifest of sandboxPolicies(ns, sandboxNs, config.sandbox.egress, config.sandbox.allowedHosts)) add(manifest);
+for (const manifest of sandboxPolicies(ns, sandboxNs, sandbox.egress, sandbox.allowedHosts)) add(manifest);
 npmCache();
 launcher();
 prompts();
 agents();
 dashboard();
+extensionTools();
+for (const manifest of extensionManifests(extensions, { agents: ns, sandboxes: sandboxNs })) add(manifest);
 process.stdout.write(app.synthYaml());
 
 function namespaces(): void {
   add({ apiVersion: 'v1', kind: 'Namespace', metadata: { name: ns, labels: { [AGENTS_LABEL]: 'true' } } });
   const sandboxLabels: Record<string, string> = { [SANDBOXES_LABEL]: 'true', [OWNER_LABEL]: ns };
-  if (config.sandbox.runtimeClass) sandboxLabels[RUNTIME_LABEL] = config.sandbox.runtimeClass;
+  if (sandbox.runtimeClass) sandboxLabels[RUNTIME_LABEL] = sandbox.runtimeClass;
   add({ apiVersion: 'v1', kind: 'Namespace', metadata: { name: sandboxNs, labels: sandboxLabels } });
 }
 
@@ -191,7 +193,7 @@ function launcher(): void {
 }
 
 function launcherEnv(): Env[] {
-  const { sandbox } = config;
+  const json = (setting: object | undefined, name: string) => (setting && Object.keys(setting).length ? [value(name, JSON.stringify(setting))] : []);
   return [
     value('ORCHESTRATOR', 'orchestrator-0'),
     value('OBSERVERS', 'judge-0'),
@@ -202,6 +204,9 @@ function launcherEnv(): Env[] {
     value('TTL_SECONDS', String(sandbox.ttlSeconds)),
     value('FETCH_IMAGE', sandbox.fetchImage),
     value('BUILD_IMAGE', sandbox.buildImage),
+    ...(sandbox.runImage ? [value('RUN_IMAGE', sandbox.runImage)] : []),
+    ...json(sandbox.env, 'SANDBOX_ENV'),
+    ...json(sandbox.resources, 'SANDBOX_RESOURCES'),
     value('BUILD_COMMAND', sandbox.buildCommand),
     value('NPM_REGISTRY', `http://${npmCacheHost(ns)}:${NPM_CACHE_PORT}/`),
     value('RUN_COMMAND', sandbox.runCommand),
@@ -212,8 +217,12 @@ function launcherEnv(): Env[] {
 
 function prompts(): void {
   const files = readdirSync(PROMPT_DIR).filter((file) => file.endsWith('.md'));
-  const data = Object.fromEntries(files.map((file) => [file, readFileSync(new URL(file, PROMPT_DIR), 'utf8')]));
-  add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'prompts', namespace: ns }, data });
+  const base = Object.fromEntries(files.map((file) => [file, readFileSync(new URL(file, PROMPT_DIR), 'utf8')]));
+  add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'prompts', namespace: ns }, data: promptsWith(base, extensions) });
+}
+
+function extensionTools(): void {
+  for (const { name, tools } of withTools()) add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: toolsConfigMap(name), namespace: ns }, data: tools });
 }
 
 function agents(): void {
@@ -270,7 +279,7 @@ function dashboard(): void {
 function dashboardPolicy(): object {
   const metadata = { name: 'dashboard', namespace: ns };
   const dashboardPods = { matchLabels: { app: 'dashboard' } };
-  if (config.sandbox.egress !== 'cilium') {
+  if (sandbox.egress !== 'cilium') {
     const ingress = [{ from: [{ podSelector: {} }], ports: [{ port: DASHBOARD_PORT }] }];
     return { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata, spec: { podSelector: dashboardPods, policyTypes: ['Ingress'], ingress } };
   }
@@ -292,6 +301,13 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
   if (withPrompts) {
     mounts.push({ name: 'prompts', mountPath: '/prompts', readOnly: true });
     volumes.push({ name: 'prompts', configMap: { name: 'prompts' } });
+  }
+  // Under /app, next to the agent's code, so a tool module resolves the image's node_modules.
+  if (!command) {
+    for (const { name } of withTools()) {
+      mounts.push({ name: `extension-${name}`, mountPath: `${EXTENSIONS_DIR}/${name}`, readOnly: true });
+      volumes.push({ name: `extension-${name}`, configMap: { name: toolsConfigMap(name) } });
+    }
   }
   const container = {
     name: 'agent',
@@ -318,6 +334,14 @@ function keyEnv({ model }: Role): Env[] {
   const key = config.providerKeys[provider];
   if (!key) throw new Error(`providerKeys has no entry for provider ${provider} of model ${model}`);
   return [{ name: key, valueFrom: { secretKeyRef: { name: 'factory-keys', key } } }];
+}
+
+function withTools(): Extension[] {
+  return extensions.filter((extension) => Object.keys(extension.tools).length > 0);
+}
+
+function toolsConfigMap(extension: string): string {
+  return `extension-${extension}-tools`;
 }
 
 function statefulSet(name: string, replicas: number, pod: object, dataSize?: string): object {

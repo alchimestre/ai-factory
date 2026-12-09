@@ -56,8 +56,8 @@ test('a failed phase is reported with its log', () => {
 
 const SANDBOX_CONFIG: SandboxConfig = {
   fetchImage: 'alpine:3.22',
-  buildImage: 'ai-factory/sandbox-go:dev',
-  buildCommand: 'go mod download',
+  buildImage: 'example.invalid/build:1',
+  buildCommand: 'make',
   runCommand: 'exec ./app',
   npmRegistry: 'https://registry.example.invalid/',
 };
@@ -66,4 +66,23 @@ type PodManifest = { spec: { securityContext?: { runAsUser?: number }; template?
 test('fetch, build and run pods share one uid, so files fetch extracts stay writable by the build', () => {
   const manifests = [fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG), buildJob('sb', SANDBOX_CONFIG), runPod('sb', SANDBOX_CONFIG)] as PodManifest[];
   for (const manifest of manifests) assert.equal((manifest.spec.template?.spec ?? manifest.spec).securityContext?.runAsUser, SANDBOX_UID);
+});
+
+type Container = { image: string; env: { name: string; value: string }[]; resources: object };
+const containerOf = (manifest: object) => {
+  const { spec } = manifest as { spec: { containers?: Container[]; template?: { spec: { containers: Container[] } } } };
+  return (spec.template?.spec ?? spec).containers?.[0] as Container;
+};
+
+test('an extension\'s env, run image and resources reach the sandbox, and cannot replace the factory\'s own variables', () => {
+  const resources = { limits: { memory: '4Gi' } };
+  const config = { ...SANDBOX_CONFIG, runImage: 'example.invalid/run:1', resources, env: { GOFLAGS: '-mod=mod', PORT: '1' } };
+  const build = containerOf(buildJob('sb', config));
+  const run = containerOf(runPod('sb', config));
+  assert.equal(run.image, 'example.invalid/run:1');
+  assert.equal(build.image, 'example.invalid/build:1');
+  assert.deepEqual(run.resources, resources);
+  assert.equal(build.env.find((entry) => entry.name === 'GOFLAGS')?.value, '-mod=mod');
+  assert.equal(run.env.findLast((entry) => entry.name === 'PORT')?.value, '8080');
+  assert.equal(containerOf(runPod('sb', SANDBOX_CONFIG)).image, 'example.invalid/build:1');
 });

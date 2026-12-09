@@ -19,11 +19,13 @@ roles:
 sandbox:
   # runtimeClass: kata-qemu-runtime-rs # set to run sandboxes in a VM runtime; omit for the cluster default
   egress: open # cilium: builds reach only the npm registry (needs Cilium); open: builds reach any HTTPS host
-  # allowedHosts: [proxy.golang.org, sum.golang.org] # extra HTTPS hosts for build pods under egress: cilium
+  # allowedHosts: [registry.example.com] # extra HTTPS hosts for build pods under egress: cilium
   fetchImage: alpine:3.22
   buildImage: node:24-alpine
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200
+
+# extensions: [../../my-project/factory/extension] # project stacks: sandbox, prompts, manifests, tools; see README
 
 # dashboard: {image: factory-dashboard:dev} # built by deploy/dashboard.sh from the code repo's integration branch

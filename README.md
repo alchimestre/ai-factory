@@ -65,8 +65,12 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `providerKeys` | Secret key name holding each provider's credential |
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |
 | `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
-| `sandbox.allowedHosts` | Extra HTTPS hosts build pods may reach under `cilium`, e.g. `proxy.golang.org`, `sum.golang.org`; `open` already allows any HTTPS host |
+| `sandbox.allowedHosts` | Extra HTTPS hosts build pods may reach under `cilium`, e.g. a language's package registry; `open` already allows any HTTPS host |
+| `sandbox.buildImage`, `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
+| `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
+| `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit |
+| `extensions` | Extension directories, relative to the factory file, applied in order; see [Extensions](#extensions) |
 | `dashboard.image` | Dashboard image; omit for no dashboard. Agents send it their model answers, tool calls, messages and diffs, and read its tuning |
 
 ## Deploy
@@ -106,13 +110,22 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 
 To run several factories, deploy one file per factory; each gets its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
-## Sandbox images
+## Extensions
 
-Go projects build and run in `ai-factory/sandbox-go:dev`, which `deploy/sandbox-go.Dockerfile` builds. Set it as `sandbox.buildImage` and load it into the cluster like the agent image:
+An extension adds a project's stack to a factory without changing this repository. It is a directory, usually in the project's own repository:
 
-```sh
-docker build --platform linux/amd64 -f deploy/sandbox-go.Dockerfile -t ai-factory/sandbox-go:dev deploy
+| Path | Effect |
+|---|---|
+| `extension.yaml` | `name` (lowercase letters, digits, dashes) and an optional `sandbox` block with any `sandbox.*` key; the factory file's own `sandbox` keys win, `env` and `allowedHosts` add up |
+| `prompts/<role>.md` | Appended to that role's prompt, e.g. `coder.md`, `planner.md`, `reviewer.md` |
+| `manifests/*.yaml` | Applied with the factory; `${AGENTS_NAMESPACE}` and `${SANDBOX_NAMESPACE}` are replaced |
+| `tools/*.ts` | Agent tools: a default export `(context) => Extension` from `@earendil-works/pi-durable`, plus an optional `export const roles = ['coder']`; `context` holds `role` and `podName`. A tool imports only packages the agent image has |
+
+```yaml
+extensions: [../../my-project/factory/extension]
 ```
+
+Images an extension names, such as a build image, are built and loaded into the cluster by the project, like the agent image.
 
 ## Run a specification
 

@@ -11,6 +11,7 @@ import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { Agent, setGlobalDispatcher } from 'undici';
 import { advisorExtension } from './advisor.ts';
+import { extensionTools } from './extensions.ts';
 import { coderEnv, coderExtension, workingDiff } from './coder.ts';
 import { emit, telemetryExtension, tunedModel, type Role } from './dashboard.ts';
 import { contextCapTokens, parseModelSpec } from './model.ts';
@@ -21,6 +22,8 @@ const A2A_PORT = 8443;
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
 const DATA_DIR = '/data';
 const PROMPT_DIR = '/prompts';
+// Must match EXTENSIONS_DIR in deploy/factory.ts.
+const EXTENSIONS_DIR = '/app/extensions';
 const MAX_TOOL_ROUNDS = 200;
 const PEER_MAX_TOOL_ROUNDS = 20;
 const context = BACKGROUND_CONTEXT;
@@ -43,6 +46,10 @@ if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'),
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 registry.install(telemetryExtension(isCoder ? () => workingDiff(podName) : undefined));
 registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
+for (const { file, extension } of await extensionTools(EXTENSIONS_DIR, { role, podName })) {
+  registry.install(extension);
+  log('extension tools', { file, tools: extension.tools?.map((tool) => tool.name) });
+}
 const harness = await Harness.open(
   await openNodeSqliteStorage(`${DATA_DIR}/agent.sqlite`),
   {
