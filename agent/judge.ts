@@ -4,10 +4,9 @@ import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { emit } from './dashboard.ts';
-import { parseModelSpec } from './model.ts';
+import { factoryModels, parseModelSpec } from './model.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
@@ -34,7 +33,7 @@ type Classifier = ClassifierModel<ClassifierApi>;
 
 const podName = process.env.POD_NAME ?? '';
 const log = logger(podName.replace(/-\d+$/, ''));
-const models = builtinModels();
+const models = factoryModels();
 
 const QUESTION: ClassifierQuestion = {
   type: 'bool',

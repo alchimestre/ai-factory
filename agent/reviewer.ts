@@ -1,11 +1,10 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { askModel } from './advisor.ts';
 import { tunedModel } from './dashboard.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
-import { parseModelSpec, type ModelSpec } from './model.ts';
+import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
 const PORT = 8443;
@@ -41,7 +40,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   }
   const diff = await serialized(() => diffOf(repo, sha));
   const earlier = previous ? `\n\nPREVIOUS REVIEW:\n${previous}` : '';
-  const models = builtinModels();
+  const models = factoryModels();
   const answer = await askModel(models, await tunedModel('reviewer', model, models), instructions, `BRIEF:\n${brief}${earlier}\n\nDIFF:\n${diff}`, 'reviewer', feature);
   const review: Review = 'error' in answer ? { error: `the review model did not answer: ${answer.error}` } : verdictOf(answer.text);
   log('review', { caller, feature, sha, ...('approved' in review ? { approved: review.approved } : review) });

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
+import type { CustomModel, CustomProvider } from '../agent/model.ts';
 import { extensionManifests, loadExtension, mergeSandbox, promptsWith, type Extension, type SandboxSettings } from './extensions.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 
@@ -11,6 +12,8 @@ export type FactoryConfig = {
   name: string;
   image: string;
   providerKeys: Record<string, string>;
+  // OpenAI-compatible providers outside pi-ai's catalog, by provider id; a role names one as `<id>/<model id>`.
+  providers?: Record<string, { baseUrl: string; models: CustomModel[] }>;
   // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
   extensions?: string[];
   sandbox: Partial<SandboxSettings>;
@@ -293,6 +296,17 @@ function dashboardEnv(): Env[] {
   return config.dashboard ? [value('DASHBOARD_URL', `http://dashboard-0.dashboard.${ns}.svc:${DASHBOARD_PORT}`)] : [];
 }
 
+function providersEnv(): Env[] {
+  if (!config.providers) return [];
+  const providers: CustomProvider[] = Object.entries(config.providers).map(([id, { baseUrl, models }]) => {
+    const apiKeyEnv = config.providerKeys[id];
+    if (!apiKeyEnv) throw new Error(`providerKeys has no entry for provider ${id}`);
+    // One key serves every factory; the namespace tells them apart in the provider's logs.
+    return { id, baseUrl, apiKeyEnv, headers: { 'X-Caller-Namespace': ns }, models };
+  });
+  return [value('MODEL_PROVIDERS', JSON.stringify(providers))];
+}
+
 function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }: AgentSpec): void {
   if (port) add(headlessService(role, port, AGENT_PORT));
   const mounts = [{ name: 'tls', mountPath: '/tls', readOnly: true }];
@@ -314,7 +328,7 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
     image: config.image,
     imagePullPolicy: 'IfNotPresent',
     ...(command && { command }),
-    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...dashboardEnv(), ...env],
+    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...dashboardEnv(), ...providersEnv(), ...env],
     ...(port && { ports: [{ name: port, containerPort: AGENT_PORT }], readinessProbe: { tcpSocket: { port } } }),
     volumeMounts: mounts,
     resources: AGENT_RESOURCES,
