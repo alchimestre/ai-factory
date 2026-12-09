@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { WorkDirEnv } from './coder.ts';
+import { integrationBranch, runGit, WorkDirEnv } from './coder.ts';
 
 const cwd = mkdtempSync(join(tmpdir(), 'work-'));
 const env = new WorkDirEnv({ cwd });
@@ -25,4 +25,21 @@ test('file tools cannot touch git metadata, which git would execute', async () =
   assert.equal(await allowed('.git/config'), false);
   assert.equal(await allowed('.git/hooks/pre-commit'), false);
   assert.equal(await allowed('vendor/.git/config'), false);
+});
+
+test('integration falls back to main until the integration branch exists', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'integration-'));
+  const origin = join(root, 'origin.git');
+  const seed = join(root, 'seed');
+  const clone = join(root, 'clone');
+  const runIn = (dir: string) => (args: string[]) => runGit('test-coder', dir, args);
+  await runIn(root)(['init', '--bare', origin]);
+  await runIn(root)(['init', '--initial-branch=main', seed]);
+  await runIn(seed)(['commit', '--allow-empty', '--message', 'init']);
+  await runIn(seed)(['push', origin, 'HEAD:refs/heads/main']);
+  await runIn(root)(['clone', origin, clone]);
+  assert.equal(await integrationBranch(runIn(clone)), 'main');
+  await runIn(clone)(['push', 'origin', 'HEAD:refs/heads/integration']);
+  await runIn(clone)(['fetch', '--prune', 'origin']);
+  assert.equal(await integrationBranch(runIn(clone)), 'integration');
 });

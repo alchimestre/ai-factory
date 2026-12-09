@@ -49,7 +49,7 @@ export function coderExtension(podName: string, repoUrl: string, namespace: stri
         await git(cwd, ['reset', '--hard']);
         await git(cwd, ['clean', '-ffdx']);
         const remoteBranch = await git(cwd, ['branch', '--remotes', '--list', `origin/${branch}`]);
-        const start = from ?? (await git(cwd, ['branch', '--remotes', '--list', `origin/${INTEGRATION}`]) ? INTEGRATION : 'main');
+        const start = from ?? (await integrationBranch((args) => git(cwd, args)));
         await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${start}`]);
         // Pushed at once so other coders find who works on this feature (ask_coder) before the first commit.
         if (!remoteBranch) await git(cwd, ['push', 'origin', `HEAD:refs/heads/${branch}`]);
@@ -98,12 +98,13 @@ export function coderExtension(podName: string, repoUrl: string, namespace: stri
       const cwd = WORK_DIR;
       return attempt(async () => {
         await git(cwd, ['fetch', '--prune', 'origin']);
+        const source = branch === INTEGRATION ? await integrationBranch((args) => git(cwd, args)) : branch;
         try {
-          await git(cwd, ['merge', '--no-ff', '--message', `Merge ${branch}`, `origin/${branch}`]);
-          return `Merged ${branch} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
+          await git(cwd, ['merge', '--no-ff', '--message', `Merge ${source}`, `origin/${source}`]);
+          return `Merged ${source} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
         } catch {
           const conflicted = await git(cwd, ['diff', '--name-only', '--diff-filter=U']);
-          if (!conflicted) throw new Error(`could not merge ${branch}`);
+          if (!conflicted) throw new Error(`could not merge ${source}`);
           return `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
         }
       });
@@ -204,7 +205,7 @@ export async function workingDiff(podName: string): Promise<Diff | undefined> {
   const git = (args: string[]) => runGit(podName, WORK_DIR, args);
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (!AGENT_BRANCH.test(branch)) return undefined;
-  const upstream = await git(['branch', '--remotes', '--list', `origin/${INTEGRATION}`]) ? `origin/${INTEGRATION}` : 'origin/main';
+  const upstream = `origin/${await integrationBranch(git)}`;
   const base = await git(['merge-base', 'HEAD', upstream]);
   // Without the flag a diff refreshes the index under a lock, and the coder's own git call beside it fails.
   const tracked = await git(['--no-optional-locks', 'diff', '--no-color', base]);
@@ -256,6 +257,10 @@ export async function runGit(podName: string, cwd: string, args: string[]): Prom
   ];
   const { stdout } = await runFile('git', [...identity, ...args], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT_BYTES });
   return stdout.trim();
+}
+
+export async function integrationBranch(git: (args: string[]) => Promise<string>): Promise<string> {
+  return (await git(['branch', '--remotes', '--list', `origin/${INTEGRATION}`])) ? INTEGRATION : 'main';
 }
 
 async function attempt(action: () => Promise<string>): Promise<ToolExecutionResult> {
