@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { fittedResponse, outcomeOf, parseScenario, summarise } from './judge.ts';
+import { captureCookies, fillRequest, fittedResponse, outcomeOf, parseScenario, requestBody, send, summarise } from './judge.ts';
+
+const HTTP_FOUND = 302;
 
 test('a failed behaviour fails the verdict even when another is unsure', () => {
   const verdict = summarise([
@@ -31,4 +35,30 @@ test('a long response body is cut so the classifier text stays under its limit',
   assert.ok(body.startsWith(fitted.body) && fitted.body.length > 0);
   const short = { status: 200, contentType: 'text/plain', body: 'ok' };
   assert.equal(fittedResponse(scenario, short), short);
+});
+
+test('a redirect is observed, not followed', async () => {
+  const server = createServer((_, response) => {
+    response.writeHead(HTTP_FOUND, { location: '/welcome' }).end();
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, '127.0.0.1', listening.resolve);
+  await listening.promise;
+  const { port } = server.address() as AddressInfo;
+  const observed = await send(`127.0.0.1:${port}`, { path: '/' });
+  server.close();
+  assert.ok('status' in observed);
+  assert.equal(observed.status, HTTP_FOUND);
+  assert.equal(observed.location, '/welcome');
+});
+
+test('a later request carries the cookie an earlier response set', () => {
+  const cookies = new Map<string, string>();
+  captureCookies(['app_session=abc123; Path=/; HttpOnly'], cookies);
+  const filled = fillRequest({ path: '/admin/funnel?token={{cookie:app_session}}', headers: { Cookie: 'app_session={{cookie:app_session}}' } }, cookies);
+  assert.deepEqual(filled, { path: '/admin/funnel?token=abc123', headers: { Cookie: 'app_session=abc123' } });
+});
+
+test('a binary request body is sent as bytes, padded to its length', () => {
+  assert.deepEqual(requestBody({ path: '/api/rooms', bodyHex: 'ffd8ff', bodyLength: 5 }), new Uint8Array([0xff, 0xd8, 0xff, 0, 0]));
 });

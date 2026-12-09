@@ -23,11 +23,13 @@ const HTTP_UNPROCESSABLE = 422;
 
 type Scenario = {
   behaviour: string;
-  request: { method?: string; path: string; headers?: Record<string, string>; body?: string };
+  request: { method?: string; path: string; headers?: Record<string, string>; body?: string; bodyHex?: string; bodyLength?: number };
   expect: string;
 };
 type Outcome = 'pass' | 'fail' | 'unsure';
-type Observed = { status: number; contentType: string; body: string } | { error: string };
+type ObservedResponse = { status: number; contentType: string; location: string; setCookie: string[]; body: string };
+type Observed = ObservedResponse | { error: string };
+type Cookies = Map<string, string>;
 type Classifier = ClassifierModel<ClassifierApi>;
 
 const podName = process.env.POD_NAME ?? '';
@@ -37,7 +39,7 @@ const models = builtinModels();
 const QUESTION: ClassifierQuestion = {
   type: 'bool',
   instructions: 'An acceptance test sent `request` to a web application and observed `response`. Does the response '
-    + 'show the behaviour described in `expected`? Judge only from the status, content type and body shown. A '
+    + 'show the behaviour described in `expected`? Judge only from the status, content type, Location and Set-Cookie headers, and body shown. A '
     + 'partly correct answer, an error page, an empty body, or the expected value appearing in another context '
     + 'does not show it. A wording difference that keeps the meaning, such as letter case or surrounding '
     + 'whitespace, does not matter unless `expected` asks for exact text.',
@@ -76,10 +78,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 // What the app answered goes to the dashboard only: the verdict reaches coders, who must not see the hidden scenarios.
 async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
+  const cookies: Cookies = new Map();
   for (const scenario of scenarios) {
-    const observed = await send(address, scenario.request);
-    const outcome = await decide(scenario, observed, classifier);
-    emit('status', { event: 'scenario', behaviour: scenario.behaviour, outcome, request: scenario.request, expect: scenario.expect, observed }, feature);
+    const filled = { ...scenario, request: fillRequest(scenario.request, cookies) };
+    const observed = await send(address, filled.request);
+    if ('setCookie' in observed) captureCookies(observed.setCookie, cookies);
+    const outcome = await decide(filled, observed, classifier);
+    emit('status', { event: 'scenario', behaviour: scenario.behaviour, outcome, request: filled.request, expect: scenario.expect, observed }, feature);
     if (outcome !== 'pass') log('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome });
     results.push({ behaviour: scenario.behaviour, outcome });
   }
@@ -114,16 +119,24 @@ export function summarise(results: { behaviour: string; outcome: Outcome }[]) {
   return { verdict, passed: named('pass').length, failed, unsure };
 }
 
-async function send(address: string, request: Scenario['request']): Promise<Observed> {
+export async function send(address: string, request: Scenario['request']): Promise<Observed> {
   try {
+    // Following redirects would hide the 3xx that the scenario describes.
     const response = await fetch(`http://${address}${request.path}`, {
       method: request.method ?? 'GET',
       headers: request.headers,
-      body: request.body,
+      body: requestBody(request),
+      redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const body = (await response.text()).slice(0, MAX_BODY_CHARS);
-    return { status: response.status, contentType: response.headers.get('content-type') ?? '', body };
+    return {
+      status: response.status,
+      contentType: response.headers.get('content-type') ?? '',
+      location: response.headers.get('location') ?? '',
+      setCookie: response.headers.getSetCookie(),
+      body,
+    };
   } catch (error) {
     // fetch reports every network failure as "fetch failed"; the cause names it (ECONNREFUSED, timeout).
     const cause = error instanceof Error && error.cause ? `: ${String(error.cause)}` : '';
@@ -140,8 +153,34 @@ async function decide(scenario: Scenario, observed: Observed, classifier: Classi
   return outcomeOf(answer.probability);
 }
 
+const COOKIE_PLACEHOLDER = /\{\{cookie:([A-Za-z0-9_]+)\}\}/g;
+
+function fillCookies(text: string, cookies: Cookies): string {
+  return text.replace(COOKIE_PLACEHOLDER, (_, name: string) => cookies.get(name) ?? '');
+}
+
+export function fillRequest(request: Scenario['request'], cookies: Cookies): Scenario['request'] {
+  const headers = request.headers && Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, fillCookies(value, cookies)]));
+  return { ...request, path: fillCookies(request.path, cookies), headers };
+}
+
+export function captureCookies(setCookie: string[], cookies: Cookies): void {
+  for (const header of setCookie) {
+    const pair = header.split(';')[0];
+    const separator = pair.indexOf('=');
+    cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+  }
+}
+
+export function requestBody(request: Scenario['request']): string | Uint8Array<ArrayBuffer> | undefined {
+  if (request.bodyHex === undefined) return request.body;
+  const bytes = Buffer.from(request.bodyHex, 'hex');
+  const padding = Buffer.alloc(Math.max(0, (request.bodyLength ?? 0) - bytes.length));
+  return new Uint8Array(Buffer.concat([bytes, padding]));
+}
+
 // The classifier rejects text over its limit; the response body gives way, since the request and expectation are short.
-export function fittedResponse(scenario: Scenario, response: { status: number; contentType: string; body: string }) {
+export function fittedResponse<T extends { body: string }>(scenario: Scenario, response: T): T {
   const limit = CLASSIFIER_TEXT_BYTES - CLASSIFIER_FRAMING_BYTES;
   const sizeOf = (body: string) => Buffer.byteLength(JSON.stringify({ request: scenario.request, response: { ...response, body }, expected: scenario.expect }));
   let body = response.body;
