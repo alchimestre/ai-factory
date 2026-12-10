@@ -19,4 +19,4 @@ Drive the local factory from the repository root with `node deploy/local.ts $ARG
 
 Every agent logs one JSON line per event to `.factory/<name>/logs/<pod>.log` beside the factory file. While a run is in progress, answer progress questions from the `delivered`, `delivery failed` and `judged` events in `orchestrator-0.log`.
 
-Prerequisites: `npm ci`, a running Docker daemon, and `.env` holding the keys the factory file's `providerKeys` names.
+Prerequisites: `npm ci`, a running Docker daemon, and the keys the factory file's `providerKeys` names, in `.env` or the shell environment (`.env` wins).

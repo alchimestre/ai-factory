@@ -137,7 +137,8 @@ async function run(name: string): Promise<number> {
 }
 
 function agentProcesses(state: State): Process[] {
-  const keys = parseEnv(readFileSync(join(REPO_ROOT, '.env'), 'utf8'));
+  const envFile = join(REPO_ROOT, '.env');
+  const keys = { ...process.env, ...(existsSync(envFile) ? parseEnv(readFileSync(envFile, 'utf8')) : {}) };
   const specs = agentSpecs(config, addresses(state));
   return specs.flatMap((spec) => podsOf(spec).map((pod) => {
     const own = { ...common(state, pod), ...resolved([...providersEnv(config), ...spec.env], keys) };
@@ -204,7 +205,7 @@ function resolved(env: Env[], keys: Record<string, string | undefined>): Record<
   return Object.fromEntries(env.map((entry) => {
     if (!entry.secret) return [entry.name, entry.value];
     const key = keys[entry.name];
-    if (!key) throw new Error(`.env has no ${entry.name}`);
+    if (!key) throw new Error(`neither .env nor the shell sets ${entry.name}`);
     return [entry.name, key];
   }));
 }
