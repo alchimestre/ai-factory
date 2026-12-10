@@ -12,7 +12,7 @@ import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
-import { A2A_CONNECTION, DATA_DIR, TLS_DIR } from './service.ts';
+import { A2A_CONNECTION, agentOf, DATA_DIR, TLS_DIR } from './service.ts';
 import { grepChecked } from './grep.ts';
 import { tracked } from './telemetry.ts';
 
@@ -117,7 +117,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     replay: 'safe',
     execute: async () => attempt(async () => `${await git(WORK_DIR, ['status', '--short', '--branch'])}\n\n${await git(WORK_DIR, ['log', '--oneline', '-5'])}`),
   });
-  const askCoder = defineTool({
+  const askPeer = defineTool({
     name: 'ask_coder',
     description: 'Ask the coder working on another feature a question, such as the routes, data shapes or files it is '
       + 'building, and return its answer. It reads its own working copy to answer and cannot change anything. Takes a minute.',
@@ -202,7 +202,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
   const noteTools = notes ? [lookupNotes, draftNote] : [];
-  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askCoder, ...noteTools] });
+  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askPeer, ...noteTools] });
 }
 
 async function callIntegrator(integratorUrl: string, path: string, body: object): Promise<object> {
@@ -231,11 +231,6 @@ export function askAgent(url: string, messageId: string, text: string, what: str
     const result = isTask(response) ? await waitForTask(client, response.id) : response;
     return textOf(result);
   });
-}
-
-// A cluster addresses agents as <pod name>.<service>; locally every agent is localhost.
-export function agentOf(url: string): string {
-  return new URL(url).hostname.split('.')[0];
 }
 
 const A2A_TEXT_BYTES = 8_192;

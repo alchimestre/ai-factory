@@ -2,7 +2,6 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 Object.assign(process.env, {
-  LAUNCHER_TEST: '1',
   FACTORY_NAME: 't',
   ORCHESTRATOR: 'orchestrator',
   OBSERVERS: 'obs',
@@ -12,22 +11,27 @@ Object.assign(process.env, {
   BUILD_COMMAND: 'true',
   RUN_COMMAND: 'true',
 });
-const { sandboxes, deps, start, destroy } = (await import('./docker.ts')).testing;
+const { sandboxes, start, destroy: destroyWith } = (await import('./docker.ts')).testing;
 
 type Exit = { code: number; output: string };
 const ok: Exit = { code: 0, output: '' };
 const RETRY_MS = 30_000;
 const TTL_MS = 7_200_000;
 let calls: string[][] = [];
+// The fakes the module under test is given in place of docker and git.
+let deps: { docker: (args: string[]) => Promise<Exit>; archive: () => { stdout: null; exit: Promise<Exit> } };
+const destroy = (id: string) => destroyWith(id, deps);
 
 type Handler = (args: string[]) => Exit | Promise<Exit> | undefined;
 function stub(handler: Handler): void {
   calls = [];
-  deps.docker = async (args) => {
-    calls.push(args);
-    return (await handler(args)) ?? ok;
+  deps = {
+    docker: async (args) => {
+      calls.push(args);
+      return (await handler(args)) ?? ok;
+    },
+    archive: () => ({ stdout: null, exit: Promise.resolve(ok) }),
   };
-  deps.archive = () => ({ stdout: null, exit: Promise.resolve(ok) });
 }
 
 async function until(condition: () => boolean): Promise<void> {
@@ -36,7 +40,7 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 function begin(letter: string): string {
-  const [, body] = start(letter.repeat(40), 'obs');
+  const [, body] = start(letter.repeat(40), 'obs', deps);
   return (body as { id: string }).id;
 }
 

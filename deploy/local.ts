@@ -11,6 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { parse } from 'yaml';
+import { LOCAL_PORTS_ENV } from '../agent/service.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
 import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
@@ -218,6 +219,7 @@ function common(state: State, pod: string): Record<string, string> {
     EXTENSIONS_DIR: join(home, 'extensions'),
     FACTORY_TOKEN: state.token,
     LISTEN_PORT: String(state.ports[pod]),
+    [LOCAL_PORTS_ENV]: JSON.stringify(state.ports),
   };
 }
 

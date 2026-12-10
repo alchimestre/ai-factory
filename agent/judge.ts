@@ -7,7 +7,7 @@ import type { Api, ClassifierApi, ClassifierModel, ClassifierQuestion, Model, Th
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { recordLlm, tracked, usageOf } from './telemetry.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveCallers, DATA_DIR } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, agentOf, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
 const SCENARIO_DIR = `${DATA_DIR}/scenarios`;
@@ -59,20 +59,27 @@ function main(): void {
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, scenariosUrl: string, classifier: Classifier) {
   if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts only' });
-  const { feature, address } = JSON.parse(await readBody(request)) as { feature?: string; address?: string };
+  const { feature, address } = await readJson<{ feature: string; address: string }>(request);
   if (!feature || !FEATURE_PATTERN.test(feature)) return reply(response, HTTP_BAD_REQUEST, { error: `feature must match ${FEATURE_PATTERN.source}` });
   if (!address || !sandboxAddress().test(address)) return reply(response, HTTP_BAD_REQUEST, { error: 'address must be a sandbox address' });
   try {
     const scenarios = await loadScenarios(scenariosUrl, feature);
     if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for feature ${feature}` });
     await waitReachable(address);
-    const verdict = await tracked(address.split('.')[0], feature, () => judgeScenarios(feature, scenarios, address, classifier));
+    const verdict = await tracked(agentOf(`http://${address}`), feature, () => judgeScenarios(feature, scenarios, address, classifier));
     log('verdict', { caller, feature, address, ...verdict });
     reply(response, HTTP_OK, verdict);
   } catch (error) {
     log('judging failed', { feature, error: String(error) });
-    reply(response, HTTP_UNPROCESSABLE, { error: String(error) });
+    reply(response, HTTP_UNPROCESSABLE, errorReply(error));
   }
+}
+
+// A classifier failure is told apart from every other judge failure by `kind`, not by its message text.
+export class ClassifierError extends Error {}
+
+export function errorReply(error: unknown): { error: string; kind?: 'classifier' } {
+  return error instanceof ClassifierError ? { error: String(error), kind: 'classifier' } : { error: String(error) };
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
@@ -170,7 +177,7 @@ async function classifyOutcome(classifier: ClassifierModel<ClassifierApi>, state
   const result = await models.classify(classifier, { state: state as never, questions: { shows: QUESTION } });
   recordLlm({ role: 'judge', provider: result.provider, model: result.model, stopReason: result.stopReason, durationMs: Date.now() - started, ...usageOf(result.usage) });
   const answer = result.answers.shows;
-  if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
+  if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new ClassifierError(`classifier: ${result.errorMessage ?? result.stopReason}`);
   return outcomeOf(answer.probability);
 }
 
@@ -202,7 +209,7 @@ async function chatVerdict({ chat, reasoning }: { chat: Model<Api>; reasoning?: 
   const started = Date.now();
   const answer = await models.completeSimple(chat, { systemPrompt, messages: [{ role: 'user', content: JSON.stringify(state), timestamp: started }] }, { reasoning });
   recordLlm({ role: 'judge', provider: chat.provider, model: chat.id, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) });
-  if (answer.stopReason !== 'stop') throw new Error(`classifier: ${answer.errorMessage ?? answer.stopReason}`);
+  if (answer.stopReason !== 'stop') throw new ClassifierError(`classifier: ${answer.errorMessage ?? answer.stopReason}`);
   const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('').trim().toLowerCase();
   if (text.startsWith('yes')) return 'pass';
   if (text.startsWith('no')) return 'fail';

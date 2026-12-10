@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import type { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  callerName, createServer, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readBody, reply, required,
+  callerName, createServer, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
   APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus,
@@ -30,11 +30,9 @@ type LocalSandbox = Sandbox & { failureLog?: string; port?: number; teardown?: P
 type Exit = { code: number; output: string };
 type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable };
 type Archive = { stdout: Readable | null; exit: Promise<Exit> };
-// The seam tests replace: the docker command runner and the git archive of a commit.
-const deps = {
-  docker: (args: string[], options?: DockerOptions): Promise<Exit> => runDocker(args, options),
-  archive: (sha: string): Archive => gitArchive(sha),
-};
+// The side effects: the docker command runner and the git archive of a commit. Functions take them as a parameter, defaulting to the real ones; tests pass fakes.
+export type Deps = { docker: (args: string[], options?: DockerOptions) => Promise<Exit>; archive: (sha: string) => Archive };
+const realDeps: Deps = { docker: runDocker, archive: gitArchive };
 
 const factory = required('FACTORY_NAME');
 const config = {
@@ -55,12 +53,12 @@ const config = {
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
 
-export const testing = { sandboxes, deps, start, destroy };
-if (!process.env.LAUNCHER_TEST) {
+export const testing = { sandboxes, start, destroy };
+if (import.meta.main) {
   await removeLeftovers();
-  const server = createServer((request, response) => void handle(request, response));
+  const server = createServer((request, response) => handle(request, response));
   listen(server, CONTROL_PORT, () => log('started', { orchestrator: config.orchestrator }));
-  process.on('SIGTERM', () => void Promise.allSettled([...sandboxes.keys()].map(destroy)).then(() => process.exit(0)));
+  process.on('SIGTERM', () => void Promise.allSettled([...sandboxes.keys()].map((id) => destroy(id))).then(() => process.exit(0)));
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -69,7 +67,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   const [, collection, id] = new URL(request.url ?? '/', 'http://launcher').pathname.split('/');
   if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
   if (request.method === 'POST' && !id) {
-    const { sha, observer } = JSON.parse(await readBody(request)) as { sha?: string; observer?: string };
+    const { sha, observer } = await readJson<{ sha: string; observer: string }>(request);
     const [status, body] = start(sha, observer);
     return reply(response, status, body);
   }
@@ -87,7 +85,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   reply(response, HTTP_METHOD_NOT_ALLOWED, { error: 'method not allowed' });
 }
 
-function start(sha: string | undefined, observer: string | undefined): [number, object] {
+function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps): [number, object] {
   if (!sha || !SHA_PATTERN.test(sha)) return [HTTP_BAD_REQUEST, { error: 'sha must be a full 40-character commit id' }];
   if (!observer || !config.observers.has(observer)) return [HTTP_BAD_REQUEST, { error: `observer ${observer} is not allowed` }];
   const id = sandboxId(sha, observer);
@@ -96,9 +94,9 @@ function start(sha: string | undefined, observer: string | undefined): [number, 
   const ttlMs = config.ttlSeconds * MS_PER_SECOND;
   const sandbox: LocalSandbox = { id, sha, observer, expiresAt: Date.now() + ttlMs };
   sandboxes.set(id, sandbox);
-  armExpiry(sandbox, ttlMs);
+  armExpiry(sandbox, ttlMs, deps);
   log('sandbox requested', { id, sha, observer });
-  void prepare(sandbox).catch((error: Error) => {
+  void prepare(sandbox, deps).catch((error: Error) => {
     log('sandbox step failed', { id, error: error.message });
     Object.assign(sandbox, { run: 'failed', failureLog: error.message });
   });
@@ -111,54 +109,54 @@ function describe(sandbox: LocalSandbox) {
 }
 
 // A failed destroy leaves the sandbox in the map, so the timer fires again until every removal has succeeded.
-function armExpiry(sandbox: LocalSandbox, delayMs: number): void {
+function armExpiry(sandbox: LocalSandbox, delayMs: number, deps: Deps): void {
   setTimeout(() => {
     if (sandboxes.get(sandbox.id) !== sandbox) return;
-    destroy(sandbox.id).catch((error: Error) => {
+    destroy(sandbox.id, deps).catch((error: Error) => {
       log('sandbox removal failed', { id: sandbox.id, error: error.message });
-      armExpiry(sandbox, RETRY_TEARDOWN_MS);
+      armExpiry(sandbox, RETRY_TEARDOWN_MS, deps);
     });
   }, delayMs).unref();
 }
 
 // After a docker call returns: a deleted sandbox stops here, and whatever that call created is removed.
-async function cancelled(sandbox: LocalSandbox): Promise<boolean> {
+async function cancelled(sandbox: LocalSandbox, deps: Deps): Promise<boolean> {
   if (!sandbox.deleting) return false;
   await sandbox.teardown?.catch(() => undefined);
   try {
-    await teardown(sandbox);
+    await teardown(sandbox, deps);
   } catch (error) {
     log('sandbox removal failed', { id: sandbox.id, error: (error as Error).message });
     if (!sandboxes.has(sandbox.id)) {
       sandboxes.set(sandbox.id, sandbox);
-      armExpiry(sandbox, RETRY_TEARDOWN_MS);
+      armExpiry(sandbox, RETRY_TEARDOWN_MS, deps);
     }
   }
   return true;
 }
 
-async function prepare(sandbox: LocalSandbox): Promise<void> {
+async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   sandbox.fetch = 'running';
-  const fetched = await fetchSource(sandbox);
-  if ((await cancelled(sandbox)) || !record(sandbox, 'fetch', fetched)) return;
+  const fetched = await fetchSource(sandbox, deps);
+  if ((await cancelled(sandbox, deps)) || !record(sandbox, 'fetch', fetched)) return;
   sandbox.build = 'running';
   const container = `${containerOf(sandbox)}-build`;
   // nocopy: Docker would otherwise copy the image's /work into an empty volume and hand its root back to root.
   const build = ['run', '--rm', ...sandboxArgs(container), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, config.buildImage, 'sh', '-c', buildScript(config)];
-  const built = await docker(build, { deadlineSeconds: config.buildDeadlineSeconds, container });
-  if ((await cancelled(sandbox)) || !record(sandbox, 'build', built)) return;
-  await startApp(sandbox);
+  const built = await deps.docker(build, { deadlineSeconds: config.buildDeadlineSeconds, container });
+  if ((await cancelled(sandbox, deps)) || !record(sandbox, 'build', built)) return;
+  await startApp(sandbox, deps);
 }
 
 // Extracts the commit as root, then hands the files to the uid that builds and runs them.
-async function fetchSource(sandbox: LocalSandbox): Promise<Exit> {
-  const created = await docker(['volume', 'create', '--label', config.label, volumeOf(sandbox)]);
+async function fetchSource(sandbox: LocalSandbox, deps: Deps): Promise<Exit> {
+  const created = await deps.docker(['volume', 'create', '--label', config.label, volumeOf(sandbox)]);
   if (sandbox.deleting || created.code !== 0) return created;
   const archive = deps.archive(sandbox.sha);
   const container = `${containerOf(sandbox)}-fetch`;
   const extract = `tar x -C ${WORK_DIR} && chown -R ${SANDBOX_UID}:${SANDBOX_UID} ${WORK_DIR}`;
   const args = ['run', '--rm', '--interactive', '--name', container, '--label', config.label, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.fetchImage, 'sh', '-c', extract];
-  const [archived, extracted] = await Promise.all([archive.exit, docker(args, { deadlineSeconds: FETCH_DEADLINE_SECONDS, container, input: archive.stdout ?? undefined })]);
+  const [archived, extracted] = await Promise.all([archive.exit, deps.docker(args, { deadlineSeconds: FETCH_DEADLINE_SECONDS, container, input: archive.stdout ?? undefined })]);
   return archived.code === 0 ? extracted : archived;
 }
 
@@ -170,30 +168,30 @@ function record(sandbox: LocalSandbox, phase: 'fetch' | 'build', exit: Exit): bo
 }
 
 // Published on loopback only: the judge reaches the app, other machines do not.
-async function startApp(sandbox: LocalSandbox): Promise<void> {
+async function startApp(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   sandbox.run = 'starting';
   const container = `${containerOf(sandbox)}-run`;
   const app = [
     'run', '--detach', ...sandboxArgs(container), '--env', `PORT=${APP_PORT}`, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:ro,nocopy`, '--tmpfs', '/tmp',
     '--publish', `${LOOPBACK}::${APP_PORT}`, config.runImage, 'sh', '-c', runScript(config),
   ];
-  const started = await docker(app);
-  if (await cancelled(sandbox)) return;
+  const started = await deps.docker(app);
+  if (await cancelled(sandbox, deps)) return;
   if (started.code !== 0) return void Object.assign(sandbox, { run: 'failed', failureLog: tail(started.output) });
-  const published = await docker(['port', container, String(APP_PORT)]);
-  if (await cancelled(sandbox)) return;
+  const published = await deps.docker(['port', container, String(APP_PORT)]);
+  if (await cancelled(sandbox, deps)) return;
   sandbox.port = Number(published.output.trim().split('\n')[0].split(':').at(-1));
-  await watchApp(sandbox, container);
+  await watchApp(sandbox, container, deps);
 }
 
-async function watchApp(sandbox: LocalSandbox, container: string): Promise<void> {
+async function watchApp(sandbox: LocalSandbox, container: string, deps: Deps): Promise<void> {
   while (!sandbox.deleting) {
-    const state = await docker(['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', container]);
+    const state = await deps.docker(['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', container]);
     const [running, exitCode] = state.output.trim().split(' ');
     if (state.code !== 0 || running === 'false') {
       const succeeded = state.code === 0 && exitCode === '0';
       sandbox.run = succeeded ? 'none' : 'failed';
-      if (!succeeded) sandbox.failureLog = tail((await docker(['logs', container])).output);
+      if (!succeeded) sandbox.failureLog = tail((await deps.docker(['logs', container])).output);
       return;
     }
     if (sandbox.port && (await answers(sandbox.port))) {
@@ -218,15 +216,15 @@ function answers(port: number): Promise<boolean> {
   return promise;
 }
 
-async function destroy(id: string): Promise<void> {
+async function destroy(id: string, deps: Deps = realDeps): Promise<void> {
   const sandbox = sandboxes.get(id);
-  if (sandbox) await teardown(sandbox);
+  if (sandbox) await teardown(sandbox, deps);
 }
 
 // A call while a teardown runs joins it; the sandbox leaves the map only once every removal has succeeded.
-function teardown(sandbox: LocalSandbox): Promise<void> {
+function teardown(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   sandbox.deleting = true;
-  sandbox.teardown ??= removeAll(sandbox)
+  sandbox.teardown ??= removeAll(sandbox, deps)
     .then(() => {
       if (sandboxes.get(sandbox.id) === sandbox) sandboxes.delete(sandbox.id);
       log('sandbox removed', { id: sandbox.id });
@@ -237,7 +235,7 @@ function teardown(sandbox: LocalSandbox): Promise<void> {
   return sandbox.teardown;
 }
 
-async function removeAll(sandbox: LocalSandbox): Promise<void> {
+async function removeAll(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   const name = containerOf(sandbox);
   const removals: [string[], RegExp][] = [
     ...['fetch', 'build', 'run'].map((phase): [string[], RegExp] => [['rm', '--force', `${name}-${phase}`], /No such container/i]),
@@ -245,19 +243,19 @@ async function removeAll(sandbox: LocalSandbox): Promise<void> {
   ];
   const errors: Error[] = [];
   for (const [args, gone] of removals) {
-    const result = await docker(args);
+    const result = await deps.docker(args);
     if (result.code !== 0 && !gone.test(result.output)) errors.push(new Error(tail(result.output).trim() || `docker ${args.join(' ')} exited ${result.code}`));
   }
   if (errors.length) throw errors[0];
 }
 
 // Sandboxes live in this process's memory, so containers left by an earlier run are orphans.
-async function removeLeftovers(): Promise<void> {
+async function removeLeftovers(deps: Deps = realDeps): Promise<void> {
   const filter = ['--filter', `label=${config.label}`];
-  const containers = (await docker(['ps', '--all', '--quiet', ...filter])).output.split(/\s+/).filter(Boolean);
-  if (containers.length) await docker(['rm', '--force', ...containers]);
-  const volumes = (await docker(['volume', 'ls', '--quiet', ...filter])).output.split(/\s+/).filter(Boolean);
-  if (volumes.length) await docker(['volume', 'rm', '--force', ...volumes]);
+  const containers = (await deps.docker(['ps', '--all', '--quiet', ...filter])).output.split(/\s+/).filter(Boolean);
+  if (containers.length) await deps.docker(['rm', '--force', ...containers]);
+  const volumes = (await deps.docker(['volume', 'ls', '--quiet', ...filter])).output.split(/\s+/).filter(Boolean);
+  if (volumes.length) await deps.docker(['volume', 'rm', '--force', ...volumes]);
 }
 
 function sandboxArgs(container: string): string[] {
@@ -265,21 +263,17 @@ function sandboxArgs(container: string): string[] {
   return ['--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...config.limits, '--workdir', WORK_DIR, ...env];
 }
 
-// A shell as PID 1 ignores SIGTERM, so a phase past its deadline is removed rather than signalled.
-function docker(args: string[], options?: DockerOptions): Promise<Exit> {
-  return deps.docker(args, options);
-}
-
 function gitArchive(sha: string): Archive {
   const child = spawn('git', ['-C', config.codeRepo, 'archive', '--format=tar', sha], { stdio: ['ignore', 'pipe', 'pipe'] });
   return { stdout: child.stdout, exit: exitOf(child, [child.stderr]) };
 }
 
+// A shell as PID 1 ignores SIGTERM, so a phase past its deadline is removed rather than signalled.
 function runDocker(args: string[], { deadlineSeconds, container, input }: DockerOptions = {}): Promise<Exit> {
   const child = spawn('docker', args, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   if (input && child.stdin) input.pipe(child.stdin);
   const deadline = deadlineSeconds && container
-    ? setTimeout(() => void docker(['rm', '--force', container]), deadlineSeconds * MS_PER_SECOND)
+    ? setTimeout(() => void runDocker(['rm', '--force', container]), deadlineSeconds * MS_PER_SECOND)
     : undefined;
   return exitOf(child, [child.stdout, child.stderr]).finally(() => clearTimeout(deadline));
 }

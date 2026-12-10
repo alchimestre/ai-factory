@@ -12,7 +12,7 @@ function tippedFactory(replies: string[], tips: (string | null | Error)[]) {
   const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:60365'])), ...NO_PEERS }, 'run', () => {});
   const checked: string[] = [];
   Object.assign(factory, {
-    askCoder: async () => replies.shift(),
+    ask: async () => replies.shift(),
     tip: async (branch: string) => {
       if (branch === 'integration') return INTEGRATION_HEAD;
       const tip = tips.shift();
@@ -87,7 +87,7 @@ test('a failed round goes back to the same coder with the feedback, on its own b
   const asked: { url: string; text: string }[] = [];
   const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-0/greet' }];
   Object.assign(factory, {
-    askCoder: async (url: string, _messageId: string, text: string) => {
+    ask: async (url: string, _messageId: string, text: string) => {
       asked.push({ url, text });
       return 'Pushed.';
     },
@@ -200,7 +200,7 @@ test('a merge the integrator fails on is a factory error: it throws and sends th
     call: async () => {
       throw new Error('integrator replied 500: refusing to merge unrelated histories');
     },
-    askCoder: async (_url: string, _messageId: string, text: string) => {
+    ask: async (_url: string, _messageId: string, text: string) => {
       asked.push(text);
       return '';
     },
@@ -214,7 +214,7 @@ test('a rework delivery sends the coder back to the earlier branch with the feed
   const factory = new Factory({ coders: new CoderPool([{ name: 'coder-2', url: 'https://coder-2.coder.agents.svc:8443' }]), ...NO_PEERS }, 'run', () => {});
   const asked: string[] = [];
   Object.assign(factory, {
-    askCoder: async (_url: string, _messageId: string, text: string) => {
+    ask: async (_url: string, _messageId: string, text: string) => {
       asked.push(text);
       return 'Pushed.';
     },
@@ -270,8 +270,17 @@ function rebuildingFactory(judgements: (() => unknown)[]) {
 }
 
 const CLASSIFIER_FAILURE = () => {
-  throw new Error('http://judge/verdicts replied 422: classifier: overloaded');
+  throw Object.assign(new Error('http://judge/verdicts replied 422: classifier: overloaded'), { reply: { error: 'classifier: overloaded', kind: 'classifier' } });
 };
+
+test('the same message text without kind is not a classifier error, thrown or in a verdict', async () => {
+  const thrown = rebuildingFactory([() => { throw Object.assign(new Error('replied 422: classifier: overloaded'), { reply: { error: 'classifier: overloaded' } }); }]);
+  await assert.rejects(thrown.check(), /classifier: overloaded/);
+  assert.deepEqual(thrown.built, [NEW_SHA]);
+  const inVerdict = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'classifier: overloaded' })]);
+  assert.match(JSON.stringify(await inVerdict.check()), /could not check/);
+  assert.deepEqual(inVerdict.built, [NEW_SHA]);
+});
 
 test('a classifier error rebuilds the same commit once and the re-judged pass delivers', async () => {
   const { built, check } = rebuildingFactory([CLASSIFIER_FAILURE, () => PASS]);
@@ -304,7 +313,7 @@ test('an error that merely mentions the classifier is not rebuilt, whether throw
 });
 
 test('a classifier error in a verdict is rebuilt like a thrown one', async () => {
-  const error = { verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'classifier: overloaded' };
+  const error = { verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'classifier: overloaded', kind: 'classifier' };
   const { built, check } = rebuildingFactory([() => error, () => PASS]);
   assert.ok('passed' in ((await check()) as object));
   assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
@@ -324,7 +333,7 @@ test('a classifier error costs no coder message and no round, and the rebuild is
   const judgements = [CLASSIFIER_FAILURE, () => PASS];
   const built: string[] = [];
   Object.assign(factory, {
-    askCoder: async (_url: string, _id: string, text: string) => {
+    ask: async (_url: string, _id: string, text: string) => {
       asked.push(text);
       return 'Pushed.';
     },

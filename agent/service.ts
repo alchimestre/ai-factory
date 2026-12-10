@@ -14,6 +14,31 @@ export const HTTP_OK = 200;
 export const HTTP_BAD_REQUEST = 400;
 export const HTTP_FORBIDDEN = 403;
 export const HTTP_NOT_FOUND = 404;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
+const HTTP_INTERNAL_ERROR = 500;
+export const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+// What a handler throws for a request it refuses as malformed: missing or invalid fields, a body that is not JSON.
+export class BadRequest extends Error {}
+
+class BodyTooLarge extends Error {
+  constructor() {
+    super('request body too large');
+  }
+}
+
+// deploy/local.ts gives each local agent a free port and tells every agent the assignment, as JSON {pod: port}, in this variable.
+export const LOCAL_PORTS_ENV = 'LOCAL_PORTS';
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+// The agent a URL addresses: a cluster URL is <pod name>.<service>...; a local one is a loopback port, named by LOCAL_PORTS_ENV.
+export function agentOf(url: string): string {
+  const { hostname, port } = new URL(url);
+  if (!LOCAL_HOSTS.has(hostname)) return hostname.split('.')[0];
+  const ports = JSON.parse(process.env[LOCAL_PORTS_ENV] ?? '{}') as Record<string, number>;
+  const pod = Object.entries(ports).find(([, assigned]) => assigned === Number(port));
+  return pod ? pod[0] : port ? `local-${port}` : 'local';
+}
 
 // Set by the local binding: plain HTTP on loopback, the caller named in a header and proven by this shared token.
 const FACTORY_TOKEN = process.env.FACTORY_TOKEN ?? '';
@@ -34,16 +59,22 @@ export function serveCallers(port: number, callerRoles: string[], handler: Handl
   const server = createServer((request, response) => {
     const caller = callerName(request) ?? 'unknown';
     if (!callers.some((pattern) => pattern.test(caller))) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
-    void handler(request, response, caller).catch((error) => reply(response, HTTP_BAD_REQUEST, { error: String(error) }));
+    return handler(request, response, caller);
   });
   listen(server, port, onStart);
   process.on('SIGTERM', () => server.close(() => process.exit(0)));
 }
 
-// mTLS in a cluster; plain HTTP under the local binding.
+// mTLS in a cluster; plain HTTP under the local binding. A handler that throws or rejects gets 400 (BadRequest, invalid JSON),
+// 413 (body over the limit) or 500, unless its response has already started.
 export function createServer(handler: RequestListener): http.Server {
-  if (FACTORY_TOKEN) return http.createServer(handler);
-  const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, handler);
+  const guarded: RequestListener = (request, response) => {
+    // Refused before the handler runs, so a route that never reads its body still answers 413.
+    if (Number(request.headers['content-length']) > MAX_BODY_BYTES) return fail(response, new BodyTooLarge());
+    void (async () => handler(request, response))().catch((error) => fail(response, error));
+  };
+  if (FACTORY_TOKEN) return http.createServer(guarded);
+  const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, guarded);
   setInterval(() => server.setSecureContext(tlsOptions()), TLS_RELOAD_INTERVAL_MS);
   return server;
 }
@@ -79,13 +110,51 @@ export function useFactoryIdentity(caller: string, options: Agent.Options = {}):
   setInterval(presentCertificate, TLS_RELOAD_INTERVAL_MS).unref();
 }
 
+// Rejects with a 413 once the body is over MAX_BODY_BYTES: at once when Content-Length says so, else when the bytes received do.
 export function readBody(request: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (Number(request.headers['content-length']) > MAX_BODY_BYTES) return reject(new BodyTooLarge());
     const chunks: Buffer[] = [];
-    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let received = 0;
+    const onData = (chunk: Buffer) => {
+      received += chunk.length;
+      if (received > MAX_BODY_BYTES) {
+        request.off('data', onData);
+        request.pause();
+        chunks.length = 0;
+        return reject(new BodyTooLarge());
+      }
+      chunks.push(chunk);
+    };
+    request.on('data', onData);
     request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     request.on('error', reject);
   });
+}
+
+// The body as a JSON object; anything else, an empty body included, is a BadRequest.
+export async function readJson<T extends object>(request: IncomingMessage): Promise<Partial<T>> {
+  let value: unknown;
+  try {
+    value = JSON.parse(await readBody(request));
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new BadRequest('request body is not valid JSON');
+    throw error;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new BadRequest('request body must be a JSON object');
+  return value as Partial<T>;
+}
+
+function fail(response: ServerResponse, error: unknown): void {
+  if (response.headersSent || response.writableEnded) return console.error(error);
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof BodyTooLarge) {
+    // Closing after the reply stops the client's remaining bytes from being read.
+    response.setHeader('Connection', 'close');
+    return reply(response, HTTP_PAYLOAD_TOO_LARGE, { error: message });
+  }
+  const malformed = error instanceof BadRequest || error instanceof SyntaxError;
+  reply(response, malformed ? HTTP_BAD_REQUEST : HTTP_INTERNAL_ERROR, { error: message });
 }
 
 export function reply(response: ServerResponse, status: number, body: object): void {

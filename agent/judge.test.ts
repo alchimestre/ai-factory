@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { captureCookies, decide, fillRequest, fittedResponse, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, retryClassifier, send, summarise } from './judge.ts';
+import { ClassifierError, captureCookies, decide, errorReply, fillRequest, fittedResponse, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, retryClassifier, send, summarise } from './judge.ts';
 
 const HTTP_FOUND = 302;
 
@@ -108,6 +108,16 @@ test('a classifier that keeps failing makes decide throw after waits of 1000 the
   const observed = { status: 200, contentType: 'text/plain', location: '', setCookie: [], body: 'Hello' };
   await assert.rejects(decide(SCENARIO, observed, BROKEN_CLASSIFIER, async (ms) => { waits.push(ms); }));
   assert.deepEqual(waits, [1000, 2000]);
+});
+
+test('an error reply for a classifier error carries kind classifier', () => {
+  assert.deepEqual(errorReply(new ClassifierError('classifier: overloaded')), { error: 'Error: classifier: overloaded', kind: 'classifier' });
+});
+
+test('an error reply for any other error has no kind, even when its text says classifier', () => {
+  const reply = errorReply(new Error('classifier: overloaded'));
+  assert.equal('kind' in reply, false);
+  assert.equal(reply.error, 'Error: classifier: overloaded');
 });
 
 test('a failed request is a fail without any classifier call or wait', async () => {

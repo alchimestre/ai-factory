@@ -4,7 +4,7 @@ import { askModel } from './advisor.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/review`;
@@ -33,8 +33,9 @@ function main(): void {
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, model: ModelSpec, instructions: string) {
   if (request.method !== 'POST' || request.url !== '/reviews') return reply(response, HTTP_NOT_FOUND, { error: 'POST /reviews only' });
-  const { feature = '', brief = '', sha = '', previous, notes = {} } = JSON.parse(await readBody(request)) as Partial<ReviewRequest>;
-  if (!FEATURE_PATTERN.test(feature) || !brief || !SHA_PATTERN.test(sha)) {
+  const { feature = '', brief = '', sha = '', previous, notes = {} } = await readJson<ReviewRequest>(request);
+  const notesValid = typeof notes === 'object' && notes !== null && !Array.isArray(notes) && Object.values(notes).every(Array.isArray);
+  if (!FEATURE_PATTERN.test(feature) || !brief || !SHA_PATTERN.test(sha) || !notesValid) {
     return reply(response, HTTP_BAD_REQUEST, { error: 'needs feature, brief and a full sha' });
   }
   const diff = await serialized(() => diffOf(repo, sha));

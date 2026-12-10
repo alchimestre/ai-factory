@@ -94,6 +94,10 @@
   <text x="700" y="473" text-anchor="middle" class="muted">merges onto integration</text>
   <path d="M780,458 L800,458" class="line" marker-end="url(#a)"/>
 
+  <path d="M640,285 L640,430" class="call" marker-end="url(#c)"/><text x="636" y="345" text-anchor="end" class="edge">lookup_notes</text>
+  <path d="M720,285 L720,430" class="call" marker-end="url(#c)"/><text x="726" y="345" class="edge">draft_note</text>
+  <path d="M290,106 L290,400 L660,400 L660,430" class="call" marker-end="url(#c)"/><text x="580" y="394" text-anchor="middle" class="edge">/notes</text>
+
   <path d="M340,486 L340,520 L900,520 L900,486" class="line" marker-end="url(#a)"/>
   <path d="M540,486 L540,520" class="line"/>
   <text x="620" y="536" class="edge">judge reads scenarios, reviewer reads the diff</text>
@@ -103,6 +107,14 @@
   <text x="100" y="603" text-anchor="middle" class="muted">build, npm test, run app</text>
   <path d="M100,486 L100,560" class="line" marker-end="url(#a)"/>
   <path d="M260,486 L260,588 L180,588" class="line" marker-end="url(#a)"/><text x="268" y="575" class="edge">scenarios over HTTP</text>
+
+  <rect x="420" y="560" width="160" height="56" rx="8" class="llm"/>
+  <text x="500" y="585" text-anchor="middle" font-weight="600">Note reviewer</text>
+  <text x="500" y="603" text-anchor="middle" class="muted">checks drafted notes</text>
+
+  <rect x="20" y="626" width="160" height="46" rx="8" class="box"/>
+  <text x="100" y="646" text-anchor="middle" font-weight="600">Local launcher</text>
+  <text x="100" y="662" text-anchor="middle" class="muted">launcher/docker.ts</text>
 
   <rect x="620" y="610" width="320" height="56" rx="8" class="box"/>
   <text x="780" y="635" text-anchor="middle" font-weight="600">Factories view</text>

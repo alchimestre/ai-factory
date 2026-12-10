@@ -9,6 +9,7 @@ import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a
 import { advisorExtension } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
 import { coderEnv, coderExtension } from './coder.ts';
+import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { CoderPool, codersOf, orchestratorExtension } from './orchestrator.ts';
@@ -96,12 +97,20 @@ function callerOf(request: IncomingMessage): string | undefined {
   return undefined;
 }
 
-async function conversationFor(identity: Identity, request: { reason: 'send' | 'adopt' }) {
+// A coder keeps one conversation per feature for the orchestrator; peer questions always start fresh.
+const featureConversations = new Map<string, Awaited<ReturnType<typeof harness.createConversation>>>();
+
+async function conversationFor(identity: Identity, request: { reason: 'send' | 'adopt'; message?: IncomingA2AMessage }) {
   if (request.reason === 'adopt') return root;
-  log('conversation', { caller: identity.userId });
   const fromPeer = isCoder && /^coder-\d+$/.test(identity.userId);
+  const key = isCoder ? conversationKey(identity.userId, request.message) : undefined;
+  log('conversation', { caller: identity.userId, key });
+  const kept = key && resumable(key) ? featureConversations.get(key) : undefined;
+  if (kept) return kept;
   const base = fromPeer ? peerAgent : agent;
-  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: base }, context);
+  const created = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: base }, context);
+  if (key && resumable(key)) featureConversations.set(key, created);
+  return created;
 }
 
 function agentCard(): AgentCard {

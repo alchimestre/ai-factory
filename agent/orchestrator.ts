@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
+import { agentOf } from './service.ts';
 import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
@@ -30,7 +31,7 @@ export type Peers = {
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
 type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string; expiresAt: number };
-type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
+type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string; kind?: string };
 type Report = (event: string, fields: object) => void;
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
@@ -143,6 +144,8 @@ export class Factory {
   private readonly runId: string;
   private readonly report: Report;
   private blockingReview?: string;
+  // The call to a coder; a field so tests can replace it.
+  private ask = askAgent;
 
   constructor(peers: Peers, runId: string, report: Report) {
     this.peers = peers;
@@ -165,7 +168,7 @@ export class Factory {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
-      const reply = await this.askCoder(coder.url, `${this.runId}-${round}`, request, feature);
+      const reply = await this.ask(coder.url, `${this.runId}-${round}`, request, feature);
       const sha = await this.tip(branch);
       this.report('coded', { feature, round, sha, coder: coder.name });
       if (!sha || sha === lastDelivered) {
@@ -224,9 +227,9 @@ export class Factory {
     try {
       const verdict = await this.askJudge(feature, address);
       this.report('judged', { feature, sha, ...verdict, ...(rebuild ? { rebuild } : {}) });
-      return { verdict, failed: isClassifierError(verdict.error ?? '') };
+      return { verdict, failed: verdict.kind === 'classifier' };
     } catch (error) {
-      if (!isClassifierError(String(error))) throw error;
+      if ((error as { reply?: { kind?: string } }).reply?.kind !== 'classifier') throw error;
       return { error, failed: true };
     }
   }
@@ -320,7 +323,7 @@ export class Factory {
 
   // One tracked call for the whole wait: the polls beneath it would log a line each second.
   private runSandbox(sha: string): Promise<Sandbox> {
-    return tracked(podOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha));
+    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha));
   }
 
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
@@ -342,10 +345,6 @@ export class Factory {
     return sandbox;
   }
 
-  private askCoder(coderUrl: string, messageId: string, text: string, feature: string): Promise<string> {
-    return askAgent(coderUrl, messageId, text, feature);
-  }
-
   // A failed teardown must never replace the round's result or error, so nothing escapes, not even from the log call.
   private async destroy(sandbox: Sandbox, timeoutMs = CALL_TIMEOUT_MS): Promise<void> {
     try {
@@ -364,24 +363,30 @@ export class Factory {
   }
 
   private call<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
-    return tracked(podOf(base), path.slice(1), () => this.request<T>(base, path, init));
+    return tracked(agentOf(base), path.slice(1), () => this.request<T>(base, path, init));
   }
 
   private async request<T = unknown>(base: string, path: string, init: RequestInit = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
     const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) {
-      const body = await response.text().then((text) => text.slice(0, 200), () => '<unreadable body>');
-      throw new Error(`${base + path} replied ${response.status}: ${body}`);
+      const text = await response.text().catch(() => undefined);
+      const body = text === undefined ? '<unreadable body>' : text.slice(0, 200);
+      const failure = new Error(`${base + path} replied ${response.status}: ${body}`);
+      throw Object.assign(failure, { reply: parsedReply(text) });
     }
     return (await response.json()) as T;
   }
 }
 
-// The judge's own classifier failure reads `classifier: …`, bare or inside its 422 reply; other errors that mention the word are not it.
-const CLASSIFIER_ERROR = /(?:^|replied 422:\s*(?:\{"error":")?)(?:Error: )?classifier: /;
 
-function isClassifierError(text: string): boolean {
-  return CLASSIFIER_ERROR.test(text);
+// The JSON body of an error reply, so a caller reads its fields instead of its text; anything else has none.
+function parsedReply(text: string | undefined): object | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text ?? '');
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export type Coder = { name: string; url: string };
@@ -435,10 +440,6 @@ function conflictRework(conflicted: string[]): { text: string; rework: string } 
   const files = conflicted.join(', ');
   const rework = `Your branch conflicts with integration in ${files}: other features changed them since you started. Call \`git_merge\` with integration, resolve every conflict so both sides keep working, and commit.`;
   return { text: `conflicts with integration in ${files}.`, rework };
-}
-
-function podOf(url: string): string {
-  return new URL(url).hostname.split('.')[0];
 }
 
 function outcome(text: string, isError = false): ToolExecutionResult {

@@ -5,6 +5,7 @@ factories/*
 !factories/example.yaml
 !factories/sovereign.yaml
 !factories/nemeton.yaml
+/factory.yaml
 projects/
 .truthiness
 .factory/

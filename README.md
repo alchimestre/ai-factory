@@ -18,6 +18,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches, promotes green candidates, and keeps the [notes](#notes) about the code on `integration` | Advisor's model, for notes only | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
+| Local launcher | Does the launcher's work locally: builds and starts a SHA in a Docker container on 127.0.0.1 | none | `launcher/docker.ts` |
 
 ## How a feature lands
 
@@ -67,7 +68,7 @@ A draft is checked by the advisor's model (`agent/note-reviewer.ts`) and publish
 
 ## Configure a factory
 
-Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Files other than the example are git-ignored.
+Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Every file in `factories/` other than `example.yaml`, `sovereign.yaml` and `nemeton.yaml`, and a `factory.yaml` at the repository root, is git-ignored.
 
 | Key | Meaning |
 |---|---|

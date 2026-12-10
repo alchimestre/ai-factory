@@ -35,6 +35,11 @@ test('a sandbox missing a required setting after every layer is refused', () => 
   assert.throws(() => mergeSandbox({ egress: 'open' }, [GO]), /fetchImage, runCommand, ttlSeconds/);
 });
 
+test('a sandbox without egress is accepted', () => {
+  const { egress, ...withoutEgress } = OWN;
+  assert.equal(mergeSandbox({ ...withoutEgress, buildCommand: 'npm test' }, []).egress, undefined);
+});
+
 test('an extension prompt is appended to its role, and a prompt for no role is refused', () => {
   assert.equal(promptsWith({ 'coder.md': 'Code.\n' }, [GO])['coder.md'], 'Code.\n\nWrite Go.\n');
   assert.throws(() => promptsWith({ 'planner.md': 'Plan.' }, [GO]), /prompts\/coder.md names no role/);

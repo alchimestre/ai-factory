@@ -4,7 +4,7 @@ import { parse, parseAllDocuments } from 'yaml';
 
 export type SandboxSettings = {
   runtimeClass?: string;
-  egress: 'cilium' | 'open';
+  egress?: 'cilium' | 'open';
   fetchImage: string;
   buildImage: string;
   runImage?: string;
@@ -26,7 +26,7 @@ export type Extension = {
 export type Namespaces = { agents: string; sandboxes: string };
 
 const EXTENSION_NAME = /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/;
-const REQUIRED_SANDBOX_KEYS = ['egress', 'fetchImage', 'buildImage', 'buildCommand', 'runCommand', 'ttlSeconds'] as const;
+const REQUIRED_SANDBOX_KEYS = ['fetchImage', 'buildImage', 'buildCommand', 'runCommand', 'ttlSeconds'] as const;
 
 // An extension directory: extension.yaml (name, sandbox), prompts/<role>.md, manifests/*.yaml, tools/*.ts.
 export function loadExtension(dir: string): Extension {
