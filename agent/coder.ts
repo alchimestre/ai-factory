@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type { Context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
@@ -13,6 +13,7 @@ import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { A2A_CONNECTION, DATA_DIR, TLS_DIR } from './service.ts';
+import { grepChecked } from './grep.ts';
 import { tracked } from './telemetry.ts';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
@@ -139,10 +140,28 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
   });
   const listFiles = defineTool({
     name: 'list_files',
-    description: 'List every file of the working copy, tracked or new, one path per line, relative to the repository root.',
-    parameters: obj({}),
+    description: 'List every file of the working copy, tracked or new, one path per line, relative to the repository root. '
+      + 'With `path`, list only the files under that directory, or that one file.',
+    parameters: obj({
+      path: opt(str({ description: 'Directory or file path, relative to the repository root' })),
+    }),
     replay: 'safe',
-    execute: async () => attempt(() => git(WORK_DIR, ['ls-files', '--cached', '--others', '--exclude-standard'])),
+    execute: async ({ path }, _api, context) => listFilesUnder((args) => git(WORK_DIR, args), coderEnv(), path, context),
+  });
+  const grep = defineTool({
+    name: 'grep',
+    description: 'Search file contents of the working copy (tracked and new files, not binary ones) with a regular expression. '
+      + 'Returns up to 200 `path:line:text` lines, each cut to 300 characters.',
+    parameters: obj({
+      pattern: str({ description: 'Regular expression, POSIX extended (git grep -E)' }),
+      path: opt(str({ description: 'Directory or file path, relative to the repository root' })),
+    }),
+    replay: 'safe',
+    execute: async ({ pattern, path }, _api, context) => {
+      const env = coderEnv();
+      const result = await grepChecked(env.cwd, pattern, path, (p) => resolveInWorkingCopy(p, context, env));
+      return result.isError ? failure(result.text) : { output: [{ type: 'text', text: result.text }] };
+    },
   });
   const deleteFile = defineTool({
     name: 'delete_file',
@@ -150,10 +169,11 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     parameters: obj({ path: str({ description: 'File path, relative to the repository root' }) }),
     replay: 'safe',
     execute: async ({ path }, _api, context) => {
-      const resolved = await coderEnv().absolutePath(path, context);
+      const env = coderEnv();
+      const resolved = await resolveInWorkingCopy(path, context, env);
       if (!resolved.ok) return failure(resolved.error.message);
       return attempt(async () => {
-        await rm(resolved.value, { force: true });
+        await rm(join(env.cwd, resolved.value), { force: true });
         return `Deleted ${path}.`;
       });
     },
@@ -182,7 +202,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
   const noteTools = notes ? [lookupNotes, draftNote] : [];
-  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, ...fileTools, commit, push, askCoder, ...noteTools] });
+  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askCoder, ...noteTools] });
 }
 
 async function callIntegrator(integratorUrl: string, path: string, body: object): Promise<object> {
@@ -246,6 +266,21 @@ export class WorkDirEnv extends NodeExecutionEnv {
     if (outsideWorkDir || insideGitDir) return err(new FileError('permission_denied', 'only files of the working copy, outside .git', path));
     return resolved;
   }
+}
+
+// The containment check of the file tools: a path relative to the repository root ("" for the root), or the refusal.
+export async function resolveInWorkingCopy(path: string, context: Context = BACKGROUND_CONTEXT, env: WorkDirEnv = coderEnv()): Promise<Result<string, FileError>> {
+  const resolved = await env.absolutePath(path, context);
+  if (!resolved.ok) return resolved;
+  return { ok: true, value: relative(env.cwd, resolved.value) };
+}
+
+// Paths go after `--` and are literal, so git reads them neither as options nor as globs or pathspec magic.
+export async function listFilesUnder(git: (args: string[]) => Promise<string>, env: WorkDirEnv, path: string | undefined, context: Context = BACKGROUND_CONTEXT): Promise<ToolExecutionResult> {
+  const resolved = await resolveInWorkingCopy(path ?? '', context, env);
+  if (!resolved.ok) return failure(resolved.error.message);
+  const filter = resolved.value === '' ? [] : ['--', resolved.value];
+  return attempt(() => git(['--literal-pathspecs', 'ls-files', '--cached', '--others', '--exclude-standard', ...filter]));
 }
 
 // A directory inside another repository is no repository of its own: git commands there would change the outer one.
