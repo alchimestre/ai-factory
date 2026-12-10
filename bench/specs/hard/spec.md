@@ -2,6 +2,8 @@
 
 Three independent HTTP services. Each feature is its own application. Node.js standard library only; tests with `node --test`.
 
+Layout: each service lives in its own directory named after its feature, with its own module, routes and tests; a service never edits another's directory. The root holds only `package.json`, whose `test` script runs every service's tests, and `server.js`, which mounts each service's routes on one server listening on `PORT`; adding a service adds one line to each.
+
 ## Features
 
 ### calc-{{RUN}}
