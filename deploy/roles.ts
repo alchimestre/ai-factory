@@ -15,6 +15,8 @@ export type FactoryConfig = {
   sandbox: Partial<SandboxSettings>;
   // Without `advisor`, no agent gets consult_advisor and notes are checked by the reviewer's model.
   roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role };
+  // `false`: no Truthiness notes; the integrator keeps no store and coders get no lookup_notes or draft_note.
+  notes?: boolean;
 };
 // `secret`: the value is the provider credential of that name, which the binding supplies.
 export type Env = { name: string; value: string; secret?: false } | { name: string; secret: true };
@@ -46,6 +48,8 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
   const noteChecker = roles.advisor ?? roles.reviewer;
   const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(config, roles.advisor)] : [];
+  const notesOff = config.notes === false ? [value('NOTES', 'off')] : [];
+  const noteReviewer = notesOff.length ? notesOff : [value('TRUTHINESS_REVIEWER', at.noteReviewer), value('LLM_LOG', at.llmLog), value('ADVISOR_MODEL', noteChecker.model), ...keyEnv(config, noteChecker)];
   return [
     {
       role: 'orchestrator',
@@ -62,10 +66,11 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         value('SANDBOX_OBSERVER', SANDBOX_OBSERVER),
         ...modelEnv(config, roles.orchestrator),
         ...advisor,
+        ...notesOff,
       ],
     },
     { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(config, roles.planner), ...advisor] },
-    { role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, integratorUrl, ...modelEnv(config, roles.coder)] },
+    { role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, integratorUrl, ...modelEnv(config, roles.coder), ...notesOff] },
     {
       role: 'judge',
       port: 'https',
@@ -77,7 +82,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
       role: 'integrator',
       port: 'https',
       script: 'agent/integrator.ts',
-      env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', at.noteReviewer), value('LLM_LOG', at.llmLog), value('ADVISOR_MODEL', noteChecker.model), ...keyEnv(config, noteChecker)],
+      env: [value('CALLERS', 'orchestrator,coder'), codeRepo, ...noteReviewer],
     },
   ];
 }

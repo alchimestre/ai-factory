@@ -32,10 +32,11 @@ if (import.meta.main) main();
 
 function main(): void {
   const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
-  const notes = notesIn(NOTES_DIR, podName);
+  const notes = process.env.NOTES === 'off' ? undefined : notesIn(NOTES_DIR, podName);
   mkdirSync(WORK_DIR, { recursive: true });
   serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => route(request, response, caller, repo, notes), () => {
-    log('started', { port: PORT });
+    log('started', { port: PORT, notes: Boolean(notes) });
+    if (!notes) return;
     serialized(async () => {
       const head = await gitIn(repo)(['rev-parse', await freshBase(repo)]);
       void inNotesQueue(() => refreshNotes(notes, repo.dir, head)).catch((error) => log('notes refresh failed', { error: String(error) }));
@@ -59,13 +60,16 @@ function inNotesQueue<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-function route(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes): Promise<void> {
-  if (request.url?.startsWith('/notes')) return inNotesQueue(() => handleNotes(request, response, caller, notes));
+function route(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes | undefined): Promise<void> {
+  if (request.url?.startsWith('/notes')) {
+    if (!notes) return Promise.resolve(reply(response, HTTP_NOT_FOUND, { error: 'this factory keeps no notes' }));
+    return inNotesQueue(() => handleNotes(request, response, caller, notes));
+  }
   if (!ORCHESTRATOR.test(caller)) return Promise.resolve(reply(response, HTTP_FORBIDDEN, { error: 'only the orchestrator merges and promotes' }));
   return serialized(() => handle(request, response, caller, repo, notes));
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes) {
+async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes | undefined) {
   const body = JSON.parse(await readBody(request)) as Partial<MergeRequest & { candidate: string }>;
   if (request.method === 'POST' && request.url === '/merges') {
     const { feature = '', branch = '', sha = '' } = body;
@@ -81,7 +85,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     const result = await promote(repo, body.candidate ?? '');
     log('promotion', { caller, candidate: body.candidate, ...result });
     reply(response, 'error' in result ? HTTP_CONFLICT : HTTP_OK, result);
-    if ('integration' in result) void inNotesQueue(() => refreshNotes(notes, repo.dir, result.integration)).catch((error) => log('notes refresh failed', { error: String(error) }));
+    if (notes && 'integration' in result) void inNotesQueue(() => refreshNotes(notes, repo.dir, result.integration)).catch((error) => log('notes refresh failed', { error: String(error) }));
     return;
   }
   reply(response, HTTP_NOT_FOUND, { error: 'POST /merges or POST /promotions only' });

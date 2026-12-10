@@ -77,6 +77,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
 | `providerKeys` | Secret key name holding each provider's credential |
+| `notes` | `false` turns Truthiness notes off: no store on the integrator, no `lookup_notes` or `draft_note` for coders, no notes for the planner or reviewer |
 | `providers.<id>.baseUrl` | OpenAI-compatible endpoint of a provider outside pi-ai's catalog, such as a llama.cpp server; a role uses it as `<id>/<model id>`, and `providerKeys.<id>` names its key; every request carries the factory's namespace in `X-Caller-Namespace` |
 | `providers.<id>.models` | Its models: `id`, `contextWindow`, `maxTokens`, optional `reasoning` |
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |

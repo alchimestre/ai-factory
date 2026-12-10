@@ -22,6 +22,8 @@ export type Peers = {
   judgeUrl: string;
   launcherUrl: string;
   observer: string;
+  // `false`: the factory keeps no notes, so planner and reviewer get none.
+  notes?: boolean;
 };
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
@@ -44,7 +46,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     replay: 'safe',
     execute: async ({ specification }, api) => {
       try {
-        return outcome(await askAgent(peers.plannerUrl, `${api.taskId}-plan`, specification + await notesIndex(peers.integratorUrl, report), 'plan'));
+        const notes = peers.notes === false ? '' : await notesIndex(peers.integratorUrl, report);
+        return outcome(await askAgent(peers.plannerUrl, `${api.taskId}-plan`, specification + notes, 'plan'));
       } catch (error) {
         report('planning failed', { error: String(error) });
         return outcome(`The planner failed: ${error}`, true);
@@ -196,7 +199,7 @@ export class Factory {
   // Runs once the behaviour checks pass; blocking findings go back to the coder like a failed scenario.
   // A re-review gets the last blocking findings, so it checks those instead of raising new ones each round.
   private async review(work: Work, sha: string, passed: string): Promise<{ outcome: string } | { feedback: string }> {
-    const notes = await this.call<{ notes?: Record<string, string[]> }>(this.peers.integratorUrl, '/notes').catch(() => ({ notes: undefined }));
+    const notes = this.peers.notes === false ? { notes: undefined } : await this.call<{ notes?: Record<string, string[]> }>(this.peers.integratorUrl, '/notes').catch(() => ({ notes: undefined }));
     const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha, previous: this.blockingReview, notes: notes.notes });
     const review = await this.call<Review>(this.peers.reviewerUrl, '/reviews', { method: 'POST', body });
     this.report('reviewed', { feature: work.feature, sha, ...review });

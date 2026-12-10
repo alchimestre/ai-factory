@@ -24,7 +24,7 @@ const GIT_MAX_OUTPUT_BYTES = 1_000_000;
 const AGENT_BRANCH = /^agents\/[a-z0-9-]+\/[a-z0-9-]+$/;
 const runFile = promisify(execFile);
 
-export function coderExtension(podName: string, repoUrl: string, coderUrls: string[], integratorUrl: string) {
+export function coderExtension(podName: string, repoUrl: string, coderUrls: string[], integratorUrl: string, notes: boolean) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
@@ -181,7 +181,8 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     execute: async ({ text, quotes }) => attempt(async () => JSON.stringify(await callIntegrator(integratorUrl, '/notes/drafts', { text, quotes }))),
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
-  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, ...fileTools, commit, push, askCoder, lookupNotes, draftNote] });
+  const noteTools = notes ? [lookupNotes, draftNote] : [];
+  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, ...fileTools, commit, push, askCoder, ...noteTools] });
 }
 
 async function callIntegrator(integratorUrl: string, path: string, body: object): Promise<object> {
