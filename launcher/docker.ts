@@ -100,7 +100,8 @@ async function prepare(sandbox: LocalSandbox): Promise<void> {
   if (!record(sandbox, 'fetch', await fetchSource(sandbox))) return;
   sandbox.build = 'running';
   const container = `${containerOf(sandbox)}-build`;
-  const build = ['run', '--rm', ...sandboxArgs(container), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.buildImage, 'sh', '-c', buildScript(config)];
+  // nocopy: Docker would otherwise copy the image's /work into an empty volume and hand its root back to root.
+  const build = ['run', '--rm', ...sandboxArgs(container), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, config.buildImage, 'sh', '-c', buildScript(config)];
   if (!record(sandbox, 'build', await docker(build, { deadlineSeconds: BUILD_DEADLINE_SECONDS, container }))) return;
   await startApp(sandbox);
 }
@@ -128,7 +129,7 @@ async function startApp(sandbox: LocalSandbox): Promise<void> {
   sandbox.run = 'starting';
   const container = `${containerOf(sandbox)}-run`;
   const app = [
-    'run', '--detach', ...sandboxArgs(container), '--env', `PORT=${APP_PORT}`, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:ro`, '--tmpfs', '/tmp',
+    'run', '--detach', ...sandboxArgs(container), '--env', `PORT=${APP_PORT}`, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:ro,nocopy`, '--tmpfs', '/tmp',
     '--publish', `${LOOPBACK}::${APP_PORT}`, config.runImage, 'sh', '-c', runScript(config),
   ];
   const started = await docker(app);

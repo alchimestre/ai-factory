@@ -165,6 +165,9 @@ function common(state: State, pod: string): Record<string, string> {
     PROMPT_DIR: join(home, 'prompts'),
     // Agent data sits inside this repository; without the ceiling, git in an agent's directory would act on it.
     GIT_CEILING_DIRECTORIES: join(home, 'agents'),
+    // The user's git config may sign commits or run hooks an agent cannot satisfy, which fails every agent commit.
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
     EXTENSIONS_DIR: join(home, 'extensions'),
     FACTORY_TOKEN: state.token,
     LISTEN_PORT: String(state.ports[pod]),
