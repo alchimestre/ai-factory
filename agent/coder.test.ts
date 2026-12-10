@@ -33,7 +33,7 @@ test('integration falls back to main until the integration branch exists', async
   const seed = join(root, 'seed');
   const clone = join(root, 'clone');
   const runIn = (dir: string) => (args: string[]) => runGit('test-coder', dir, args);
-  await runIn(root)(['init', '--bare', origin]);
+  await runIn(root)(['init', '--bare', '--initial-branch=main', origin]);
   await runIn(root)(['init', '--initial-branch=main', seed]);
   await runIn(seed)(['commit', '--allow-empty', '--message', 'init']);
   await runIn(seed)(['push', origin, 'HEAD:refs/heads/main']);
