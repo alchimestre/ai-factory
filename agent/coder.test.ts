@@ -7,6 +7,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { integrationBranch, listFilesUnder, resolveInWorkingCopy, runGit, WorkDirEnv } from './coder.ts';
 
+// A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
+process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
 const cwd = mkdtempSync(join(tmpdir(), 'work-'));
 const env = new WorkDirEnv({ cwd });
 const allowed = async (path: string) => (await env.absolutePath(path, BACKGROUND_CONTEXT)).ok;
