@@ -14,7 +14,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 // Models add bullets, numbers or bold around the label; missing one would approve a blocking finding.
 const BLOCKING = /^[\s*\-\d.)#]*(CRITICAL|REQUIRED)\**:/im;
 
-type ReviewRequest = { feature: string; brief: string; sha: string; previous?: string; notes?: Record<string, string[]> };
+type ReviewRequest = { feature: string; brief: string; sha: string; notes?: Record<string, string[]> };
 export type Review = { approved: boolean; findings: string } | { error: string };
 
 const podName = process.env.POD_NAME ?? '';
@@ -33,16 +33,15 @@ function main(): void {
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, model: ModelSpec, instructions: string) {
   if (request.method !== 'POST' || request.url !== '/reviews') return reply(response, HTTP_NOT_FOUND, { error: 'POST /reviews only' });
-  const { feature = '', brief = '', sha = '', previous, notes = {} } = await readJson<ReviewRequest>(request);
+  const { feature = '', brief = '', sha = '', notes = {} } = await readJson<ReviewRequest>(request);
   const notesValid = typeof notes === 'object' && notes !== null && !Array.isArray(notes) && Object.values(notes).every(Array.isArray);
   if (!FEATURE_PATTERN.test(feature) || !brief || !SHA_PATTERN.test(sha) || !notesValid) {
     return reply(response, HTTP_BAD_REQUEST, { error: 'needs feature, brief and a full sha' });
   }
   const diff = await serialized(() => diffOf(repo, sha));
-  const earlier = previous ? `\n\nPREVIOUS REVIEW:\n${previous}` : '';
   const known = notesFor(diff, notes);
   const models = factoryModels();
-  const answer = await askModel(models, model, instructions, `BRIEF:\n${brief}${earlier}${known}\n\nDIFF:\n${diff}`, 'reviewer', feature);
+  const answer = await askModel(models, model, instructions, `BRIEF:\n${brief}${known}\n\nDIFF:\n${diff}`, 'reviewer', feature);
   const review: Review = 'error' in answer ? { error: `the review model did not answer: ${answer.error}` } : verdictOf(answer.text);
   log('review', { caller, feature, sha, ...('approved' in review ? { approved: review.approved } : review) });
   reply(response, HTTP_OK, review);

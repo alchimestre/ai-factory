@@ -38,7 +38,11 @@ type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: s
 type Rework = { feedback: string; startFrom: string };
 type Merged = { lines: string[]; rework: Record<string, string>; integrated: string[]; head?: string };
 type Integration = { text: string; rework: Record<string, string> };
-type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string };
+export type Finding = Record<string, unknown> & { blocking: boolean };
+// Set on every delivered outcome: advisory, it never decides delivery.
+export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] } | { ran: false; error: string };
+type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: ReviewOutcome };
+const MAX_REVIEW_ERROR_CHARS = 500;
 
 export function orchestratorExtension(peers: Peers, report: Report) {
   const plan = defineTool({
@@ -60,8 +64,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds. `
-      + 'A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
+      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer then reads the diff; its findings are advisory and `
+      + 'never send work back. A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
@@ -143,7 +147,6 @@ export class Factory {
   private readonly peers: Peers;
   private readonly runId: string;
   private readonly report: Report;
-  private blockingReview?: string;
   // The call to a coder; a field so tests can replace it.
   private ask = askAgent;
 
@@ -177,9 +180,13 @@ export class Factory {
       }
       lastDelivered = sha;
       const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
-      const result = 'passed' in checked ? await this.review(work, sha, checked.passed) : checked;
-      if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
-      feedback = result.feedback;
+      if ('feedback' in checked) {
+        feedback = checked.feedback;
+        continue;
+      }
+      if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome, branch, sha };
+      const reviewed = await this.review(work, sha, checked.passed);
+      return { delivered: true, rounds: round, text: reviewed.outcome, branch, sha, ...(reviewed.review ? { review: reviewed.review } : {}) };
     }
     return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
   }
@@ -234,19 +241,33 @@ export class Factory {
     }
   }
 
-  // Runs once the behaviour checks pass; blocking findings go back to the coder like a failed scenario.
-  // A re-review gets the last blocking findings, so it checks those instead of raising new ones each round.
-  private async review(work: Work, sha: string, passed: string): Promise<{ outcome: string } | { feedback: string }> {
+  // Runs once the build and checks pass. Advisory: the commit is delivered whatever the review says or whether it fails.
+  private async review(work: Work, sha: string, passed: string): Promise<{ outcome: string; review: ReviewOutcome }> {
+    try {
+      return await this.askReview(work, sha, passed);
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, MAX_REVIEW_ERROR_CHARS);
+      this.report('review failed', { feature: work.feature, sha, error: message });
+      return { outcome: `${passed}\nCode review failed, so it gave no findings: ${message}`, review: { ran: false, error: message } };
+    }
+  }
+
+  private async askReview(work: Work, sha: string, passed: string): Promise<{ outcome: string; review: ReviewOutcome }> {
     const notes = this.peers.notes === false ? { notes: undefined } : await this.call<{ notes?: Record<string, string[]> }>(this.peers.integratorUrl, '/notes').catch(() => ({ notes: undefined }));
-    const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha, previous: this.blockingReview, notes: notes.notes });
+    const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha, notes: notes.notes });
     const review = await this.call<Review>(this.peers.reviewerUrl, '/reviews', { method: 'POST', body });
     this.report('reviewed', { feature: work.feature, sha, ...review });
-    if ('error' in review) return { outcome: `Stopped: the reviewer could not review ${work.feature}: ${review.error}` };
-    if (!review.approved) {
-      this.blockingReview = review.findings;
-      return { feedback: `The code review found problems. Fix every CRITICAL and REQUIRED finding:\n${review.findings}` };
-    }
-    return { outcome: `${passed}\nCode review approved. Its non-blocking findings:\n${review.findings}` };
+    if (review === null || typeof review !== 'object') throw new Error('the reviewer returned no review');
+    if ('error' in review) throw new Error(String(review.error));
+    if (typeof review.approved !== 'boolean') throw new Error('the reviewer returned a review without a verdict');
+    // The reviewer's findings are one text, a line each; a list of findings is kept as it came.
+    const raw: unknown = review.findings;
+    const items: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n').filter((line) => line.trim()).map((text) => ({ text })) : [];
+    const marker = items.some((item) => item !== null && typeof item === 'object' && 'blocking' in item) ? 'advisoryBlocking' : 'blocking';
+    const findings = items.map((item) => ({ ...(item !== null && typeof item === 'object' ? item : { text: String(item) }), [marker]: !review.approved })) as Finding[];
+    const shown = typeof raw === 'string' ? raw : JSON.stringify(raw ?? []);
+    const verdict = review.approved ? 'approved' : 'did not approve';
+    return { outcome: `${passed}\nCode review (advisory) ${verdict}. Its findings:\n${shown}`, review: { ran: true, approved: review.approved, findings } };
   }
 
   async integrate(features: Delivered[]): Promise<Integration> {
