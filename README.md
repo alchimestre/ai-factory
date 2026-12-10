@@ -132,7 +132,8 @@ The same roles run as one process each on `localhost`, with bare git repositorie
 
 | Command | Does |
 |---|---|
-| `/factory up <factory.yaml>` | Creates `.factory/<name>/` next to the factory file (repositories, prompts, agent data, logs) and starts every agent; git-ignore `.factory/` in that file's repository |
+| `/factory setup <factory.yaml>` | Writes a factory file from `factories/example.yaml`, named after the repository holding it, and git-ignores `.factory/` there |
+| `/factory up <factory.yaml>` | Creates `.factory/<name>/` next to the factory file (repositories, prompts, agent data, logs) and starts every agent |
 | `/factory status <factory.yaml>` | Each agent's process, URL and log |
 | `/factory run <factory.yaml> <project>` | Starts `code.git` afresh from `<project>/seed` (empty without one), pushes its scenarios, sends its spec and prints the result JSON |
 | `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data stays, and `up` resumes durable work |

@@ -1,9 +1,9 @@
-// Usage: node deploy/local.ts <up|down|status> <factory.yaml>
+// Usage: node deploy/local.ts <setup|up|down|status> <factory.yaml>
 //        node deploy/local.ts run <factory.yaml> <project>
 // Runs a factory on this machine: one process per agent on loopback, bare git repositories, sandboxes in Docker.
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -26,7 +26,8 @@ const POLL_MS = 500;
 const EXECUTABLE = 0o755;
 const PRIVATE = 0o600;
 const GIT_IDENTITY = ['-c', 'user.name=factory', '-c', 'user.email=factory@factory.invalid', '-c', 'commit.gpgsign=false'];
-const USAGE = 'usage: node deploy/local.ts <up|down|status> <factory.yaml> | run <factory.yaml> <project>';
+const USAGE = 'usage: node deploy/local.ts <setup|up|down|status> <factory.yaml> | run <factory.yaml> <project>';
+const DATA_IGNORE = '.factory/';
 // git runs the update hook with the pushing agent's environment, so POD_NAME names the pusher.
 const CODE_HOOK = `#!/bin/sh
 case "\${POD_NAME:-}" in
@@ -45,6 +46,7 @@ exit 1
 
 const [command, configFile, project] = process.argv.slice(2);
 if (!command || !configFile) throw new Error(USAGE);
+if (command === 'setup') setup(configFile);
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
 const configDir = dirname(realpathSync(configFile));
 const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(configDir, dir)));
@@ -55,7 +57,24 @@ if (command === 'up') await up();
 else if (command === 'down') await down();
 else if (command === 'status') status();
 else if (command === 'run' && project) process.exitCode = await run(project);
-else throw new Error(USAGE);
+else if (command !== 'setup') throw new Error(USAGE);
+
+// Writes a factory file from factories/example.yaml, named after the repository holding it, and git-ignores its data.
+function setup(file: string): void {
+  if (existsSync(file)) throw new Error(`${file} already exists`);
+  const dir = dirname(resolve(file));
+  mkdirSync(dir, { recursive: true });
+  const toplevel = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  const root = toplevel.status === 0 ? toplevel.stdout.trim() : dir;
+  const name = basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  const example = readFileSync(join(REPO_ROOT, 'factories', 'example.yaml'), 'utf8');
+  writeFileSync(file, example.replace(/^name: \S+/m, `name: ${name}`));
+  const gitignore = join(root, '.gitignore');
+  const ignored = existsSync(gitignore) ? readFileSync(gitignore, 'utf8') : '';
+  const separator = ignored && !ignored.endsWith('\n') ? '\n' : '';
+  if (!ignored.split('\n').includes(DATA_IGNORE)) appendFileSync(gitignore, `${separator}${DATA_IGNORE}\n`);
+  console.log(`${file} written for factory ${name}; ${DATA_IGNORE} ignored in ${gitignore}. Set its roles and providerKeys, then run up.`);
+}
 
 async function up(): Promise<void> {
   const state = loadState();
