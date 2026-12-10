@@ -36,7 +36,7 @@
 
   <rect x="250" y="50" width="180" height="56" rx="8" class="llm"/>
   <text x="340" y="75" text-anchor="middle" font-weight="600">Orchestrator</text>
-  <text x="340" y="93" text-anchor="middle" class="muted">Claude Opus · low</text>
+  <text x="340" y="93" text-anchor="middle" class="muted">Claude Sonnet · low</text>
 
   <rect x="500" y="50" width="180" height="56" rx="8" class="llm"/>
   <text x="590" y="75" text-anchor="middle" font-weight="600">Planner</text>
