@@ -23,7 +23,6 @@ const CA_VALIDITY = '87600h';
 const PROMPT_DIR = new URL('../agent/prompts/', import.meta.url);
 // Must match EXTENSIONS_DIR in agent/agent.ts.
 const EXTENSIONS_DIR = '/app/extensions';
-const NOTE_REVIEWER = '/app/agent/note-reviewer.ts';
 const AGENTS_LABEL = 'factory.example/agents';
 const SANDBOXES_LABEL = 'factory.example/sandboxes';
 const OWNER_LABEL = 'factory.example/agents-namespace';
@@ -216,9 +215,6 @@ function agents(): void {
     codeRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`,
     scenariosRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`,
     sandboxAddressPattern: `^sb-[a-z0-9-]+\\.${sandboxNs}\\.svc:8080$`,
-    noteReviewer: NOTE_REVIEWER,
-    // The note reviewer runs under truthiness, which keeps its stdout; PID 1's stdout is the container log.
-    llmLog: '/proc/1/fd/1',
   };
   for (const { script, ...spec } of agentSpecs(config, addresses)) {
     const selfUrl = spec.port === 'a2a' ? [value('AGENT_URL', `https://$(POD_NAME).${spec.role}.${ns}.svc:${AGENT_PORT}`)] : [];

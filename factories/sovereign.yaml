@@ -12,8 +12,6 @@ providers:
       - {id: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", contextWindow: 131072, maxTokens: 32768, reasoning: true}
 
 # No advisor: with one model it would only repeat the author's blind spots.
-notes: false
-
 roles:
   orchestrator: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
   planner: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}

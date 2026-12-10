@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { defineExtension, GenerationTask, hook, ToolTask } from '@earendil-works/pi-durable';
 import type { Usage } from '@earendil-works/pi-ai';
 
 // What a pod reports about its work, one JSON log line each: Grafana reads the model calls through Loki, and the
 // factories view (viewer/) reads every line. Names and numbers only: model text and tool output stay out of the logs.
 const POD_ROLE = (process.env.POD_NAME ?? 'unknown').replace(/-\d+$/, '');
-// A process whose stdout is consumed by its parent (the note reviewer) logs to this file instead.
-const LLM_LOG = process.env.LLM_LOG ?? '';
 
 export type TokenUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
 export type LlmCall = { role: string; provider: string; model: string; stopReason: string; durationMs: number } & TokenUsage;
@@ -52,6 +49,5 @@ export function telemetryExtension() {
 
 function write(fields: object): void {
   const line = `${JSON.stringify({ time: new Date().toISOString(), ...fields })}\n`;
-  if (LLM_LOG) appendFileSync(LLM_LOG, line);
-  else process.stdout.write(line);
+  process.stdout.write(line);
 }

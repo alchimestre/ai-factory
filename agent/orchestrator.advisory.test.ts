@@ -9,7 +9,7 @@ const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl:
 // A factory whose build and checks pass and whose reviewer answers with `reviewer`.
 function reviewedFactory(reviewer: () => unknown) {
   const logs: { event: string; fields: Record<string, unknown> }[] = [];
-  const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:1'])), ...NO_PEERS, notes: false }, 'run', (event, fields) => {
+  const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:1'])), ...NO_PEERS }, 'run', (event, fields) => {
     logs.push({ event, fields: fields as Record<string, unknown> });
   });
   const asked: string[] = [];

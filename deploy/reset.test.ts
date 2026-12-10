@@ -7,15 +7,15 @@ import { resetAgentState } from './reset.ts';
 
 function layout(): string {
   const home = mkdtempSync(join(tmpdir(), 'reset-'));
-  for (const dir of ['agents/integrator-0/truthiness/.truthiness', 'agents/integrator-0/integration', 'agents/coder-0/work', 'agents/coder-1/work', 'agents/judge-0/scenarios', 'agents/reviewer-0/review', 'code.git']) mkdirSync(join(home, dir), { recursive: true });
-  for (const file of ['agents/integrator-0/truthiness/.truthiness/n.json', 'agents/coder-0/work/a.txt', 'agents/coder-0/agent.sqlite', 'code.git/HEAD', 'state.json', '.env']) writeFileSync(join(home, file), 'x');
+  for (const dir of ['agents/integrator-0/integration', 'agents/coder-0/work', 'agents/coder-1/work', 'agents/judge-0/scenarios', 'agents/reviewer-0/review', 'code.git']) mkdirSync(join(home, dir), { recursive: true });
+  for (const file of ['agents/integrator-0/integration/i.txt', 'agents/coder-0/work/a.txt', 'agents/coder-0/agent.sqlite', 'code.git/HEAD', 'state.json', '.env']) writeFileSync(join(home, file), 'x');
   return home;
 }
 
-test('reset removes notes and every agent working copy', () => {
+test('reset removes every agent working copy', () => {
   const home = layout();
   resetAgentState(join(home, 'agents'));
-  for (const emptied of ['integrator-0/truthiness', 'integrator-0/integration', 'coder-0/work', 'coder-1/work', 'judge-0/scenarios', 'reviewer-0/review']) assert.deepEqual(readdirSync(join(home, 'agents', emptied)), [], emptied);
+  for (const emptied of ['integrator-0/integration', 'coder-0/work', 'coder-1/work', 'judge-0/scenarios', 'reviewer-0/review']) assert.deepEqual(readdirSync(join(home, 'agents', emptied)), [], emptied);
   rmSync(home, { recursive: true });
 });
 

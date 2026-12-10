@@ -13,10 +13,10 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
 | Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
-| Advisor | One fresh-context call that doubts a plan or a failed delivery; the planner and orchestrator consult it, coders do not. Optional: omit `roles.advisor` and the reviewer's model checks notes | Claude Sonnet, medium | `agent/advisor.ts` |
+| Advisor | One fresh-context call that doubts a plan or a failed delivery; the planner and orchestrator consult it, coders do not. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it; advisory: its findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
-| Integrator | Merges delivered branches, promotes green candidates, and keeps the [notes](#notes) about the code on `integration` | Advisor's model, for notes only | `agent/integrator.ts` |
+| Integrator | Merges delivered branches and promotes green candidates onto `integration` | none | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
 | Local launcher | Does the launcher's work locally: builds and starts a SHA in a Docker container on 127.0.0.1 | none | `launcher/docker.ts` |
 
@@ -31,20 +31,6 @@ Models are set per factory; the column shows `factories/example.yaml`.
 7. The candidate is built and tested; only a green candidate is fast-forwarded onto `integration`.
 8. A conflict or a broken build goes back to a coder, who merges `integration` and resolves it.
 9. The judge rechecks every integrated feature on the final build.
-
-## Notes
-
-The integrator keeps a [Truthiness](https://github.com/alchimestre/truthiness) store of facts about the code on `integration`, each checked against its source and rechecked after every promotion.
-
-| Agent | Sees |
-|---|---|
-| Planner | The notes index, appended to the specification |
-| Coder | `lookup_notes`; `draft_note` proposes a note quoting lines of its code |
-| Peer coder | `lookup_notes` |
-| Reviewer | Notes on the files its diff touches |
-| Judge, advisor | Nothing, so their checks stay independent of the code |
-
-A draft is checked by the advisor's model (`agent/note-reviewer.ts`) and published only once its quoted lines are on `integration`.
 
 ## Security model
 
@@ -78,7 +64,6 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
 | `providerKeys` | Secret key name holding each provider's credential |
-| `notes` | `false` turns Truthiness notes off: no store on the integrator, no `lookup_notes` or `draft_note` for coders, no notes for the planner or reviewer |
 | `providers.<id>.baseUrl` | OpenAI-compatible endpoint of a provider outside pi-ai's catalog, such as a llama.cpp server; a role uses it as `<id>/<model id>`, and `providerKeys.<id>` names its key; every request carries the factory's namespace in `X-Caller-Namespace` |
 | `providers.<id>.models` | Its models: `id`, `contextWindow`, `maxTokens`, optional `reasoning` |
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |

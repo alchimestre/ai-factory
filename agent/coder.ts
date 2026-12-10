@@ -8,7 +8,7 @@ import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil
 import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
-import { arr, obj, opt, str } from '@earendil-works/pi-schema';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
@@ -25,7 +25,7 @@ const GIT_MAX_OUTPUT_BYTES = 1_000_000;
 const AGENT_BRANCH = /^agents\/[a-z0-9-]+\/[a-z0-9-]+$/;
 const runFile = promisify(execFile);
 
-export function coderExtension(podName: string, repoUrl: string, coderUrls: string[], integratorUrl: string, notes: boolean) {
+export function coderExtension(podName: string, repoUrl: string, coderUrls: string[]) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
@@ -178,38 +178,8 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
       });
     },
   });
-  const lookupNotes = defineTool({
-    name: 'lookup_notes',
-    description: 'Search the notes about the code on integration: facts about its behaviour (limits, defaults, error paths, '
-      + 'conventions), each checked against the code. Returns the best matches.',
-    parameters: obj({ query: str({ description: 'Words to search for, such as a route, a function or a behaviour' }) }),
-    replay: 'safe',
-    execute: async ({ query }) => attempt(async () => JSON.stringify(await callIntegrator(integratorUrl, '/notes/lookup', { query }))),
-  });
-  const draftNote = defineTool({
-    name: 'draft_note',
-    description: 'Propose a note about behaviour you verified, for every later coder, planner and reviewer. A reviewer checks it '
-      + 'against the quoted lines on integration: a note about code not integrated yet waits until that code is. '
-      + 'One to five quotes.',
-    parameters: obj({
-      text: str({ description: 'One fact in one or two sentences: a limit, default, condition, error path or convention' }),
-      quotes: arr(obj({
-        path: str({ description: 'File path, relative to the repository root' }),
-        line: str({ description: 'One whole line of that file, copied exactly, that shows the fact' }),
-      })),
-    }),
-    execute: async ({ text, quotes }) => attempt(async () => JSON.stringify(await callIntegrator(integratorUrl, '/notes/drafts', { text, quotes }))),
-  });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
-  const noteTools = notes ? [lookupNotes, draftNote] : [];
-  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askPeer, ...noteTools] });
-}
-
-async function callIntegrator(integratorUrl: string, path: string, body: object): Promise<object> {
-  const response = await fetch(integratorUrl + path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
-  const result = (await response.json()) as { error?: string };
-  if (!response.ok) throw new Error(result.error ?? `the integrator answered ${response.status}`);
-  return result;
+  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askPeer] });
 }
 
 // shortcut: when two coders hold the feature's branch (a handover), the one with the newest commit wins; ties pick either.

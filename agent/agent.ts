@@ -33,11 +33,10 @@ if (!catalogModel) throw new Error(`no chat model ${model.provider}/${model.mode
 const configuredContext = process.env.CONTEXT_TOKENS;
 const contextTokens = contextCapTokens(configuredContext ? Number(configuredContext) : undefined, catalogModel.contextWindow);
 const isCoder = role === 'coder';
-const notes = process.env.NOTES !== 'off';
 
 useFactoryIdentity(podName);
 const registry = createRegistry();
-if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(','), required('INTEGRATOR_URL'), notes));
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(',')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
@@ -68,7 +67,7 @@ const peerAgent = {
   ...agent,
   instructions: readFileSync(`${PROMPT_DIR}/peer.md`, 'utf8'),
   // createConversation reads each tool's `name`; bare strings are stored as undefined and the conversation fails.
-  tools: ['git_status', 'list_files', 'read', ...(notes ? ['lookup_notes'] : [])].map((name) => ({ name })),
+  tools: ['git_status', 'list_files', 'read'].map((name) => ({ name })),
   maxTurns: PEER_MAX_TOOL_ROUNDS,
 };
 const root = await harness.root(context, { agent });
@@ -150,7 +149,6 @@ function peersFromEnv() {
     launcherUrl: required('LAUNCHER_URL'),
     codeRepo: required('CODE_REPO_URL'),
     observer: required('SANDBOX_OBSERVER'),
-    notes,
   };
 }
 

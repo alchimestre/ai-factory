@@ -147,7 +147,7 @@ async function runProject(projectDir: string): Promise<number> {
   return code;
 }
 
-// Every pod logs its model calls, the note reviewer into integrator-0's log, so the logs hold the whole run's spend.
+// Every pod logs its model calls, so the logs hold the whole run's spend.
 function spentSince(offsets: Record<string, number>): Totals {
   const totals: Totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
   for (const [pod, offset] of Object.entries(offsets)) {
@@ -199,8 +199,6 @@ function addresses(state: State) {
     codeRepo: `file://${join(home, 'code.git')}`,
     scenariosRepo: `file://${join(home, 'scenarios.git')}`,
     sandboxAddressPattern: '^127\\.0\\.0\\.1:\\d+$',
-    noteReviewer: join(REPO_ROOT, 'agent/note-reviewer.ts'),
-    llmLog: logOf('integrator-0'),
   };
 }
 
@@ -385,7 +383,7 @@ function git(cwd: string, args: string[], input?: string): string {
 }
 
 function podNames(): string[] {
-  const roles = agentSpecs(config, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '', noteReviewer: '', llmLog: '' });
+  const roles = agentSpecs(config, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' });
   return [...roles.flatMap(podsOf), 'launcher-0'];
 }
 

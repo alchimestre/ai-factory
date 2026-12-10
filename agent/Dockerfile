@@ -1,6 +1,5 @@
 FROM node:26-alpine
-RUN apk add --no-cache git libstdc++ libgcc
-COPY --from=oven/bun:1.4-alpine /usr/local/bin/bun /usr/local/bin/bun
+RUN apk add --no-cache git
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund

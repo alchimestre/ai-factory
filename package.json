@@ -24,7 +24,6 @@
     "@earendil-works/pi-durable": "1.5.2",
     "@earendil-works/pi-schema": "1.5.2",
     "@leocavalcante/pi-a2a": "0.5.1",
-    "truthiness": "github:alchimestre/truthiness#8adaa48277f42f471462d06d525c31998c5c31de",
     "typebox": "1.4.8",
     "undici": "7.30.5"
   }
