@@ -4,3 +4,4 @@ node_modules/
 factories/*
 !factories/example.yaml
 projects/
+.truthiness
