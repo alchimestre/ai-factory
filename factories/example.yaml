@@ -19,8 +19,8 @@ sandbox:
   # runtimeClass: kata-qemu-runtime-rs # set to run sandboxes in a VM runtime; omit for the cluster default
   egress: open # cilium: builds reach only the npm registry (needs Cilium); open: builds reach any HTTPS host
   # allowedHosts: [registry.example.com] # extra HTTPS hosts for build pods under egress: cilium
-  fetchImage: alpine:3.22
-  buildImage: node:24-alpine
+  fetchImage: alpine:3.25
+  buildImage: node:26-alpine
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200

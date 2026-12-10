@@ -39,7 +39,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000}
       containers:
         - name: viewer
-          image: node:24-alpine
+          image: node:26-alpine
           command: [node, /app/server.ts]
           ports:
             - {name: http, containerPort: 8080}
