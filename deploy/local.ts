@@ -105,7 +105,7 @@ async function run(name: string): Promise<number> {
   const template = readFileSync(join(projectDir, 'spec.md'), 'utf8');
   // Specs with {{RUN}} take fresh feature names per run, so no branch or scenario set is reused.
   const runId = template.includes('{{RUN}}') ? String(Date.now()).slice(-6) : '';
-  if (existsSync(join(projectDir, 'seed'))) seedCode(projectDir);
+  seedCode(projectDir);
   pushScenarios(join(projectDir, 'scenarios'), runId ? `-${runId}` : '');
   const operator = spawn(process.execPath, [join(REPO_ROOT, 'bench/orchestrator.ts')], {
     cwd: REPO_ROOT,
@@ -255,16 +255,17 @@ function writeExtensionTools(): void {
   }
 }
 
-// main becomes the seed; integration, agent branches and candidates from an earlier project go.
+// main becomes the seed, or an empty commit without one; integration, agent branches and candidates from an earlier project go.
 function seedCode(projectDir: string): void {
   const work = mkdtempSync(join(tmpdir(), 'factory-seed-'));
   try {
-    cpSync(join(projectDir, 'seed'), work, { recursive: true });
+    const seed = join(projectDir, 'seed');
+    if (existsSync(seed)) cpSync(seed, work, { recursive: true });
     const prepare = join(projectDir, 'prepare.sh');
     if (existsSync(prepare)) execFileSync(prepare, [work], { stdio: 'inherit' });
     git(work, ['init', '--quiet', '--initial-branch=main']);
     git(work, ['add', '--all']);
-    git(work, ['commit', '--quiet', '-m', `chore: seed ${basename(projectDir)}`]);
+    git(work, ['commit', '--quiet', '--allow-empty', '-m', `chore: seed ${basename(projectDir)}`]);
     git(work, ['push', '--quiet', '--force', join(home, 'code.git'), 'main:main']);
   } finally {
     rmSync(work, { recursive: true, force: true });
