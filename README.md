@@ -235,6 +235,12 @@ One page for the whole cluster: every factory as a diagram of its pods, with the
    kubectl -n factory-viewer get service viewer
    ```
 
+A local factory of `deploy/local.ts` gets the same view on one machine, its processes as pods and its Docker containers as sandboxes:
+
+```sh
+FACTORY_HOME=.factory/<name> PORT=8091 node viewer/server.ts
+```
+
 | Drawn | Source |
 |---|---|
 | Boxes, ready or not | Pods of every namespace labelled `factory.example/agents`, and of its sandbox namespace |

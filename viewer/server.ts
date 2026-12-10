@@ -1,5 +1,8 @@
 // Usage: node viewer/server.ts   serves the factories view. Runs in the cluster as the `viewer` service account of viewer/viewer.yaml.
-import { readFileSync } from 'node:fs';
+//        FACTORY_HOME=.factory/<name> PORT=8091 node viewer/server.ts   serves one local factory of deploy/local.ts instead.
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readSync, openSync, closeSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { createInterface } from 'node:readline';
@@ -22,6 +25,7 @@ const HTTP_OK = 200;
 const HTTP_REDIRECT_START = 300;
 const HTTP_NOT_FOUND = 404;
 const PAGE = readFileSync(new URL('index.html', import.meta.url));
+const LOCAL_HOME = process.env.FACTORY_HOME ?? '';
 
 type ContainerStatus = { name: string; ready: boolean; containerID?: string; state?: { running?: object } };
 type Pod = { metadata: { name: string; labels?: Record<string, string> }; status?: { phase?: string; containerStatuses?: ContainerStatus[] } };
@@ -35,6 +39,7 @@ const factories = new Map<string, Factory>();
 const tails = new Map<string, Tail>();
 const clients = new Set<ServerResponse>();
 let sentState = '';
+const logOffsets = new Map<string, number>();
 
 http.createServer(serve).listen(PORT, () => console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'started', port: PORT })));
 setInterval(pushState, PUSH_MS);
@@ -71,6 +76,7 @@ function send(message: string): void {
 }
 
 async function poll(): Promise<void> {
+  if (LOCAL_HOME) return observeLocal(LOCAL_HOME);
   const namespaces = await kube<List<{ metadata: { name: string } }>>(`/api/v1/namespaces?labelSelector=${encodeURIComponent(FACTORY_SELECTOR)}`);
   const names = new Set(namespaces.items.map((namespace) => namespace.metadata.name));
   for (const name of factories.keys()) {
@@ -91,6 +97,61 @@ async function observe(name: string): Promise<void> {
     forgetGone(factory, new Set(pods.map((pod) => pod.metadata.name)));
   } catch (error) {
     factory.error = String(error);
+  }
+}
+
+// A local factory's pods are its processes, their logs its log files, its sandboxes the Docker containers of launcher/docker.ts.
+function observeLocal(home: string): void {
+  const name = basename(home);
+  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {} };
+  factories.set(name, factory);
+  const { pids } = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) as { pids: Record<string, number> };
+  factory.pods = Object.entries(pids).map(([pod, pid]) => ({ name: pod, role: roleOf(pod), ready: isAlive(pid) }));
+  factory.sandboxes = localSandboxes(name);
+  for (const pod of Object.keys(pids)) readNewLines(factory, pod, join(home, 'logs', `${pod}.log`));
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Containers are named <factory>-<sandbox id>-<phase>; build and fetch containers are removed when they end.
+function localSandboxes(name: string): SandboxView[] {
+  const listed = execFileSync('docker', ['ps', '--all', '--filter', `label=factory.local=${name}`, '--format', '{{.Names}} {{.State}}'], { encoding: 'utf8' });
+  const sandboxes = new Map<string, SandboxView>();
+  for (const [container, state] of listed.split('\n').filter(Boolean).map((line) => line.split(' '))) {
+    const id = container.slice(name.length + 1, container.lastIndexOf('-'));
+    const phase = container.slice(container.lastIndexOf('-') + 1);
+    if (phase === 'work') continue;
+    const sandbox = sandboxes.get(id) ?? { id, phases: {} };
+    sandbox.phases[phase] = state;
+    sandboxes.set(id, sandbox);
+  }
+  return [...sandboxes.values()];
+}
+
+// shortcut: reads each log from its start on the first poll, so a large log delays the first view; seek to the last hour if that bites.
+function readNewLines(factory: Factory, pod: string, file: string): void {
+  if (!existsSync(file)) return;
+  const size = statSync(file).size;
+  const offset = Math.min(logOffsets.get(file) ?? 0, size);
+  if (size === offset) return;
+  const buffer = Buffer.alloc(size - offset);
+  const descriptor = openSync(file, 'r');
+  readSync(descriptor, buffer, 0, buffer.length, offset);
+  closeSync(descriptor);
+  const text = buffer.toString('utf8');
+  const complete = text.lastIndexOf('\n') + 1;
+  logOffsets.set(file, offset + Buffer.byteLength(text.slice(0, complete)));
+  for (const line of text.slice(0, complete).split('\n').filter(Boolean)) {
+    const pulse = applyLine(factory, pod, line);
+    const time = Date.parse((/"time":"([^"]+)"/.exec(line) ?? [])[1] ?? '');
+    if (pulse && Date.now() - time < PULSE_MAX_AGE_MS) send(`event: pulse\ndata: ${JSON.stringify({ factory: factory.name, ...pulse })}\n\n`);
   }
 }
 
