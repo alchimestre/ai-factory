@@ -1,0 +1,30 @@
+# Every role runs on the self-hosted Qwen. Deploy with: deploy/up.sh factories/sovereign.yaml
+name: sovereign
+image: ai-factory/agent:sovereign
+
+providerKeys:
+  qwen: QWEN_API_KEY
+
+providers:
+  qwen:
+    baseUrl: http://llama-proxy.default.svc:8090/v1
+    models:
+      - {id: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", contextWindow: 131072, maxTokens: 32768, reasoning: true}
+
+# No advisor: with one model it would only repeat the author's blind spots.
+notes: false
+
+roles:
+  orchestrator: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
+  planner: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
+  coder: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low", replicas: 3}
+  reviewer: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:medium"}
+  judge: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
+
+sandbox:
+  egress: open
+  fetchImage: alpine:3.22
+  buildImage: node:24-alpine
+  buildCommand: npm install --no-audit --no-fund && npm test --if-present
+  runCommand: if [ -f server.js ]; then exec node server.js; fi
+  ttlSeconds: 7200
