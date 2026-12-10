@@ -2,7 +2,7 @@
 
 Three independent HTTP services. Each feature is its own application. Node.js standard library only; tests with `node --test`.
 
-Layout: each service lives in its own directory named after its feature, with its own module, routes and tests; a service never edits another's directory. The root holds only `package.json`, whose `test` script runs every service's tests, and `server.js`, which mounts each service's routes on one server listening on `PORT`; adding a service adds one line to each.
+Layout: each service lives in a directory named after the service (`calc`, `csv`, `inventory`) and never edits another's directory or a root file. Its `index.js` exports `handle(request, response)`, which answers and returns true for paths it owns and returns false otherwise. The seeded root `server.js` mounts every such directory, and the root `test` script, `node --test`, finds every service's tests.
 
 ## Features
 
