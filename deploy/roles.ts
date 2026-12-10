@@ -63,6 +63,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         integratorUrl,
         value('JUDGE_URL', at.agentUrl('judge', 0)),
         value('LAUNCHER_URL', at.agentUrl('launcher', 0)),
+        codeRepo,
         value('SANDBOX_OBSERVER', SANDBOX_OBSERVER),
         ...modelEnv(config, roles.orchestrator),
         ...advisor,

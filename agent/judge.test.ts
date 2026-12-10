@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { captureCookies, fillRequest, fittedResponse, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, send, summarise } from './judge.ts';
+import { captureCookies, decide, fillRequest, fittedResponse, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, retryClassifier, send, summarise } from './judge.ts';
 
 const HTTP_FOUND = 302;
 
@@ -64,6 +64,57 @@ test('a later request carries the cookie an earlier response set', () => {
   captureCookies(['app_session=abc123; Path=/; HttpOnly'], cookies);
   const filled = fillRequest({ path: '/admin/funnel?token={{cookie:app_session}}', headers: { Cookie: 'app_session={{cookie:app_session}}' } }, cookies);
   assert.deepEqual(filled, { path: '/admin/funnel?token=abc123', headers: { Cookie: 'app_session=abc123' } });
+});
+
+function flaky(failures: number) {
+  const state = { calls: 0, waits: [] as number[] };
+  const call = async () => {
+    if (++state.calls <= failures) throw new Error('classifier: overloaded');
+    return 'pass';
+  };
+  const wait = async (ms: number) => {
+    state.waits.push(ms);
+  };
+  return { state, call, wait };
+}
+
+test('a classifier that fails once, then succeeds, answers after 2 calls', async () => {
+  const { state, call, wait } = flaky(1);
+  assert.equal(await retryClassifier(call, wait), 'pass');
+  assert.equal(state.calls, 2);
+  assert.deepEqual(state.waits, [1000]);
+});
+
+test('a classifier that fails twice, then succeeds, answers after 3 calls', async () => {
+  const { state, call, wait } = flaky(2);
+  assert.equal(await retryClassifier(call, wait), 'pass');
+  assert.equal(state.calls, 3);
+  assert.deepEqual(state.waits, [1000, 2000]);
+});
+
+test('a classifier that fails three times throws its error after exactly 3 calls', async () => {
+  const { state, call, wait } = flaky(3);
+  await assert.rejects(retryClassifier(call, wait), /classifier: overloaded/);
+  assert.equal(state.calls, 3);
+  assert.deepEqual(state.waits, [1000, 2000]);
+});
+
+const SCENARIO = { behaviour: 'greets', request: { path: '/' }, expect: 'Hello' };
+// A chat model whose API has no provider: every classifier call fails, whatever the library's message.
+const BROKEN_CLASSIFIER = { chat: { api: 'no-such-api', provider: 'none', id: 'none' } } as unknown as Parameters<typeof decide>[2];
+
+test('a classifier that keeps failing makes decide throw after waits of 1000 then 2000 ms and none after the third failure', async () => {
+  const waits: number[] = [];
+  const observed = { status: 200, contentType: 'text/plain', location: '', setCookie: [], body: 'Hello' };
+  await assert.rejects(decide(SCENARIO, observed, BROKEN_CLASSIFIER, async (ms) => { waits.push(ms); }));
+  assert.deepEqual(waits, [1000, 2000]);
+});
+
+test('a failed request is a fail without any classifier call or wait', async () => {
+  const waits: number[] = [];
+  const untouchable = new Proxy({}, { has: () => { throw new Error('classifier touched'); } }) as Parameters<typeof decide>[2];
+  assert.equal(await decide(SCENARIO, { error: 'ECONNREFUSED' }, untouchable, async (ms) => { waits.push(ms); }), 'fail');
+  assert.deepEqual(waits, []);
 });
 
 test('a binary request body is sent as bytes, padded to its length', () => {

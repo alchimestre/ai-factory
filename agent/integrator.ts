@@ -126,15 +126,30 @@ export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRe
   await git(['checkout', '--detach', base]);
   try {
     await git(['merge', '--no-ff', '--message', `Integrate ${branch} at ${sha}`, sha]);
-  } catch {
+  } catch (failure) {
     const files = (await git(['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(Boolean);
-    await git(['merge', '--abort']);
-    return { status: 'conflict', files };
+    if (files.length) {
+      await git(['merge', '--abort']);
+      return { status: 'conflict', files };
+    }
+    await abortMerge(git);
+    const { stderr, message } = failure as { stderr?: string; message: string };
+    throw new Error(`git merge of ${sha} failed without conflicts: ${stderr?.trim() || message}`);
   }
   const candidate = await git(['rev-parse', 'HEAD']);
   await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, 12)}`]);
   const sameTree = (await git(['rev-parse', 'HEAD^{tree}'])) === (await git(['rev-parse', `${sha}^{tree}`]));
   return { status: 'merged', candidate, base: await git(['rev-parse', base]), sameTree };
+}
+
+// A failed abort is ignored only when no merge is in progress, which is what `git merge --abort` complains about.
+async function abortMerge(git: Git): Promise<void> {
+  try {
+    await git(['merge', '--abort']);
+  } catch (error) {
+    const inProgress = await git(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']).then(() => true, () => false);
+    if (inProgress) throw error;
+  }
 }
 
 // Fast-forwards integration to a candidate; refuses one that does not contain the current integration head.

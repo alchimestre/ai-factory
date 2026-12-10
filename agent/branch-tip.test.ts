@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { branchTip } from './branch-tip.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'branch-tip-'));
+const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' }).trim();
+git('init', '--quiet', '--initial-branch=main');
+git('commit', '--quiet', '--allow-empty', '-m', 'first');
+git('branch', 'agents/coder-0/greet');
+git('commit', '--quiet', '--allow-empty', '-m', 'second');
+
+test('the tip of an existing branch is its commit SHA', async () => {
+  assert.equal(await branchTip(dir, 'agents/coder-0/greet'), git('rev-parse', 'agents/coder-0/greet'));
+  assert.equal(await branchTip(dir, 'main'), git('rev-parse', 'main'));
+});
+
+test('a branch that does not exist is null, and a name that only ends like one is not it', async () => {
+  assert.equal(await branchTip(dir, 'agents/coder-0/missing'), null);
+  assert.equal(await branchTip(dir, 'greet'), null);
+});
+
+test('an unknown remote throws instead of answering null', async () => {
+  await assert.rejects(branchTip(join(dir, 'nowhere'), 'main'));
+});

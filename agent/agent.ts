@@ -139,6 +139,7 @@ function peersFromEnv() {
     integratorUrl: required('INTEGRATOR_URL'),
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
+    codeRepo: required('CODE_REPO_URL'),
     observer: required('SANDBOX_OBSERVER'),
     notes,
   };

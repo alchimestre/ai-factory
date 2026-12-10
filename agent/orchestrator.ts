@@ -3,6 +3,7 @@ import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 import { tracked } from './telemetry.ts';
+import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
 
 const MAX_ROUNDS = 3;
@@ -10,7 +11,6 @@ const SANDBOX_POLL_MS = 1_000;
 const CALL_TIMEOUT_MS = 2_700_000;
 const MERGE_ATTEMPTS = 3;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
-const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 const NOTES_TIMEOUT_MS = 30_000;
 const EXPIRY_DELETE_MS = 10_000;
 
@@ -21,6 +21,8 @@ export type Peers = {
   integratorUrl: string;
   judgeUrl: string;
   launcherUrl: string;
+  // The code repository the coders push to; the delivered commit is read from it.
+  codeRepo: string;
   observer: string;
   // `false`: the factory keeps no notes, so planner and reviewer get none.
   notes?: boolean;
@@ -158,24 +160,29 @@ export class Factory {
   private async roundsOn(coder: Coder, work: Work, feedback: string): Promise<Delivery> {
     const { feature, brief, scenarioSet, startFrom } = work;
     const branch = `agents/${coder.name}/${feature}`;
-    let previousSha: string | undefined;
+    // The integration head at handout: a branch still at it, or at the last built tip, holds nothing new.
+    let lastDelivered = (await this.tip(INTEGRATION)) ?? (await this.tip('main'));
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
       const reply = await this.askCoder(coder.url, `${this.runId}-${round}`, request, feature);
-      const sha = lastSha(reply);
+      const sha = await this.tip(branch);
       this.report('coded', { feature, round, sha, coder: coder.name });
-      if (!sha || sha === previousSha) {
+      if (!sha || sha === lastDelivered) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
         return { delivered: false, rounds: round, text, branch };
       }
-      previousSha = sha;
+      lastDelivered = sha;
       const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
       const result = 'passed' in checked ? await this.review(work, sha, checked.passed) : checked;
       if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
       feedback = result.feedback;
     }
     return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
+  }
+
+  private tip(branch: string): Promise<string | null> {
+    return branchTip(this.peers.codeRepo, branch);
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<Checked> {
@@ -185,14 +192,42 @@ export class Factory {
       if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
       if (sandbox.status === 'built') return { passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` };
       if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
-      const verdict = await this.askJudge(feature, sandbox.address);
-      this.report('judged', { feature, sha, ...verdict });
+      const verdict = await this.judgeAndRebuild(feature, sha, sandbox.address);
+      if ('feedback' in verdict) return verdict;
       if (verdict.error) return { outcome: `Stopped: the judge could not check ${feature}: ${verdict.error}` };
       if (verdict.verdict === 'pass') return { passed: `Delivered ${commit}: ${verdict.passed} acceptance scenarios pass.` };
       if (verdict.verdict === 'unsure') return { outcome: `Stopped at ${commit} for a person: the judge could not decide on: ${verdict.unsure.join('; ')}.` };
       return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map((behaviour) => `- ${behaviour}`).join('\n')}` };
     } finally {
       await this.destroy(sandbox);
+    }
+  }
+
+  // A classifier error is judged once more on a rebuild of the same commit; a second one stops as it always did.
+  private async judgeAndRebuild(feature: string, sha: string, address: string): Promise<Verdict | { feedback: string }> {
+    const first = await this.judgeAttempt(feature, sha, address, false);
+    if (!first.failed) return first.verdict as Verdict;
+    const rebuilt = await this.runSandbox(sha);
+    this.report('sandbox', { feature, sha, status: rebuilt.status, phases: rebuilt.phases, rebuild: true });
+    try {
+      if (rebuilt.status === 'failed') return { feedback: buildFeedback(rebuilt) };
+      if (rebuilt.status !== 'ready') throw new Error(`sandbox ${rebuilt.id} ended ${rebuilt.status}`);
+      const second = await this.judgeAttempt(feature, sha, rebuilt.address, true);
+      if (second.verdict) return second.verdict;
+      throw second.error;
+    } finally {
+      await this.destroy(rebuilt);
+    }
+  }
+
+  private async judgeAttempt(feature: string, sha: string, address: string, rebuild: boolean): Promise<{ verdict?: Verdict; error?: unknown; failed: boolean }> {
+    try {
+      const verdict = await this.askJudge(feature, address);
+      this.report('judged', { feature, sha, ...verdict, ...(rebuild ? { rebuild } : {}) });
+      return { verdict, failed: isClassifierError(verdict.error ?? '') };
+    } catch (error) {
+      if (!isClassifierError(String(error))) throw error;
+      return { error, failed: true };
     }
   }
 
@@ -342,6 +377,13 @@ export class Factory {
   }
 }
 
+// The judge's own classifier failure reads `classifier: …`, bare or inside its 422 reply; other errors that mention the word are not it.
+const CLASSIFIER_ERROR = /(?:^|replied 422:\s*(?:\{"error":")?)(?:Error: )?classifier: /;
+
+function isClassifierError(text: string): boolean {
+  return CLASSIFIER_ERROR.test(text);
+}
+
 export type Coder = { name: string; url: string };
 
 // CODER_URLS lists coder-0, coder-1, … in order; a local factory's URLs are all localhost, so names come from the position.
@@ -393,10 +435,6 @@ function conflictRework(conflicted: string[]): { text: string; rework: string } 
   const files = conflicted.join(', ');
   const rework = `Your branch conflicts with integration in ${files}: other features changed them since you started. Call \`git_merge\` with integration, resolve every conflict so both sides keep working, and commit.`;
   return { text: `conflicts with integration in ${files}.`, rework };
-}
-
-export function lastSha(reply: string): string | undefined {
-  return reply.match(FULL_SHA)?.at(-1);
 }
 
 function podOf(url: string): string {

@@ -144,12 +144,30 @@ export async function send(address: string, request: Scenario['request']): Promi
   }
 }
 
-async function decide(scenario: Scenario, observed: Observed, classifier: Classifier): Promise<Outcome> {
+const RETRY_WAITS_MS = [1000, 2000];
+
+// A classifier failure is retried twice, after 1000 ms and then 2000 ms; the third failure is thrown as it came.
+export async function retryClassifier<T>(call: () => Promise<T>, wait: (ms: number) => Promise<void> = (ms) => sleep(ms)): Promise<T> {
+  for (const ms of RETRY_WAITS_MS) {
+    try {
+      return await call();
+    } catch {
+      await wait(ms);
+    }
+  }
+  return call();
+}
+
+export async function decide(scenario: Scenario, observed: Observed, classifier: Classifier, wait?: (ms: number) => Promise<void>): Promise<Outcome> {
   if ('error' in observed) return 'fail';
   const state = { request: describedRequest(scenario.request), response: fittedResponse(scenario, keysInExpectedOrder(scenario.expect, observed)), expected: scenario.expect };
-  if ('chat' in classifier) return chatVerdict(classifier, state);
+  if ('chat' in classifier) return retryClassifier(() => chatVerdict(classifier, state), wait);
+  return retryClassifier(() => classifyOutcome(classifier, state), wait);
+}
+
+async function classifyOutcome(classifier: ClassifierModel<ClassifierApi>, state: Record<string, unknown>): Promise<Outcome> {
   const started = Date.now();
-  const result = await models.classify(classifier, { state, questions: { shows: QUESTION } });
+  const result = await models.classify(classifier, { state: state as never, questions: { shows: QUESTION } });
   recordLlm({ role: 'judge', provider: result.provider, model: result.model, stopReason: result.stopReason, durationMs: Date.now() - started, ...usageOf(result.usage) });
   const answer = result.answers.shows;
   if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
