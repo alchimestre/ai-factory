@@ -1,4 +1,4 @@
-// Usage: node deploy/local.ts <setup|up|down|status> <factory.yaml>
+// Usage: node deploy/local.ts <setup|up|down|status> [factory.yaml]
 //        node deploy/local.ts run <factory.yaml> <project>
 // Runs a factory on this machine: one process per agent on loopback, bare git repositories, sandboxes in Docker.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -26,7 +26,7 @@ const POLL_MS = 500;
 const EXECUTABLE = 0o755;
 const PRIVATE = 0o600;
 const GIT_IDENTITY = ['-c', 'user.name=factory', '-c', 'user.email=factory@factory.invalid', '-c', 'commit.gpgsign=false'];
-const USAGE = 'usage: node deploy/local.ts <setup|up|down|status> <factory.yaml> | run <factory.yaml> <project>';
+const USAGE = 'usage: node deploy/local.ts <setup|up|down|status> [factory.yaml] | run <factory.yaml> <project>';
 const DATA_IGNORE = '.factory/';
 // git runs the update hook with the pushing agent's environment, so POD_NAME names the pusher.
 const CODE_HOOK = `#!/bin/sh
@@ -44,8 +44,8 @@ echo "$POD_NAME may not update $1" >&2
 exit 1
 `;
 
-const [command, configFile, project] = process.argv.slice(2);
-if (!command || !configFile) throw new Error(USAGE);
+const [command, configFile = 'factory.yaml', project] = process.argv.slice(2);
+if (!command) throw new Error(USAGE);
 if (command === 'setup') setup(configFile);
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
 const configDir = dirname(realpathSync(configFile));
