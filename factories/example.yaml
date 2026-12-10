@@ -8,7 +8,7 @@ providerKeys:
   typesafe: TYPESAFE_API_KEY
 
 roles:
-  orchestrator: {model: "anthropic/claude-opus-5-5:low"}
+  orchestrator: {model: "anthropic/claude-sonnet-5-5:low"}
   planner: {model: "anthropic/claude-opus-5-5:high"}
   advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
