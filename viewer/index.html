@@ -55,6 +55,7 @@ const NODE_HEIGHT = 56;
 const MARGIN = 16;
 const COLUMN_STEP = 300;
 const CODERS_PER_COLUMN = 4;
+const SANDBOXES_PER_COLUMN = 4;
 const ROW_HEIGHT = 72;
 const TOP = 12;
 const SAME_COLUMN_REACH = 48;
@@ -142,8 +143,9 @@ function layout(factory) {
   for (const pod of byRole('operator')) place(pod.name, pod.role, 0, hubRow, pod.ready);
   for (const pod of byRole('forgejo')) place(pod.name, pod.role, 3 + shift, coderStart + (coderRows - 1) / 2, pod.ready);
   const sandboxRow = rowOf('judge', rowCount);
-  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: 3 + shift, row: sandboxRow + index, ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
-  for (const pod of byRole('npm-cache')) place(pod.name, pod.role, 4 + shift, sandboxRow, pod.ready);
+  const sandboxColumns = Math.max(1, Math.ceil(factory.sandboxes.length / SANDBOXES_PER_COLUMN));
+  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: 3 + shift + Math.floor(index / SANDBOXES_PER_COLUMN), row: sandboxRow + (index % SANDBOXES_PER_COLUMN), ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
+  for (const pod of byRole('npm-cache')) place(pod.name, pod.role, 3 + shift + sandboxColumns, sandboxRow, pod.ready);
   return nodes;
 }
 
