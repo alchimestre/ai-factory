@@ -24,6 +24,7 @@ const HTTP_INTERNAL_ERROR = 500;
 const RETRY_TEARDOWN_MS = 30_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const WORK_DIR = '/work';
+const CACHE_DIR = '/npm-cache';
 const LOOPBACK = '127.0.0.1';
 
 type LocalSandbox = Sandbox & { failureLog?: string; port?: number; teardown?: Promise<void> };
@@ -50,6 +51,7 @@ const config = {
   buildDeadlineSeconds: Number(process.env.BUILD_DEADLINE_SECONDS ?? BUILD_DEADLINE_SECONDS),
   limits: dockerLimits(JSON.parse(process.env.SANDBOX_RESOURCES ?? '{}') as object),
 };
+const cacheVolume = `${factory}-npm-cache`;
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
 
@@ -141,8 +143,10 @@ async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'fetch', fetched)) return;
   sandbox.build = 'running';
   const container = `${containerOf(sandbox)}-build`;
+  const cached = await ensureCache(deps);
+  if ((await cancelled(sandbox, deps)) || !record(sandbox, 'build', cached)) return;
   // nocopy: Docker would otherwise copy the image's /work into an empty volume and hand its root back to root.
-  const build = ['run', '--rm', ...sandboxArgs(container), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, config.buildImage, 'sh', '-c', buildScript(config)];
+  const build = ['run', '--rm', ...sandboxArgs(container), ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, config.buildImage, 'sh', '-c', buildScript(config)];
   const built = await deps.docker(build, { deadlineSeconds: config.buildDeadlineSeconds, container });
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'build', built)) return;
   await startApp(sandbox, deps);
@@ -152,12 +156,25 @@ async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
 async function fetchSource(sandbox: LocalSandbox, deps: Deps): Promise<Exit> {
   const created = await deps.docker(['volume', 'create', '--label', config.label, volumeOf(sandbox)]);
   if (sandbox.deleting || created.code !== 0) return created;
+  const cached = await ensureCache(deps);
+  if (sandbox.deleting || cached.code !== 0) return cached;
   const archive = deps.archive(sandbox.sha);
   const container = `${containerOf(sandbox)}-fetch`;
-  const extract = `tar x -C ${WORK_DIR} && chown -R ${SANDBOX_UID}:${SANDBOX_UID} ${WORK_DIR}`;
-  const args = ['run', '--rm', '--interactive', '--name', container, '--label', config.label, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.fetchImage, 'sh', '-c', extract];
+  const extract = `tar x -C ${WORK_DIR} && chown -R ${SANDBOX_UID}:${SANDBOX_UID} ${WORK_DIR} && chown ${SANDBOX_UID}:${SANDBOX_UID} ${CACHE_DIR}`;
+  const args = ['run', '--rm', '--interactive', '--name', container, '--label', config.label, ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.fetchImage, 'sh', '-c', extract];
   const [archived, extracted] = await Promise.all([archive.exit, deps.docker(args, { deadlineSeconds: FETCH_DEADLINE_SECONDS, container, input: archive.stdout ?? undefined })]);
   return archived.code === 0 ? extracted : archived;
+}
+
+// One labelled npm cache volume per factory; Docker would create an unlabelled one on its own, so it is created here. Creating it again is harmless.
+async function ensureCache(deps: Deps): Promise<Exit> {
+  const created = await deps.docker(['volume', 'create', '--label', config.label, cacheVolume]);
+  if (created.code === 0) return created;
+  return { code: created.code, output: `cannot create npm cache volume ${cacheVolume}: ${created.output}` };
+}
+
+function cacheArgs(): string[] {
+  return ['--volume', `${cacheVolume}:${CACHE_DIR}`, '--env', `npm_config_cache=${CACHE_DIR}`];
 }
 
 function record(sandbox: LocalSandbox, phase: 'fetch' | 'build', exit: Exit): boolean {
@@ -254,7 +271,8 @@ async function removeLeftovers(deps: Deps = realDeps): Promise<void> {
   const filter = ['--filter', `label=${config.label}`];
   const containers = (await deps.docker(['ps', '--all', '--quiet', ...filter])).output.split(/\s+/).filter(Boolean);
   if (containers.length) await deps.docker(['rm', '--force', ...containers]);
-  const volumes = (await deps.docker(['volume', 'ls', '--quiet', ...filter])).output.split(/\s+/).filter(Boolean);
+  // The npm cache outlives sandboxes and launcher restarts.
+  const volumes = (await deps.docker(['volume', 'ls', '--quiet', ...filter])).output.split(/\s+/).filter((name) => name && name !== cacheVolume);
   if (volumes.length) await deps.docker(['volume', 'rm', '--force', ...volumes]);
 }
 

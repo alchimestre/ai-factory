@@ -1,4 +1,4 @@
-// Usage: node deploy/local.ts <setup|up|down|status> [factory.yaml]
+// Usage: node deploy/local.ts <setup|up|down|destroy|status> [factory.yaml]
 //        node deploy/local.ts run <factory.yaml> <project>
 // Runs a factory on this machine: one process per agent on loopback, bare git repositories, sandboxes in Docker.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -12,7 +12,10 @@ import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { parse } from 'yaml';
 import { LOCAL_PORTS_ENV } from '../agent/service.ts';
+import { destroyFactory } from './destroy.ts';
+import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { resetAgentState } from './reset.ts';
 import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
 
@@ -30,23 +33,8 @@ const POLL_MS = 500;
 const EXECUTABLE = 0o755;
 const PRIVATE = 0o600;
 const GIT_IDENTITY = ['-c', 'user.name=factory', '-c', 'user.email=factory@factory.invalid', '-c', 'commit.gpgsign=false'];
-const USAGE = 'usage: node deploy/local.ts <setup|up|down|status> [factory.yaml] | run <factory.yaml> <project>';
+const USAGE = 'usage: node deploy/local.ts <setup|up|down|destroy|status> [factory.yaml] | run <factory.yaml> <project>';
 const DATA_IGNORE = '.factory/';
-// git runs the update hook with the pushing agent's environment, so POD_NAME names the pusher.
-const CODE_HOOK = `#!/bin/sh
-case "\${POD_NAME:-}" in
-  '') exit 0 ;;
-  coder-*) case "$1" in "refs/heads/agents/$POD_NAME/"*) exit 0 ;; esac ;;
-  integrator-*) case "$1" in refs/heads/integration|refs/candidates/*) exit 0 ;; esac ;;
-esac
-echo "$POD_NAME may not update $1" >&2
-exit 1
-`;
-const SCENARIOS_HOOK = `#!/bin/sh
-[ -z "\${POD_NAME:-}" ] && exit 0
-echo "$POD_NAME may not update $1" >&2
-exit 1
-`;
 
 const [command, configFile = 'factory.yaml', project] = process.argv.slice(2);
 if (!command) throw new Error(USAGE);
@@ -59,6 +47,7 @@ const statePath = join(home, 'state.json');
 
 if (command === 'up') await up();
 else if (command === 'down') await down();
+else if (command === 'destroy') process.exitCode = await destroyFactory({ name: config.name, home, down, docker: dockerCommand });
 else if (command === 'status') status();
 else if (command === 'run' && project) process.exitCode = await run(project);
 else if (command !== 'setup') throw new Error(USAGE);
@@ -111,6 +100,11 @@ async function down(): Promise<void> {
   console.log(`${config.name} stopped; its repositories and agent data stay in ${home}`);
 }
 
+function dockerCommand(args: string[]): Promise<{ code: number; output: string }> {
+  const result = spawnSync('docker', args, { encoding: 'utf8' });
+  return Promise.resolve({ code: result.status ?? 1, output: `${result.stdout}${result.stderr}${result.error ?? ''}` });
+}
+
 function status(): void {
   const state = loadState();
   for (const pod of podNames()) {
@@ -130,6 +124,7 @@ async function run(name: string): Promise<number> {
   const template = readFileSync(join(projectDir, 'spec.md'), 'utf8');
   // Specs with {{RUN}} take fresh feature names per run, so no branch or scenario set is reused.
   const runId = template.includes('{{RUN}}') ? String(Date.now()).slice(-6) : '';
+  resetAgentState(join(home, 'agents'));
   seedCode(projectDir);
   if (existsSync(join(projectDir, 'scenarios'))) pushScenarios(join(projectDir, 'scenarios'), runId ? `-${runId}` : '');
   const offsets = Object.fromEntries(podNames().map((pod) => [pod, existsSync(logOf(pod)) ? statSync(logOf(pod)).size : 0]));
@@ -283,8 +278,7 @@ function initRepository(dir: string, hook: string): void {
     const emptyTree = git(dir, ['mktree'], '');
     git(dir, ['update-ref', 'refs/heads/main', git(dir, ['commit-tree', emptyTree, '-m', 'chore: start'])]);
   }
-  writeFileSync(join(dir, 'hooks', 'update'), hook);
-  chmodSync(join(dir, 'hooks', 'update'), EXECUTABLE);
+  installHook(dir, hook);
 }
 
 function writePrompts(): void {
@@ -347,8 +341,8 @@ function seedFromDirectory(projectDir: string): void {
 function exportPatch(projectDir: string): string {
   const bare = join(home, 'code.git');
   const integrated = git(bare, ['for-each-ref', 'refs/heads/integration']) !== '';
-  const changes = integrated ? git(bare, ['diff', '--binary', 'main', 'integration']) : '';
-  const diff = changes ? `${changes}\n` : '';
+  // git() trims, which drops a trailing blank context line and corrupts the patch.
+  const diff = integrated ? execFileSync('git', ['diff', '--binary', 'main', 'integration'], { cwd: bare, encoding: 'utf8', maxBuffer: GIT_MAX_OUTPUT_BYTES }) : '';
   const runDir = join(home, 'runs', String(Date.now()));
   mkdirSync(runDir, { recursive: true });
   const patch = join(runDir, 'patch.diff');

@@ -160,6 +160,33 @@ test('the expiry timer retries a failed destroy until it succeeds', async () => 
   }
 });
 
+const cacheMount = 't-npm-cache:/npm-cache';
+const isCacheCreate = (args: string[]) => args[0] === 'volume' && args[1] === 'create' && args.at(-1) === 't-npm-cache';
+
+test('fetch and build containers mount the labelled npm cache, created before either starts', async () => {
+  stub((args) => (isAppRun(args) ? never() : undefined));
+  begin('3');
+  await until(() => calls.some(isAppRun));
+  const fetch = calls.find(isFetchRun) ?? [];
+  const build = calls.find(isBuildRun) ?? [];
+  for (const args of [fetch, build]) {
+    assert.ok(args.includes(cacheMount));
+    assert.ok(args.includes('npm_config_cache=/npm-cache'));
+  }
+  const create = calls.findIndex(isCacheCreate);
+  assert.ok(create >= 0 && create < calls.indexOf(fetch));
+  assert.deepEqual(calls[create].slice(0, 4), ['volume', 'create', '--label', 'factory.local=t']);
+  assert.ok(calls.filter(isCacheCreate).length >= 2);
+});
+
+test('a failed cache volume create fails the sandbox naming the volume and starts no container', async () => {
+  stub((args) => (isCacheCreate(args) ? { code: 1, output: 'boom' } : undefined));
+  const id = begin('4');
+  await until(() => sandboxes.get(id)?.fetch === 'failed');
+  assert.match(sandboxes.get(id)?.failureLog ?? '', /t-npm-cache/);
+  assert.equal(calls.some((args) => args[0] === 'run'), false);
+});
+
 test('a failed volume create fails the sandbox with its error, starts no container, and the expiry still cleans up', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
