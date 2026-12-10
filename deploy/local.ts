@@ -46,8 +46,9 @@ exit 1
 const [command, configFile, project] = process.argv.slice(2);
 if (!command || !configFile) throw new Error(USAGE);
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
-const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
-const home = join(REPO_ROOT, '.factory', config.name);
+const configDir = dirname(realpathSync(configFile));
+const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(configDir, dir)));
+const home = join(configDir, '.factory', config.name);
 const statePath = join(home, 'state.json');
 
 if (command === 'up') await up();
