@@ -86,7 +86,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit |
-| `extensions` | Extension directories, relative to the factory file, applied in order; see [Extensions](#extensions) |
+| `extensions` | Extension directories, relative to the factory file (its symlink target when `factories/<name>.yaml` links into a project repo), applied in order; see [Extensions](#extensions) |
 
 ## Deploy
 

@@ -1,5 +1,5 @@
 // Usage: node deploy/factory.ts <factory.yaml>   prints the factory's manifests; pipe them to `kubectl apply -f -`.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
@@ -51,7 +51,7 @@ const RUNTIME_LABEL = 'factory.example/runtime-class';
 
 const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
-const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(configFile), dir)));
+const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
 const sandbox = mergeSandbox(config.sandbox, extensions);
 const app = new App();
 const chart = new Chart(app, config.name);
