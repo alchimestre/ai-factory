@@ -121,25 +121,29 @@ function diagram(factory) {
   return svg;
 }
 
-// Orchestrator with its services beneath it, coders to its right in columns of CODERS_PER_COLUMN, what those reach further right.
+// Orchestrator on the left, everything it calls in one column, what those reach to the right. Coders past
+// CODERS_PER_COLUMN start another column beside the first, so the sheet stops growing taller.
 function layout(factory) {
   const nodes = new Map();
   const place = (name, role, column, row, ready) => nodes.set(name, { name, role, column, row, ready });
   const byRole = (role) => factory.pods.filter((pod) => pod.role === role);
-  const hubRow = 1;
+  const coders = byRole('coder');
+  const coderRows = Math.min(coders.length, CODERS_PER_COLUMN);
+  const shift = Math.max(0, Math.ceil(coders.length / CODERS_PER_COLUMN) - 1);
+  const others = [...SERVICE_ROLES.flatMap((role) => (role === 'coder' ? [] : byRole(role))), ...factory.pods.filter((pod) => !PLACED_ROLES.includes(pod.role))];
+  const coderStart = others.filter((pod) => pod.role === 'planner').length;
+  others.forEach((pod, index) => place(pod.name, pod.role, 2, index < coderStart ? index : index + coderRows, pod.ready));
+  coders.forEach((pod, index) => place(pod.name, pod.role, 2 + Math.floor(index / CODERS_PER_COLUMN), coderStart + (index % CODERS_PER_COLUMN), pod.ready));
+  const rowCount = others.length + coderRows;
+  const rowOf = (role, fallback) => nodes.get(byRole(role)[0]?.name)?.row ?? fallback;
+  const hubRow = Math.max(1, (rowCount - 1) / 2);
   place('advisor', 'advisor', 1, 0, true);
   for (const pod of byRole('orchestrator')) place(pod.name, pod.role, 1, hubRow, pod.ready);
   for (const pod of byRole('operator')) place(pod.name, pod.role, 0, hubRow, pod.ready);
-  const coders = byRole('coder');
-  coders.forEach((pod, index) => place(pod.name, pod.role, 2 + Math.floor(index / CODERS_PER_COLUMN), index % CODERS_PER_COLUMN, pod.ready));
-  const coderColumns = Math.max(1, Math.ceil(coders.length / CODERS_PER_COLUMN));
-  const services = [...SERVICE_ROLES.filter((role) => role !== 'coder').flatMap(byRole), ...factory.pods.filter((pod) => !PLACED_ROLES.includes(pod.role))];
-  services.forEach((pod, index) => place(pod.name, pod.role, 1, hubRow + 1 + index, pod.ready));
-  for (const pod of byRole('forgejo')) place(pod.name, pod.role, 2 + coderColumns, hubRow, pod.ready);
-  const judge = services.findIndex((pod) => pod.role === 'judge');
-  const sandboxRow = Math.max(Math.min(coders.length, CODERS_PER_COLUMN), judge < 0 ? 0 : hubRow + 1 + judge);
-  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: 2, row: sandboxRow + index, ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
-  for (const pod of byRole('npm-cache')) place(pod.name, pod.role, 3, sandboxRow, pod.ready);
+  for (const pod of byRole('forgejo')) place(pod.name, pod.role, 3 + shift, coderStart + (coderRows - 1) / 2, pod.ready);
+  const sandboxRow = rowOf('judge', rowCount);
+  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: 3 + shift, row: sandboxRow + index, ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
+  for (const pod of byRole('npm-cache')) place(pod.name, pod.role, 4 + shift, sandboxRow, pod.ready);
   return nodes;
 }
 
