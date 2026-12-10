@@ -1,18 +1,18 @@
 export const SANDBOX_LABEL = 'factory.example/sandbox';
-const APP_PORT = 8080;
+export const APP_PORT = 8080;
 const DEFAULT_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
 
 const ANNOTATION_PREFIX = 'factory.example/';
 const SHA_PREFIX_LENGTH = 12;
 const WORK_CLAIM_SIZE = '1Gi';
 const WORK_DIR = '/work';
-const FETCH_DEADLINE_SECONDS = 300;
-const BUILD_DEADLINE_SECONDS = 1800;
+export const FETCH_DEADLINE_SECONDS = 300;
+export const BUILD_DEADLINE_SECONDS = 1800;
 const REPO_BUILD_SCRIPT = 'factory/build';
 const REPO_RUN_SCRIPT = 'factory/run';
 const BUILD_LOG_FILE = '/tmp/build.log';
 // Kubernetes truncates a termination message at 4096 bytes.
-const BUILD_LOG_TAIL_BYTES = 4000;
+export const BUILD_LOG_TAIL_BYTES = 4000;
 // Fetch extracts as this uid, so the build (same uid) can write what fetch left; must match the build image's USER.
 export const SANDBOX_UID = 1000;
 
@@ -150,7 +150,7 @@ export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig) 
 }
 
 export function buildJob(id: string, config: SandboxConfig) {
-  const build = `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${config.buildCommand}; fi`;
+  const build = buildScript(config);
   const keepLog = `cat ${BUILD_LOG_FILE}; tail -c ${BUILD_LOG_TAIL_BYTES} ${BUILD_LOG_FILE} > /dev/termination-log`;
   const container = {
     name: 'build',
@@ -170,7 +170,7 @@ export function runPod(id: string, config: SandboxConfig) {
     name: 'app',
     image: config.runImage ?? config.buildImage,
     workingDir: WORK_DIR,
-    command: ['sh', '-c', `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${config.runCommand}; fi`],
+    command: ['sh', '-c', runScript(config)],
     env: [...extraEnv(config), { name: 'PORT', value: String(APP_PORT) }],
     ports: [{ containerPort: APP_PORT }],
     readinessProbe: { tcpSocket: { port: APP_PORT } },
@@ -187,6 +187,15 @@ export function runPod(id: string, config: SandboxConfig) {
     metadata: { name: `${id}-run`, labels: labels(id, 'run') },
     spec: sandboxPodSpec(container, volumes, config),
   };
+}
+
+// A repository's factory/build and factory/run replace the factory's commands.
+export function buildScript({ buildCommand }: Pick<SandboxConfig, 'buildCommand'>): string {
+  return `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${buildCommand}; fi`;
+}
+
+export function runScript({ runCommand }: Pick<SandboxConfig, 'runCommand'>): string {
+  return `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${runCommand}; fi`;
 }
 
 export function appService(id: string) {

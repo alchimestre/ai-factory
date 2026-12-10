@@ -3,32 +3,12 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
-import type { CustomModel, CustomProvider } from '../agent/model.ts';
-import { extensionManifests, loadExtension, mergeSandbox, promptsWith, type Extension, type SandboxSettings } from './extensions.ts';
+import { extensionManifests, loadExtension, mergeSandbox, promptsWith, type Extension } from './extensions.ts';
+import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 
-export type Role = { model: string; replicas?: number; contextTokens?: number };
-export type FactoryConfig = {
-  name: string;
-  image: string;
-  providerKeys: Record<string, string>;
-  // OpenAI-compatible providers outside pi-ai's catalog, by provider id; a role names one as `<id>/<model id>`.
-  providers?: Record<string, { baseUrl: string; models: CustomModel[] }>;
-  // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
-  extensions?: string[];
-  sandbox: Partial<SandboxSettings>;
-  // Without `advisor`, no agent gets consult_advisor and notes are checked by the reviewer's model.
-  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role };
-};
-type Env = { name: string; value?: string; valueFrom?: object };
-type AgentSpec = {
-  role: string;
-  env: Env[];
-  replicas?: number;
-  command?: string[];
-  port?: 'a2a' | 'https';
-  prompts?: boolean;
-};
+type PodEnv = { name: string; value?: string; valueFrom?: object };
+type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
 
 const AGENT_PORT = 8443;
 const ARCHIVE_PORT = 8080;
@@ -193,11 +173,11 @@ function launcher(): void {
   add(statefulSet('launcher', 1, pod));
 }
 
-function launcherEnv(): Env[] {
+function launcherEnv(): PodEnv[] {
   const json = (setting: object | undefined, name: string) => (setting && Object.keys(setting).length ? [value(name, JSON.stringify(setting))] : []);
   return [
-    value('ORCHESTRATOR', 'orchestrator-0'),
-    value('OBSERVERS', 'judge-0'),
+    value('ORCHESTRATOR', LAUNCHER_CALLER),
+    value('OBSERVERS', SANDBOX_OBSERVER),
     value('FORGEJO_URL', `https://forgejo-0.forgejo.${ns}.svc`),
     value('CODE_REPO', 'factory/code'),
     value('SANDBOX_NAMESPACE', sandboxNs),
@@ -227,34 +207,19 @@ function extensionTools(): void {
 }
 
 function agents(): void {
-  const { roles } = config;
-  const codeRepo = value('CODE_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`);
-  const coderUrls = Array.from({ length: replicasOf(roles.coder) }, (_, index) => agentUrl('coder', index)).join(',');
-  const noteChecker = roles.advisor ?? roles.reviewer;
-  const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(roles.advisor)] : [];
-  agent({
-    role: 'orchestrator',
-    port: 'a2a',
-    prompts: true,
-    env: [
-      value('CALLERS', 'operator'),
-      value('CODER_URLS', coderUrls),
-      value('PLANNER_URL', agentUrl('planner', 0)),
-      value('REVIEWER_URL', agentUrl('reviewer', 0)),
-      value('INTEGRATOR_URL', agentUrl('integrator', 0)),
-      value('JUDGE_URL', agentUrl('judge', 0)),
-      value('LAUNCHER_URL', agentUrl('launcher', 0)),
-      ...modelEnv(roles.orchestrator),
-      ...advisor,
-    ],
-  });
-  agent({ role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(roles.planner), ...advisor] });
-  agent({ role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('INTEGRATOR_URL', agentUrl('integrator', 0)), ...modelEnv(roles.coder)] });
-  const scenarios = value('SCENARIOS_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`);
-  agent({ role: 'judge', port: 'https', command: ['node', 'agent/judge.ts'], env: [value('CALLERS', 'orchestrator'), scenarios, value('SANDBOX_NAMESPACE', sandboxNs), ...modelEnv(roles.judge)] });
-  agent({ role: 'reviewer', port: 'https', prompts: true, command: ['node', 'agent/reviewer.ts'], env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(roles.reviewer)] });
-  // The note reviewer runs under truthiness, which keeps its stdout; PID 1's stdout is the container log.
-  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', NOTE_REVIEWER), value('LLM_LOG', '/proc/1/fd/1'), value('ADVISOR_MODEL', noteChecker.model), ...keyEnv(noteChecker)] });
+  const addresses = {
+    agentUrl,
+    codeRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`,
+    scenariosRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`,
+    sandboxAddressPattern: `^sb-[a-z0-9-]+\\.${sandboxNs}\\.svc:8080$`,
+    noteReviewer: NOTE_REVIEWER,
+    // The note reviewer runs under truthiness, which keeps its stdout; PID 1's stdout is the container log.
+    llmLog: '/proc/1/fd/1',
+  };
+  for (const { script, ...spec } of agentSpecs(config, addresses)) {
+    const selfUrl = spec.port === 'a2a' ? [value('AGENT_URL', `https://$(POD_NAME).${spec.role}.${ns}.svc:${AGENT_PORT}`)] : [];
+    agent({ ...spec, env: [...selfUrl, ...spec.env], ...(script && { command: ['node', script] }) });
+  }
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 
@@ -270,18 +235,7 @@ function viewerAccess(): void {
   }
 }
 
-function providersEnv(): Env[] {
-  if (!config.providers) return [];
-  const providers: CustomProvider[] = Object.entries(config.providers).map(([id, { baseUrl, models }]) => {
-    const apiKeyEnv = config.providerKeys[id];
-    if (!apiKeyEnv) throw new Error(`providerKeys has no entry for provider ${id}`);
-    // One key serves every factory; the namespace tells them apart in the provider's logs.
-    return { id, baseUrl, apiKeyEnv, headers: { 'X-Caller-Namespace': ns }, models };
-  });
-  return [value('MODEL_PROVIDERS', JSON.stringify(providers))];
-}
-
-function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }: AgentSpec): void {
+function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }: PodSpec): void {
   if (port) add(headlessService(role, port, AGENT_PORT));
   const mounts = [{ name: 'tls', mountPath: '/tls', readOnly: true }];
   const volumes: object[] = [tlsVolume(role)];
@@ -302,7 +256,7 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
     image: config.image,
     imagePullPolicy: 'IfNotPresent',
     ...(command && { command }),
-    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...providersEnv(), ...env],
+    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...[...providersEnv(config), ...env].map(podEnv)],
     ...(port && { ports: [{ name: port, containerPort: AGENT_PORT }], readinessProbe: { tcpSocket: { port } } }),
     volumeMounts: mounts,
     resources: AGENT_RESOURCES,
@@ -311,17 +265,9 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
   add(statefulSet(role, replicas, pod, port ? AGENT_DATA_SIZE : undefined));
 }
 
-function modelEnv(role: Role): Env[] {
-  const env = [value('MODEL', role.model), ...keyEnv(role)];
-  if (role.contextTokens) env.push(value('CONTEXT_TOKENS', String(role.contextTokens)));
-  return env;
-}
-
-function keyEnv({ model }: Role): Env[] {
-  const provider = model.split('/')[0];
-  const key = config.providerKeys[provider];
-  if (!key) throw new Error(`providerKeys has no entry for provider ${provider} of model ${model}`);
-  return [{ name: key, valueFrom: { secretKeyRef: { name: 'factory-keys', key } } }];
+// Credentials come from the factory-keys Secret.
+function podEnv(entry: Env): PodEnv {
+  return entry.secret ? { name: entry.name, valueFrom: { secretKeyRef: { name: 'factory-keys', key: entry.name } } } : entry;
 }
 
 function withTools(): Extension[] {
@@ -366,14 +312,6 @@ function tlsVolume(role: string, usages = 'digital signature,client auth,server 
 
 function agentUrl(role: string, index: number): string {
   return `https://${role}-${index}.${role}.${ns}.svc:${AGENT_PORT}`;
-}
-
-function replicasOf(role: Role): number {
-  return role.replicas ?? 1;
-}
-
-function value(name: string, text: string): Env {
-  return { name, value: text };
 }
 
 function add(manifest: object): void {

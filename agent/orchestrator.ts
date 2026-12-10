@@ -149,19 +149,19 @@ export class Factory {
   // `rework` sends a coder back to an earlier attempt with feedback, such as a conflict with integration.
   async deliver(feature: string, brief: string, scenarioSet = feature, rework?: Rework): Promise<Delivery> {
     const work = { feature, brief, scenarioSet, startFrom: rework?.startFrom };
-    return this.peers.coders.use((coderUrl) => this.roundsOn(coderUrl, work, rework?.feedback ?? ''));
+    return this.peers.coders.use((coder) => this.roundsOn(coder, work, rework?.feedback ?? ''));
   }
 
-  private async roundsOn(coderUrl: string, work: Work, feedback: string): Promise<Delivery> {
+  private async roundsOn(coder: Coder, work: Work, feedback: string): Promise<Delivery> {
     const { feature, brief, scenarioSet, startFrom } = work;
-    const branch = `agents/${podOf(coderUrl)}/${feature}`;
+    const branch = `agents/${coder.name}/${feature}`;
     let previousSha: string | undefined;
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
-      const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, request, feature);
+      const reply = await this.askCoder(coder.url, `${this.runId}-${round}`, request, feature);
       const sha = lastSha(reply);
-      this.report('coded', { feature, round, sha, coder: podOf(coderUrl) });
+      this.report('coded', { feature, round, sha, coder: coder.name });
       if (!sha || sha === previousSha) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
         return { delivered: false, rounds: round, text, branch };
@@ -324,23 +324,30 @@ export class Factory {
   }
 }
 
+export type Coder = { name: string; url: string };
+
+// CODER_URLS lists coder-0, coder-1, … in order; a local factory's URLs are all localhost, so names come from the position.
+export function codersOf(urls: string[]): Coder[] {
+  return urls.map((url, index) => ({ name: `coder-${index}`, url }));
+}
+
 // A coder pod has one working copy, so it works on one delivery at a time; parallel deliveries need several pods.
 export class CoderPool {
-  private readonly idle: string[];
-  private readonly waiting: ((url: string) => void)[] = [];
+  private readonly idle: Coder[];
+  private readonly waiting: ((coder: Coder) => void)[] = [];
 
-  constructor(urls: string[]) {
-    this.idle = [...urls];
+  constructor(coders: Coder[]) {
+    this.idle = [...coders];
   }
 
-  async use<T>(work: (coderUrl: string) => Promise<T>): Promise<T> {
-    const url = this.idle.shift() ?? await new Promise<string>((resolve) => this.waiting.push(resolve));
+  async use<T>(work: (coder: Coder) => Promise<T>): Promise<T> {
+    const coder = this.idle.shift() ?? await new Promise<Coder>((resolve) => this.waiting.push(resolve));
     try {
-      return await work(url);
+      return await work(coder);
     } finally {
       const next = this.waiting.shift();
-      if (next) next(url);
-      else this.idle.push(url);
+      if (next) next(coder);
+      else this.idle.push(coder);
     }
   }
 }

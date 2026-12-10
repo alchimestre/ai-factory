@@ -1,6 +1,6 @@
 # ai-factory
 
-A software factory on Kubernetes: give it a written specification, and LLM agents plan the features, code each one on its own branch, build and test it in an isolated sandbox, and merge it onto an always-green `integration` branch. An independent judge checks every feature against hidden acceptance scenarios that the coders never see.
+A software factory, on Kubernetes or as local processes: give it a written specification, and LLM agents plan the features, code each one on its own branch, build and test it in an isolated sandbox, and merge it onto an always-green `integration` branch. An independent judge checks every feature against hidden acceptance scenarios that the coders never see.
 
 ![Agents and services](architecture.svg)
 
@@ -125,6 +125,47 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 
 To run several factories, deploy one file per factory; each gets its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
+## Run locally
+
+The same roles run as one process each on `localhost`, with bare git repositories in place of Forgejo and Docker containers as sandboxes. `deploy/roles.ts` holds what both bindings share: roles, who may call each, and their settings.
+
+| Command | Does |
+|---|---|
+| `/factory up <factory.yaml>` | Creates `.factory/<name>/` (repositories, prompts, agent data, logs) and starts every agent |
+| `/factory status <factory.yaml>` | Each agent's process, URL and log |
+| `/factory run <factory.yaml> <project>` | Seeds `code.git` from `<project>/seed`, pushes its scenarios, sends its spec and prints the result JSON |
+| `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data stays, and `up` resumes durable work |
+
+`/factory` is a slash command in `.claude/commands/factory.md`; without an agent, run `node deploy/local.ts` with the same arguments.
+
+1. Install the dependencies and fill in the keys:
+
+   ```sh
+   npm ci
+   cp .env.example .env
+   ```
+
+2. Start Docker, then the factory:
+
+   ```sh
+   node deploy/local.ts up factories/example.yaml
+   ```
+
+3. Send it a project, or a spec such as `bench/specs/app`:
+
+   ```sh
+   node deploy/local.ts run factories/example.yaml bench/specs/app
+   ```
+
+| Boundary | Local enforcement |
+|---|---|
+| Agent identity | Plain HTTP on loopback; a caller names itself in `x-factory-caller` and proves it with the factory's token, kept in `.factory/<name>/state.json` |
+| Branch ownership | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
+| Hidden scenarios | Coders' file tools stop at their working copy, and `scenarios.git` is outside it |
+| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB; the app is published on `127.0.0.1` only |
+
+Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHosts`, `sandbox.resources` and extension `manifests/` are ignored.
+
 ## Extensions
 
 An extension adds a project's stack to a factory without changing this repository. It is a directory, usually in the project's own repository:
@@ -221,3 +262,7 @@ npm test
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
 - The factories view has no login: whoever reaches its port sees pod, feature and model names.
+- Locally, builds reach any host and npm's public registry, and the app can reach the host's ports; agents still refuse callers without the token.
+- Locally, every agent is `localhost`, so call telemetry names the callee `localhost` and the factories view does not apply.
+- One local factory per name: `up` refuses while its agents run.
+- `bench/*.sh` drive a Kubernetes factory only; locally, `/factory run` sends one project.

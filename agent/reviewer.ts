@@ -4,11 +4,11 @@ import { askModel } from './advisor.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
 
 const PORT = 8443;
-const WORK_DIR = '/data/review';
-const PROMPT_FILE = '/prompts/reviewer.md';
+const WORK_DIR = `${DATA_DIR}/review`;
+const PROMPT_FILE = `${PROMPT_DIR}/reviewer.md`;
 const MAX_DIFF_CHARS = 120_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 // Models add bullets, numbers or bold around the label; missing one would approve a blocking finding.
@@ -27,7 +27,7 @@ function main(): void {
   const model = parseModelSpec(required('MODEL'));
   const instructions = readFileSync(PROMPT_FILE, 'utf8');
   mkdirSync(WORK_DIR, { recursive: true });
-  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, model, instructions),
+  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, model, instructions),
     () => log('started', { port: PORT, model: required('MODEL') }));
 }
 

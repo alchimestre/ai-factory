@@ -1,6 +1,4 @@
 import { readFileSync } from 'node:fs';
-import https from 'node:https';
-import { rootCertificates, type TLSSocket } from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AgentCard } from '@a2a-js/sdk';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -8,21 +6,17 @@ import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
-import { Agent, setGlobalDispatcher } from 'undici';
 import { advisorExtension } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
 import { coderEnv, coderExtension } from './coder.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
-import { CoderPool, orchestratorExtension } from './orchestrator.ts';
-import { HTTP_NOT_FOUND, HTTP_OK, logger, required, tlsOptions } from './service.ts';
+import { CoderPool, codersOf, orchestratorExtension } from './orchestrator.ts';
+import { callerName, createServer, DATA_DIR, HTTP_NOT_FOUND, HTTP_OK, listen, logger, PROMPT_DIR, required, useFactoryIdentity } from './service.ts';
 
 const A2A_PORT = 8443;
-const TLS_RELOAD_INTERVAL_MS = 3_600_000;
-const DATA_DIR = '/data';
-const PROMPT_DIR = '/prompts';
 // Must match EXTENSIONS_DIR in deploy/factory.ts.
-const EXTENSIONS_DIR = '/app/extensions';
+const EXTENSIONS_DIR = process.env.EXTENSIONS_DIR ?? '/app/extensions';
 const MAX_TOOL_ROUNDS = 200;
 const PEER_MAX_TOOL_ROUNDS = 20;
 const context = BACKGROUND_CONTEXT;
@@ -39,9 +33,9 @@ const configuredContext = process.env.CONTEXT_TOKENS;
 const contextTokens = contextCapTokens(configuredContext ? Number(configuredContext) : undefined, catalogModel.contextWindow);
 const isCoder = role === 'coder';
 
-setOutboundDispatcher();
+useFactoryIdentity(podName);
 const registry = createRegistry();
-if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE'), required('INTEGRATOR_URL')));
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(','), required('INTEGRATOR_URL')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
@@ -80,12 +74,8 @@ const a2a = a2aHttpHandler(
   createDurableA2A({ harness, card: agentCard(), conversation: conversationFor, documents: true }),
   { authenticate: callerOf, maxBodyBytes: A2A_DOCUMENT_MAX_BODY_BYTES },
 );
-const server = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, serve);
-server.listen(A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL'), contextTokens }));
-setInterval(() => {
-  server.setSecureContext(tlsOptions());
-  setOutboundDispatcher();
-}, TLS_RELOAD_INTERVAL_MS);
+const server = createServer(serve);
+listen(server, A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL'), contextTokens }));
 harness.resume();
 process.on('SIGTERM', () => void shutdown());
 
@@ -99,10 +89,9 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
 }
 
 function callerOf(request: IncomingMessage): string | undefined {
-  const commonName = (request.socket as TLSSocket).getPeerCertificate().subject?.CN;
-  const caller = typeof commonName === 'string' ? commonName : undefined;
+  const caller = callerName(request);
   if (caller && callerPattern.test(caller)) return caller;
-  log('caller refused', { caller: commonName });
+  log('caller refused', { caller });
   return undefined;
 }
 
@@ -120,19 +109,13 @@ function agentCard(): AgentCard {
     description: `${role} agent of the software factory`,
     version: '1.0.0',
     supportedInterfaces: [
-      { url: `https://${podName}.${role}.${required('NAMESPACE')}.svc:${A2A_PORT}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
+      { url: `${required('AGENT_URL')}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
     ],
     capabilities: { streaming: true },
     defaultInputModes: ['text/plain', 'text/markdown'],
     defaultOutputModes: ['text/plain'],
     skills: [{ id: role, name: role, description: `Work as the factory's ${role}`, tags: [role] }],
   });
-}
-
-// Outbound calls present the pod certificate, so peers and the launcher know the caller.
-function setOutboundDispatcher(): void {
-  const { key, cert, ca } = tlsOptions();
-  setGlobalDispatcher(new Agent({ connect: { key, cert, ca: [...rootCertificates, ca.toString('utf8')] } }));
 }
 
 async function shutdown(): Promise<void> {
@@ -144,7 +127,7 @@ async function shutdown(): Promise<void> {
 }
 
 function coderPool(variable: string): CoderPool {
-  return new CoderPool(required(variable).split(','));
+  return new CoderPool(codersOf(required(variable).split(',')));
 }
 
 function peersFromEnv() {
@@ -155,7 +138,7 @@ function peersFromEnv() {
     integratorUrl: required('INTEGRATOR_URL'),
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
-    observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
+    observer: required('SANDBOX_OBSERVER'),
   };
 }
 

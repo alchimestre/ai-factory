@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { connectAgent, isTask, newMessageId, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { sendMessage } from '../agent/coder.ts';
-import { required } from '../agent/service.ts';
+import { A2A_CONNECTION, required } from '../agent/service.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
 const ORCHESTRATOR_URL = required('ORCHESTRATOR_URL');
@@ -14,7 +14,7 @@ const spec = readFileSync(0, 'utf8');
 const before = await usageOf(ORCHESTRATOR_URL);
 const plannerBefore = await usageOf(PLANNER_URL);
 const started = Date.now();
-const client = await connectAgent(ORCHESTRATOR_URL);
+const client = await connectAgent(ORCHESTRATOR_URL, A2A_CONNECTION);
 const response = await sendMessage(client, spec, newMessageId());
 const result = isTask(response) ? await waitForTask(client, response.id) : response;
 const seconds = Math.round((Date.now() - started) / 1000);

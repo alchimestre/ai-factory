@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -12,20 +12,19 @@ import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
-import { TLS_DIR } from './service.ts';
+import { A2A_CONNECTION, DATA_DIR, TLS_DIR } from './service.ts';
 import { tracked } from './telemetry.ts';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
-const WORK_DIR = '/data/work';
+const WORK_DIR = `${DATA_DIR}/work`;
 export const INTEGRATION = 'integration';
 export const FEATURE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_MAX_OUTPUT_BYTES = 1_000_000;
-const A2A_PORT = 8443;
 const AGENT_BRANCH = /^agents\/[a-z0-9-]+\/[a-z0-9-]+$/;
 const runFile = promisify(execFile);
 
-export function coderExtension(podName: string, repoUrl: string, namespace: string, integratorUrl: string) {
+export function coderExtension(podName: string, repoUrl: string, coderUrls: string[], integratorUrl: string) {
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
@@ -130,8 +129,10 @@ export function coderExtension(podName: string, repoUrl: string, namespace: stri
       return attempt(async () => {
         const peer = await coderOf(git, feature, podName);
         if (!peer) return `No coder has started ${feature} yet. Build from your brief; once ${feature} is delivered, git_merge integration.`;
-        const role = peer.replace(/-\d+$/, '');
-        const answer = await askAgent(`https://${peer}.${role}.${namespace}.svc:${A2A_PORT}`, newMessageId(), `Feature: ${feature}\n\n${question}`, feature);
+        // CODER_URLS lists coder-0, coder-1, … in order.
+        const peerUrl = coderUrls[Number(peer.slice(peer.lastIndexOf('-') + 1))];
+        if (!peerUrl) throw new Error(`${peer} is not a coder of this factory`);
+        const answer = await askAgent(peerUrl, newMessageId(), `Feature: ${feature}\n\n${question}`, feature);
         return `${peer}, on agents/${peer}/${feature}, answers:\n${answer}`;
       });
     },
@@ -203,12 +204,17 @@ async function coderOf(git: (cwd: string, args: string[]) => Promise<string>, fe
 
 // The agent dedupes on messageId, so a replayed call with the same id resumes the same task.
 export function askAgent(url: string, messageId: string, text: string, what: string): Promise<string> {
-  return tracked(new URL(url).hostname.split('.')[0], what, async () => {
-    const client = await connectAgent(url);
+  return tracked(agentOf(url), what, async () => {
+    const client = await connectAgent(url, A2A_CONNECTION);
     const response = await sendMessage(client, text, messageId);
     const result = isTask(response) ? await waitForTask(client, response.id) : response;
     return textOf(result);
   });
+}
+
+// A cluster addresses agents as <pod name>.<service>; locally every agent is localhost.
+export function agentOf(url: string): string {
+  return new URL(url).hostname.split('.')[0];
 }
 
 const A2A_TEXT_BYTES = 8_192;
@@ -241,10 +247,11 @@ export class WorkDirEnv extends NodeExecutionEnv {
   }
 }
 
+// A directory inside another repository is no repository of its own: git commands there would change the outer one.
 export async function isRepository(cwd: string): Promise<boolean> {
   try {
-    await runFile('git', ['rev-parse', '--git-dir'], { cwd });
-    return true;
+    const { stdout } = await runFile('git', ['rev-parse', '--show-toplevel'], { cwd });
+    return stdout.trim() === realpathSync(cwd);
   } catch {
     return false;
   }

@@ -2,11 +2,11 @@ import { mkdirSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
 import { draftNote, lookupNotes, type Notes, notesByPath, notesIn, notesIndex, type Quote, refreshNotes } from './notes.ts';
-import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
-const WORK_DIR = '/data/integration';
-const NOTES_DIR = '/data/truthiness';
+const WORK_DIR = `${DATA_DIR}/integration`;
+const NOTES_DIR = `${DATA_DIR}/truthiness`;
 const MAX_NOTE_CHARS = 1_000;
 const MAX_QUOTES = 5;
 const ORCHESTRATOR = /^orchestrator-\d+$/;
@@ -34,7 +34,7 @@ function main(): void {
   const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
   const notes = notesIn(NOTES_DIR, podName);
   mkdirSync(WORK_DIR, { recursive: true });
-  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => route(request, response, caller, repo, notes), () => {
+  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => route(request, response, caller, repo, notes), () => {
     log('started', { port: PORT });
     serialized(async () => {
       const head = await gitIn(repo)(['rev-parse', await freshBase(repo)]);

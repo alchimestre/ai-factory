@@ -1,19 +1,13 @@
-import { readFileSync } from 'node:fs';
-import { TLS_DIR } from '../agent/service.ts';
-import { Agent, setGlobalDispatcher } from 'undici';
+import { required, useFactoryIdentity } from '../agent/service.ts';
 
 const USAGE_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 
 export type Totals = Record<(typeof USAGE_FIELDS)[number] | 'cost', number>;
 type UsageBucket = Partial<Record<(typeof USAGE_FIELDS)[number], number>> & { cost?: { total?: number } };
 
-// Every bench call presents the pod certificate and may wait as long as a delivery takes.
+// Every bench call identifies as this operator and may wait as long as a delivery takes.
 export function usePodIdentity(): void {
-  setGlobalDispatcher(new Agent({
-    connect: { cert: readFileSync(`${TLS_DIR}/tls.crt`), key: readFileSync(`${TLS_DIR}/tls.key`), ca: readFileSync(`${TLS_DIR}/ca.crt`) },
-    bodyTimeout: 0,
-    headersTimeout: 0,
-  }));
+  useFactoryIdentity(required('POD_NAME'), { bodyTimeout: 0, headersTimeout: 0 });
 }
 
 // An agent's session spend so far, summed over its models.

@@ -7,10 +7,10 @@ import type { Api, ClassifierApi, ClassifierModel, ClassifierQuestion, Model, Th
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { recordLlm, tracked, usageOf } from './telemetry.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
-const SCENARIO_DIR = '/data/scenarios';
+const SCENARIO_DIR = `${DATA_DIR}/scenarios`;
 const REQUEST_TIMEOUT_MS = 30_000;
 const REACHABLE_DEADLINE_MS = 60_000;
 const REACHABLE_POLL_MS = 1_000;
@@ -53,7 +53,7 @@ function main(): void {
   const scenariosUrl = required('SCENARIOS_REPO_URL');
   const classifier = classifierFromEnv();
   mkdirSync(SCENARIO_DIR, { recursive: true });
-  serveMtls(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, scenariosUrl, classifier),
+  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, scenariosUrl, classifier),
     () => log('started', { port: PORT, model: required('MODEL') }));
 }
 
@@ -278,5 +278,5 @@ export function parseScenario(file: string, text: string): Scenario {
 }
 
 function sandboxAddress(): RegExp {
-  return new RegExp(`^sb-[a-z0-9-]+\\.${required('SANDBOX_NAMESPACE')}\\.svc:8080$`);
+  return new RegExp(required('SANDBOX_ADDRESS_PATTERN'));
 }

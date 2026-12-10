@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFeedback, CoderPool, coderRequest, Factory, lastSha } from './orchestrator.ts';
+import { buildFeedback, CoderPool, codersOf, coderRequest, Factory, lastSha } from './orchestrator.ts';
 
 const OLD_SHA = 'a'.repeat(40);
 const NEW_SHA = 'b'.repeat(40);
@@ -12,15 +12,15 @@ test('the delivered commit is the last full SHA in the coder reply', () => {
 
 test('a coder pod takes one delivery at a time and waiting deliveries get the next free pod', async () => {
   const deliveries = 5;
-  const pool = new CoderPool(['coder-0', 'coder-1']);
+  const pool = new CoderPool(codersOf(['url-0', 'url-1']));
   const busy = new Set<string>();
   const used: string[] = [];
-  const deliver = () => pool.use(async (url) => {
-    assert.ok(!busy.has(url), `${url} got two deliveries at once`);
-    busy.add(url);
-    used.push(url);
+  const deliver = () => pool.use(async ({ name }) => {
+    assert.ok(!busy.has(name), `${name} got two deliveries at once`);
+    busy.add(name);
+    used.push(name);
     await new Promise((resolve) => setImmediate(resolve));
-    busy.delete(url);
+    busy.delete(name);
   });
   await Promise.all(Array.from({ length: deliveries }, deliver));
   assert.deepEqual(new Set(used), new Set(['coder-0', 'coder-1']));
@@ -28,8 +28,8 @@ test('a coder pod takes one delivery at a time and waiting deliveries get the ne
 });
 
 test('a failed round goes back to the same coder with the feedback, on its own branch', async () => {
-  const coderUrl = 'https://coder-0.coder.agents.svc:8443';
-  const factory = new Factory({ coders: new CoderPool([coderUrl]), plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
+  const coderUrl = 'http://localhost:60365';
+  const factory = new Factory({ coders: new CoderPool(codersOf([coderUrl])), plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
   const asked: { url: string; text: string }[] = [];
   const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-0/greet' }];
   Object.assign(factory, {
@@ -43,6 +43,7 @@ test('a failed round goes back to the same coder with the feedback, on its own b
   assert.equal(delivery.delivered, true);
   assert.equal(delivery.rounds, 2);
   assert.deepEqual(asked.map(({ url }) => url), [coderUrl, coderUrl]);
+  assert.equal(delivery.branch, 'agents/coder-0/greet');
   assert.match(asked[1].text, /branch already holds your last attempt[\s\S]*- greets by name/);
 });
 
@@ -138,7 +139,7 @@ test('a conflicting merge leaves integration alone and returns rework for the co
 });
 
 test('a rework delivery sends the coder back to the earlier branch with the feedback', async () => {
-  const factory = new Factory({ coders: new CoderPool(['https://coder-2.coder.agents.svc:8443']), ...NO_PEERS }, 'run', () => {});
+  const factory = new Factory({ coders: new CoderPool([{ name: 'coder-2', url: 'https://coder-2.coder.agents.svc:8443' }]), ...NO_PEERS }, 'run', () => {});
   const asked: string[] = [];
   Object.assign(factory, {
     askCoder: async (_url: string, _messageId: string, text: string) => {

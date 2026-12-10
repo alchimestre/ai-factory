@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 700" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 925" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
   <style>
     text { fill: #1f2328; }
     .muted { fill: #59636e; font-size: 11px; }
@@ -73,7 +73,7 @@
   <path d="M700,380 L700,430" class="line" marker-end="url(#a)"/>
 
   <rect x="800" y="430" width="140" height="56" rx="8" class="box"/>
-  <text x="870" y="455" text-anchor="middle" font-weight="600">Forgejo</text>
+  <text x="870" y="455" text-anchor="middle" font-weight="600">Forgejo or git</text>
   <text x="870" y="473" text-anchor="middle" class="muted">code, scenarios</text>
   <path d="M760,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>
 
@@ -106,7 +106,32 @@
 
   <rect x="620" y="610" width="320" height="56" rx="8" class="box"/>
   <text x="780" y="635" text-anchor="middle" font-weight="600">Factories view</text>
-  <text x="780" y="653" text-anchor="middle" class="muted">one per cluster: pods and calls in flight</text>
+  <text x="780" y="653" text-anchor="middle" class="muted">Kubernetes only: pods and calls in flight</text>
   <path d="M620,638 L400,638" class="call" marker-end="url(#c)"/>
   <text x="410" y="630" class="edge">reads pod states and agent logs</text>
+
+  <rect x="20" y="690" width="920" height="220" rx="10" class="box"/>
+  <text x="40" y="714" font-weight="600">Bindings: where the same roles run</text>
+  <text x="920" y="714" text-anchor="end" class="muted">roles, callers and settings: deploy/roles.ts</text>
+  <text x="220" y="742" font-weight="600">Kubernetes · deploy/up.sh</text>
+  <text x="590" y="742" font-weight="600">Local · /factory · deploy/local.ts</text>
+  <path d="M40,752 L920,752" class="line"/>
+  <text x="40" y="772" font-weight="600">Agents</text>
+  <text x="220" y="772" class="muted">one pod each</text>
+  <text x="590" y="772" class="muted">one process each on localhost:&lt;port&gt;</text>
+  <text x="40" y="798" font-weight="600">Caller identity</text>
+  <text x="220" y="798" class="muted">mTLS client certificate from cert-manager</text>
+  <text x="590" y="798" class="muted">caller header and a per-factory token</text>
+  <text x="40" y="824" font-weight="600">Code, scenarios</text>
+  <text x="220" y="824" class="muted">Forgejo repositories and push rules</text>
+  <text x="590" y="824" class="muted">bare repositories and update hooks</text>
+  <text x="40" y="850" font-weight="600">Sandboxes</text>
+  <text x="220" y="850" class="muted">pods in &lt;name&gt;-sandboxes, NetworkPolicy</text>
+  <text x="590" y="850" class="muted">Docker containers on 127.0.0.1 · launcher/docker.ts</text>
+  <text x="40" y="876" font-weight="600">Durable state</text>
+  <text x="220" y="876" class="muted">pi-durable SQLite on each pod's volume</text>
+  <text x="590" y="876" class="muted">pi-durable SQLite in .factory/&lt;name&gt;/agents</text>
+  <text x="40" y="902" font-weight="600">Observing</text>
+  <text x="220" y="902" class="muted">factories view</text>
+  <text x="590" y="902" class="muted">logs in .factory/&lt;name&gt;/logs</text>
 </svg>
