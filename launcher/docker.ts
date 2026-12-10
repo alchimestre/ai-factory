@@ -2,6 +2,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { connect } from 'node:net';
+import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -10,6 +11,7 @@ import {
 import {
   APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus,
 } from './sandbox.ts';
+import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { createTail } from './tail.ts';
 
 const CONTROL_PORT = 8443;
@@ -138,6 +140,9 @@ async function cancelled(sandbox: LocalSandbox, deps: Deps): Promise<boolean> {
 }
 
 async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
+  // Read fresh for each sandbox: the project of the current run may differ from the last one.
+  const settings = mergeOverrides(config, loadOverrides(join(dirname(config.codeRepo), 'project-sandbox.json')));
+  if (!process.env.RUN_IMAGE) settings.runImage = settings.buildImage;
   sandbox.fetch = 'running';
   const fetched = await fetchSource(sandbox, deps);
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'fetch', fetched)) return;
@@ -146,10 +151,10 @@ async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   const cached = await ensureCache(deps);
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'build', cached)) return;
   // nocopy: Docker would otherwise copy the image's /work into an empty volume and hand its root back to root.
-  const build = ['run', '--rm', ...sandboxArgs(container), ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, config.buildImage, 'sh', '-c', buildScript(config)];
+  const build = ['run', '--rm', ...sandboxArgs(container), ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, settings.buildImage, 'sh', '-c', buildScript(settings)];
   const built = await deps.docker(build, { deadlineSeconds: config.buildDeadlineSeconds, container });
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'build', built)) return;
-  await startApp(sandbox, deps);
+  await startApp(sandbox, deps, settings);
 }
 
 // Extracts the commit as root, then hands the files to the uid that builds and runs them.
@@ -185,12 +190,12 @@ function record(sandbox: LocalSandbox, phase: 'fetch' | 'build', exit: Exit): bo
 }
 
 // Published on loopback only: the judge reaches the app, other machines do not.
-async function startApp(sandbox: LocalSandbox, deps: Deps): Promise<void> {
+async function startApp(sandbox: LocalSandbox, deps: Deps, settings: typeof config): Promise<void> {
   sandbox.run = 'starting';
   const container = `${containerOf(sandbox)}-run`;
   const app = [
     'run', '--detach', ...sandboxArgs(container), '--env', `PORT=${APP_PORT}`, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:ro,nocopy`, '--tmpfs', '/tmp',
-    '--publish', `${LOOPBACK}::${APP_PORT}`, config.runImage, 'sh', '-c', runScript(config),
+    '--publish', `${LOOPBACK}::${APP_PORT}`, settings.runImage, 'sh', '-c', runScript(settings),
   ];
   const started = await deps.docker(app);
   if (await cancelled(sandbox, deps)) return;

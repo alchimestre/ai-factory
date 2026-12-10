@@ -15,6 +15,7 @@ import { LOCAL_PORTS_ENV } from '../agent/service.ts';
 import { destroyFactory } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { withProjectSandbox } from './project-sandbox.ts';
 import { resetAgentState } from './reset.ts';
 import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
@@ -117,10 +118,14 @@ function status(): void {
 // A project holds spec.md, scenarios/<set>/*.json and optionally seed/ and prepare.sh, as for bench/project.sh,
 // or a base file naming a repository and commit to start from; instance_id makes the patch a SWE-bench prediction.
 async function run(name: string): Promise<number> {
-  const state = loadState();
-  if (!alive(state.pids['orchestrator-0'] ?? 0)) throw new Error(`${config.name} is not running; run up first`);
   const projectDir = [join(REPO_ROOT, 'projects', name), resolve(name)].find((dir) => existsSync(join(dir, 'spec.md')));
   if (!projectDir) throw new Error(`no project with a spec.md at ${name}`);
+  return withProjectSandbox(join(projectDir, 'sandbox.json'), join(home, 'project-sandbox.json'), () => runProject(projectDir));
+}
+
+async function runProject(projectDir: string): Promise<number> {
+  const state = loadState();
+  if (!alive(state.pids['orchestrator-0'] ?? 0)) throw new Error(`${config.name} is not running; run up first`);
   const template = readFileSync(join(projectDir, 'spec.md'), 'utf8');
   // Specs with {{RUN}} take fresh feature names per run, so no branch or scenario set is reused.
   const runId = template.includes('{{RUN}}') ? String(Date.now()).slice(-6) : '';
