@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { buildFeedback, CoderPool, codersOf, coderRequest, Factory, lastSha } from './orchestrator.ts';
 
 const OLD_SHA = 'a'.repeat(40);
@@ -152,4 +152,99 @@ test('a rework delivery sends the coder back to the earlier branch with the feed
   const delivery = await factory.deliver('todos', 'List todos.', 'todos', rework);
   assert.equal(delivery.delivered, true);
   assert.match(asked[0], /from: "agents\/coder-1\/todos"[\s\S]*conflicts with integration in server\.js/);
+});
+
+// Teardown and launcher replies, with a stubbed fetch and no network.
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+type Call = { url: string; method: string };
+function launcherFactory(fetchStub: (url: string, init: RequestInit) => Promise<Response> | Response) {
+  const logs: { event: string; fields: Record<string, unknown> }[] = [];
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS, launcherUrl: 'http://launcher.test' }, 'run', (event, fields) => {
+    logs.push({ event, fields: fields as Record<string, unknown> });
+  });
+  const calls: Call[] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, method: init.method ?? 'GET' });
+    return fetchStub(url, init);
+  }) as typeof fetch;
+  return { factory, logs, calls };
+}
+
+const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };
+
+function stubbedRound(factory: Factory, judge: () => Promise<unknown>) {
+  Object.assign(factory, { runSandbox: async () => READY, askJudge: judge });
+  return (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
+}
+
+test('a destroy that rejects is logged with the sandbox id and the successful round still returns its verdict', async () => {
+  const { factory, logs } = launcherFactory(() => {
+    throw new TypeError('fetch failed');
+  });
+  const checked = await stubbedRound(factory, async () => PASS);
+  assert.match((checked as { passed: string }).passed, /1 acceptance scenarios pass/);
+  const failure = logs.find(({ event }) => event === 'sandbox destroy failed');
+  assert.equal(failure?.fields.sandbox, 'sb-1');
+  assert.match(String(failure?.fields.error), /fetch failed/);
+});
+
+test('a destroy 500 is logged and the round that threw still throws its own error', async () => {
+  const { factory, logs } = launcherFactory(() => new Response('<h1>boom</h1>', { status: 500 }));
+  await assert.rejects(stubbedRound(factory, async () => { throw new Error('judge down'); }), /^Error: judge down$/);
+  const failure = logs.find(({ event }) => event === 'sandbox destroy failed');
+  assert.equal(failure?.fields.sandbox, 'sb-1');
+  assert.match(String(failure?.fields.error), /500/);
+});
+
+test('a destroy whose log call throws still lets the round return', async () => {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS, launcherUrl: 'http://launcher.test' }, 'run', (event) => {
+    if (event === 'sandbox destroy failed') throw new Error('log broken');
+  });
+  globalThis.fetch = (async () => new Response('no', { status: 500 })) as typeof fetch;
+  const checked = await stubbedRound(factory, async () => PASS);
+  assert.ok('passed' in (checked as object));
+});
+
+test('a non-2xx reply with an HTML body throws an error with the status and the first 200 characters', async () => {
+  const html = `<html>${'x'.repeat(500)}</html>`;
+  const { factory } = launcherFactory(() => new Response(html, { status: 502 }));
+  const request = (factory as unknown as { request: (b: string, p: string) => Promise<unknown> }).request.bind(factory);
+  await assert.rejects(request('http://launcher.test', '/sandboxes'), (error: Error) => {
+    assert.ok(!(error instanceof SyntaxError));
+    assert.match(error.message, /502/);
+    assert.ok(error.message.includes(html.slice(0, 200)));
+    assert.ok(!error.message.includes(html.slice(0, 201)));
+    return true;
+  });
+});
+
+test('a non-2xx reply whose body cannot be read says so', async () => {
+  const unreadable = { ok: false, status: 503, text: async () => { throw new Error('reset'); } } as unknown as Response;
+  const { factory } = launcherFactory(() => unreadable);
+  const request = (factory as unknown as { request: (b: string, p: string) => Promise<unknown> }).request.bind(factory);
+  await assert.rejects(request('http://launcher.test', '/sandboxes'), /503.*<unreadable body>/);
+});
+
+test('a sandbox that is still pending at its expiry is deleted before the timeout error is thrown', async () => {
+  const pending = { id: 'sb-9', status: 'building', phases: {}, address: '', expiresAt: Date.now() - 1 };
+  const { factory, calls } = launcherFactory((_url, init) => (init.method === 'DELETE' ? new Response('{}') : Response.json(pending)));
+  await assert.rejects(
+    (factory as unknown as { polledSandbox: (sha: string) => Promise<unknown> }).polledSandbox(NEW_SHA),
+    /sandbox sb-9 still building at its expiry/,
+  );
+  assert.deepEqual(calls.at(-1), { url: 'http://launcher.test/sandboxes/sb-9', method: 'DELETE' });
+});
+
+test('a failing delete at expiry is logged and the timeout error is still thrown', async () => {
+  const pending = { id: 'sb-9', status: 'building', phases: {}, address: '', expiresAt: Date.now() - 1 };
+  const { factory, logs } = launcherFactory((_url, init) => (init.method === 'DELETE' ? new Response('nope', { status: 500 }) : Response.json(pending)));
+  await assert.rejects(
+    (factory as unknown as { polledSandbox: (sha: string) => Promise<unknown> }).polledSandbox(NEW_SHA),
+    /still building at its expiry/,
+  );
+  assert.equal(logs.find(({ event }) => event === 'sandbox destroy failed')?.fields.sandbox, 'sb-9');
 });

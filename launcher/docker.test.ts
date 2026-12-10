@@ -1,0 +1,173 @@
+import { test, mock } from 'node:test';
+import assert from 'node:assert/strict';
+
+Object.assign(process.env, {
+  LAUNCHER_TEST: '1',
+  FACTORY_NAME: 't',
+  ORCHESTRATOR: 'orchestrator',
+  OBSERVERS: 'obs',
+  CODE_REPO_DIR: '/nonexistent',
+  FETCH_IMAGE: 'fetch',
+  BUILD_IMAGE: 'build',
+  BUILD_COMMAND: 'true',
+  RUN_COMMAND: 'true',
+});
+const { sandboxes, deps, start, destroy } = (await import('./docker.ts')).testing;
+
+type Exit = { code: number; output: string };
+const ok: Exit = { code: 0, output: '' };
+const RETRY_MS = 30_000;
+const TTL_MS = 7_200_000;
+let calls: string[][] = [];
+
+type Handler = (args: string[]) => Exit | Promise<Exit> | undefined;
+function stub(handler: Handler): void {
+  calls = [];
+  deps.docker = async (args) => {
+    calls.push(args);
+    return (await handler(args)) ?? ok;
+  };
+  deps.archive = () => ({ stdout: null, exit: Promise.resolve(ok) });
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 1_000 && !condition(); i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(condition(), 'condition not reached');
+}
+
+function begin(letter: string): string {
+  const [, body] = start(letter.repeat(40), 'obs');
+  return (body as { id: string }).id;
+}
+
+const never = (): Promise<Exit> => new Promise(() => undefined);
+const isFetchRun = (args: string[]) => args[0] === 'run' && args.includes('--interactive');
+const isBuildRun = (args: string[]) => args[0] === 'run' && args.some((arg) => arg.endsWith('-build'));
+const isAppRun = (args: string[]) => args[0] === 'run' && args.includes('--detach');
+const removalsOf = (suffix: string) => calls.filter((args) => args[0] === 'rm' && args.at(-1)?.endsWith(suffix)).length;
+
+test('deleting during fetch starts nothing more and removes the fetch container once its call returns', async () => {
+  const gate = Promise.withResolvers<Exit>();
+  stub((args) => (isFetchRun(args) ? gate.promise : undefined));
+  const id = begin('a');
+  await until(() => calls.some(isFetchRun));
+  await destroy(id);
+  assert.equal(sandboxes.has(id), false);
+  const before = removalsOf('-fetch');
+  gate.resolve(ok);
+  await until(() => removalsOf('-fetch') > before);
+  assert.equal(calls.some(isBuildRun), false);
+  assert.equal(calls.some(isAppRun), false);
+});
+
+test('deleting during build removes the build container once its call returns and never starts the app', async () => {
+  const gate = Promise.withResolvers<Exit>();
+  stub((args) => (isBuildRun(args) ? gate.promise : undefined));
+  const id = begin('b');
+  await until(() => calls.some(isBuildRun));
+  await destroy(id);
+  const before = removalsOf('-build');
+  gate.resolve(ok);
+  await until(() => removalsOf('-build') > before);
+  assert.equal(calls.some(isAppRun), false);
+});
+
+test('deleting while the app container is being created removes it afterwards', async () => {
+  const gate = Promise.withResolvers<Exit>();
+  stub((args) => (isAppRun(args) ? gate.promise : undefined));
+  const id = begin('c');
+  await until(() => calls.some(isAppRun));
+  await destroy(id);
+  const before = removalsOf('-run');
+  gate.resolve(ok);
+  await until(() => removalsOf('-run') > before);
+  assert.equal(calls.some((args) => args[0] === 'port'), false);
+});
+
+test('destroy removes every container and the volume, and treats already-gone ones as removed', async () => {
+  stub((args) => {
+    if (isFetchRun(args)) return never();
+    if (args[0] === 'rm') return { code: 1, output: 'Error: No such container: x' };
+    if (args[0] === 'volume' && args[1] === 'rm') return { code: 1, output: 'Error: No such volume: x' };
+    return undefined;
+  });
+  const id = begin('d');
+  await until(() => calls.some(isFetchRun));
+  await destroy(id);
+  assert.equal(sandboxes.has(id), false);
+  for (const suffix of ['-fetch', '-build', '-run']) assert.equal(removalsOf(suffix), 1);
+  assert.ok(calls.some((args) => args[0] === 'volume' && args[1] === 'rm' && args.at(-1)?.endsWith('-work')));
+});
+
+test('a failed removal keeps the sandbox so a later destroy retries it', async () => {
+  let failing = true;
+  stub((args) => {
+    if (isFetchRun(args)) return never();
+    if (failing && args[0] === 'rm' && args.at(-1)?.endsWith('-run')) return { code: 1, output: 'Error: boom' };
+    return undefined;
+  });
+  const id = begin('e');
+  await until(() => calls.some(isFetchRun));
+  await assert.rejects(destroy(id), /boom/);
+  assert.equal(sandboxes.has(id), true);
+  failing = false;
+  await destroy(id);
+  assert.equal(sandboxes.has(id), false);
+});
+
+test('a second destroy joins the one already running', async () => {
+  const gate = Promise.withResolvers<Exit>();
+  stub((args) => {
+    if (isFetchRun(args)) return never();
+    if (args[0] === 'rm' && args.at(-1)?.endsWith('-fetch')) return gate.promise;
+    return undefined;
+  });
+  const id = begin('f');
+  await until(() => calls.some(isFetchRun));
+  const first = destroy(id);
+  const second = destroy(id);
+  gate.resolve(ok);
+  await Promise.all([first, second]);
+  assert.equal(removalsOf('-fetch'), 1);
+});
+
+test('the expiry timer retries a failed destroy until it succeeds', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let failing = true;
+    stub((args) => {
+      if (isFetchRun(args)) return never();
+      if (failing && args[0] === 'rm' && args.at(-1)?.endsWith('-run')) return { code: 1, output: 'Error: boom' };
+      return undefined;
+    });
+    const id = begin('1');
+    await until(() => calls.some(isFetchRun));
+    mock.timers.tick(TTL_MS);
+    await until(() => removalsOf('-run') === 1);
+    await until(() => !sandboxes.get(id)?.teardown);
+    assert.equal(sandboxes.has(id), true);
+    failing = false;
+    await until(() => {
+      mock.timers.tick(RETRY_MS);
+      return !sandboxes.has(id);
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a failed volume create fails the sandbox with its error, starts no container, and the expiry still cleans up', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    stub((args) => (args[0] === 'volume' && args[1] === 'create' ? { code: 1, output: 'Error: volume boom' } : undefined));
+    const id = begin('2');
+    await until(() => sandboxes.get(id)?.fetch === 'failed');
+    assert.match(sandboxes.get(id)?.failureLog ?? '', /volume boom/);
+    assert.equal(calls.some((args) => args[0] === 'run'), false);
+    mock.timers.tick(TTL_MS);
+    await until(() => !sandboxes.has(id));
+    assert.ok(calls.some((args) => args[0] === 'volume' && args[1] === 'rm'));
+  } finally {
+    mock.timers.reset();
+  }
+});

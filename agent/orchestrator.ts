@@ -12,6 +12,7 @@ const MERGE_ATTEMPTS = 3;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
 const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 const NOTES_TIMEOUT_MS = 30_000;
+const EXPIRY_DELETE_MS = 10_000;
 
 export type Peers = {
   coders: CoderPool;
@@ -293,7 +294,10 @@ export class Factory {
     let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
       if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
-      if (Date.now() > sandbox.expiresAt) throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} at its expiry`);
+      if (Date.now() > sandbox.expiresAt) {
+        await this.destroy(sandbox, EXPIRY_DELETE_MS);
+        throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} at its expiry`);
+      }
       await sleep(SANDBOX_POLL_MS);
       sandbox = sandbox.status === 'destroying'
         ? await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body })
@@ -307,8 +311,17 @@ export class Factory {
     return askAgent(coderUrl, messageId, text, feature);
   }
 
-  private async destroy(sandbox: Sandbox): Promise<void> {
-    await this.request(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' });
+  // A failed teardown must never replace the round's result or error, so nothing escapes, not even from the log call.
+  private async destroy(sandbox: Sandbox, timeoutMs = CALL_TIMEOUT_MS): Promise<void> {
+    try {
+      await this.request(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' }, timeoutMs);
+    } catch (error) {
+      try {
+        this.report('sandbox destroy failed', { sandbox: sandbox.id, error: String(error) });
+      } catch {
+        // Logging is best effort.
+      }
+    }
   }
 
   private askJudge(feature: string, address: string): Promise<Verdict> {
@@ -319,8 +332,12 @@ export class Factory {
     return tracked(podOf(base), path.slice(1), () => this.request<T>(base, path, init));
   }
 
-  private async request<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
-    const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+  private async request<T = unknown>(base: string, path: string, init: RequestInit = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
+    const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) {
+      const body = await response.text().then((text) => text.slice(0, 200), () => '<unreadable body>');
+      throw new Error(`${base + path} replied ${response.status}: ${body}`);
+    }
     return (await response.json()) as T;
   }
 }
