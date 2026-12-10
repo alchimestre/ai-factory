@@ -34,7 +34,7 @@ test("writes the four project files", async () => {
   assert.equal(readFileSync(join(out, "instance_id"), "utf8"), `${ID}\n`);
   assert.equal(
     readFileSync(join(out, "spec.md"), "utf8"),
-    `# astropy/astropy ${ID}\n\n## Features\n\n### fix-${ID}\nModeling bug in separability_matrix.\n\nThe fix must keep the repository's existing tests passing.\n`,
+    `# astropy/astropy ${ID}\n\n## Features\n\n### fix-astropy-astropy-12907\nModeling bug in separability_matrix.\n\nThe fix must keep the repository's existing tests passing.\n`,
   );
   assert.deepEqual(JSON.parse(readFileSync(join(out, "sandbox.json"), "utf8")), {
     buildImage: `sweb.eval.arm64.${ID.toLowerCase()}:latest`,

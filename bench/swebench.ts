@@ -104,7 +104,7 @@ export async function createProject(
   writeFileSync(join(dir, "instance_id"), `${instanceId}\n`);
   writeFileSync(
     join(dir, "spec.md"),
-    `# ${repo} ${instanceId}\n\n## Features\n\n### fix-${instanceId}\n${problem}\n\nThe fix must keep the repository's existing tests passing.\n`,
+    `# ${repo} ${instanceId}\n\n## Features\n\n### fix-${featureNameOf(instanceId)}\n${problem}\n\nThe fix must keep the repository's existing tests passing.\n`,
   );
   const sandbox = {
     buildImage: `sweb.eval.arm64.${instanceId.toLowerCase()}:latest`,
@@ -113,6 +113,11 @@ export async function createProject(
   };
   writeFileSync(join(dir, "sandbox.json"), JSON.stringify(sandbox, null, 2) + "\n");
   return dir;
+}
+
+// Feature names allow only lower-case letters, digits and dashes (FEATURE_PATTERN in agent/coder.ts).
+function featureNameOf(instanceId: string): string {
+  return instanceId.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
 }
 
 if (import.meta.main) {
