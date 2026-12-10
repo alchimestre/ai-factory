@@ -7,5 +7,4 @@ factories/*
 !factories/nemeton.yaml
 /factory.yaml
 projects/
-.truthiness
 .factory/
