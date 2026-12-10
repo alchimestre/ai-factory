@@ -32,7 +32,10 @@ const RUNTIME_LABEL = 'factory.example/runtime-class';
 const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
 const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
-const sandbox = mergeSandbox(config.sandbox, extensions);
+// Kubernetes renders the sandbox network policy from egress, so it must be set here or by an extension.
+const egress = config.sandbox?.egress ?? extensions.map((extension) => extension.sandbox.egress).findLast((setting) => setting !== undefined);
+if (!egress) throw new Error('sandbox.egress is required for Kubernetes: set it to cilium or open in the factory file or an extension');
+const sandbox = mergeSandbox(config.sandbox ?? {}, extensions);
 const app = new App();
 const chart = new Chart(app, config.name);
 const ns = config.name;
@@ -42,7 +45,7 @@ let objectCount = 0;
 namespaces();
 certificateAuthority();
 forgejo();
-for (const manifest of sandboxPolicies(ns, sandboxNs, sandbox.egress, sandbox.allowedHosts)) add(manifest);
+for (const manifest of sandboxPolicies(ns, sandboxNs, egress, sandbox.allowedHosts)) add(manifest);
 npmCache();
 launcher();
 prompts();
@@ -188,6 +191,7 @@ function launcherEnv(): PodEnv[] {
     ...(sandbox.runImage ? [value('RUN_IMAGE', sandbox.runImage)] : []),
     ...json(sandbox.env, 'SANDBOX_ENV'),
     ...json(sandbox.resources, 'SANDBOX_RESOURCES'),
+    ...(sandbox.buildDeadlineSeconds ? [value('BUILD_DEADLINE_SECONDS', String(sandbox.buildDeadlineSeconds))] : []),
     value('BUILD_COMMAND', sandbox.buildCommand),
     value('NPM_REGISTRY', `http://${npmCacheHost(ns)}:${NPM_CACHE_PORT}/`),
     value('RUN_COMMAND', sandbox.runCommand),

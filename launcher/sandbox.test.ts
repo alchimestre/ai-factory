@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID } from './sandbox.ts';
+import { nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits } from './sandbox.ts';
 import type { KubeObject, Sandbox, SandboxConfig } from './sandbox.ts';
 
 const NOW = 1_000;
@@ -85,4 +85,10 @@ test('an extension\'s env, run image and resources reach the sandbox, and cannot
   assert.equal(build.env.find((entry) => entry.name === 'GOFLAGS')?.value, '-mod=mod');
   assert.equal(run.env.findLast((entry) => entry.name === 'PORT')?.value, '8080');
   assert.equal(containerOf(runPod('sb', SANDBOX_CONFIG)).image, 'example.invalid/build:1');
+});
+
+test('local sandboxes take the pod limits in Docker units, and the pod defaults when unset', () => {
+  assert.deepEqual(dockerLimits({ limits: { cpu: '500m', memory: '512Mi' } }), ['--cpus', '0.5', '--memory', '512m']);
+  assert.deepEqual(dockerLimits({ limits: { cpu: '4', memory: '8Gi' } }), ['--cpus', '4', '--memory', '8g']);
+  assert.deepEqual(dockerLimits({}), ['--cpus', '2', '--memory', '2g']);
 });

@@ -51,6 +51,7 @@ const config = {
   runImage: process.env.RUN_IMAGE || undefined,
   env: JSON.parse(process.env.SANDBOX_ENV ?? '{}') as Record<string, string>,
   resources: process.env.SANDBOX_RESOURCES ? JSON.parse(process.env.SANDBOX_RESOURCES) as object : undefined,
+  buildDeadlineSeconds: process.env.BUILD_DEADLINE_SECONDS ? Number(process.env.BUILD_DEADLINE_SECONDS) : undefined,
 };
 // shortcut: tokens live in memory, so a launcher restart fails in-flight fetches; persist them if restarts become common.
 const archiveTokens = new Map<string, { id: string; sha: string }>();

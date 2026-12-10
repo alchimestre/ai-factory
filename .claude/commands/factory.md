@@ -1,6 +1,6 @@
 ---
 description: Set up a software factory in a repository (setup), run it on this machine (up, down, status) and send it a project (run)
-argument-hint: "<setup|up|down|status> <factory.yaml> | run <factory.yaml> <project>"
+argument-hint: "<setup|up|down|status> [factory.yaml] | run <factory.yaml> <project>"
 ---
 
 Drive the local factory from the repository root with `node deploy/local.ts $ARGUMENTS`.
@@ -8,7 +8,8 @@ Drive the local factory from the repository root with `node deploy/local.ts $ARG
 | Arguments | Do |
 |---|---|
 | empty | Print the usage line above and the factory files in `factories/`; run nothing |
-| `setup <factory.yaml>` | Run it; it refuses an existing file. Then point the user at the new file's `roles` and `providerKeys` |
+| `setup [factory.yaml]` | Run it; the file defaults to `factory.yaml` at the repository root, with its data in `.factory/` beside it. It refuses an existing file. Then point the user at the new file's `roles` and `providerKeys` |
+| `up`, `down` or `status` without a file | Run it on the default `factory.yaml` |
 | `up <factory.yaml>` | Run it; on failure show the last 30 lines of each log it names under `.factory/<name>/logs/` beside the factory file |
 | `down <factory.yaml>` | Run it |
 | `status <factory.yaml>` | Run it |
@@ -18,4 +19,4 @@ Drive the local factory from the repository root with `node deploy/local.ts $ARG
 
 Every agent logs one JSON line per event to `.factory/<name>/logs/<pod>.log` beside the factory file. While a run is in progress, answer progress questions from the `delivered`, `delivery failed` and `judged` events in `orchestrator-0.log`.
 
-Prerequisites: `npm ci`, a running Docker daemon, and `.env` holding the keys the factory file's `providerKeys` names.
+Prerequisites: `npm ci`, a running Docker daemon, and the keys the factory file's `providerKeys` names, in `.env` or the shell environment (`.env` wins).

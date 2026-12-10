@@ -1,9 +1,9 @@
-// Usage: node deploy/local.ts <setup|up|down|status> <factory.yaml>
+// Usage: node deploy/local.ts <setup|up|down|destroy|status> [factory.yaml]
 //        node deploy/local.ts run <factory.yaml> <project>
 // Runs a factory on this machine: one process per agent on loopback, bare git repositories, sandboxes in Docker.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -11,8 +11,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { parse } from 'yaml';
+import { LOCAL_PORTS_ENV } from '../agent/service.ts';
+import { destroyFactory } from './destroy.ts';
+import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { withProjectSandbox } from './project-sandbox.ts';
+import { resetAgentState } from './reset.ts';
 import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
+import type { Totals } from '../bench/usage.ts';
 
 type State = { token: string; ports: Record<string, number>; pids: Record<string, number> };
 type Process = { pod: string; script: string; env: Record<string, string> };
@@ -20,32 +26,19 @@ type Process = { pod: string; script: string; env: Record<string, string> };
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const LOOPBACK = '::1';
 const TOKEN_BYTES = 32;
+// An exported patch can exceed execFileSync's 1 MB default.
+const GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const START_DEADLINE_MS = 60_000;
 const STOP_DEADLINE_MS = 10_000;
 const POLL_MS = 500;
 const EXECUTABLE = 0o755;
 const PRIVATE = 0o600;
 const GIT_IDENTITY = ['-c', 'user.name=factory', '-c', 'user.email=factory@factory.invalid', '-c', 'commit.gpgsign=false'];
-const USAGE = 'usage: node deploy/local.ts <setup|up|down|status> <factory.yaml> | run <factory.yaml> <project>';
+const USAGE = 'usage: node deploy/local.ts <setup|up|down|destroy|status> [factory.yaml] | run <factory.yaml> <project>';
 const DATA_IGNORE = '.factory/';
-// git runs the update hook with the pushing agent's environment, so POD_NAME names the pusher.
-const CODE_HOOK = `#!/bin/sh
-case "\${POD_NAME:-}" in
-  '') exit 0 ;;
-  coder-*) case "$1" in "refs/heads/agents/$POD_NAME/"*) exit 0 ;; esac ;;
-  integrator-*) case "$1" in refs/heads/integration|refs/candidates/*) exit 0 ;; esac ;;
-esac
-echo "$POD_NAME may not update $1" >&2
-exit 1
-`;
-const SCENARIOS_HOOK = `#!/bin/sh
-[ -z "\${POD_NAME:-}" ] && exit 0
-echo "$POD_NAME may not update $1" >&2
-exit 1
-`;
 
-const [command, configFile, project] = process.argv.slice(2);
-if (!command || !configFile) throw new Error(USAGE);
+const [command, configFile = 'factory.yaml', project] = process.argv.slice(2);
+if (!command) throw new Error(USAGE);
 if (command === 'setup') setup(configFile);
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
 const configDir = dirname(realpathSync(configFile));
@@ -55,6 +48,7 @@ const statePath = join(home, 'state.json');
 
 if (command === 'up') await up();
 else if (command === 'down') await down();
+else if (command === 'destroy') process.exitCode = await destroyFactory({ name: config.name, home, down, docker: dockerCommand });
 else if (command === 'status') status();
 else if (command === 'run' && project) process.exitCode = await run(project);
 else if (command !== 'setup') throw new Error(USAGE);
@@ -107,6 +101,11 @@ async function down(): Promise<void> {
   console.log(`${config.name} stopped; its repositories and agent data stay in ${home}`);
 }
 
+function dockerCommand(args: string[]): Promise<{ code: number; output: string }> {
+  const result = spawnSync('docker', args, { encoding: 'utf8' });
+  return Promise.resolve({ code: result.status ?? 1, output: `${result.stdout}${result.stderr}${result.error ?? ''}` });
+}
+
 function status(): void {
   const state = loadState();
   for (const pod of podNames()) {
@@ -116,28 +115,55 @@ function status(): void {
   }
 }
 
-// A project holds spec.md, scenarios/<set>/*.json and optionally seed/ and prepare.sh, as for bench/project.sh.
+// A project holds spec.md, scenarios/<set>/*.json and optionally seed/ and prepare.sh, as for bench/project.sh,
+// or a base file naming a repository and commit to start from; instance_id makes the patch a SWE-bench prediction.
 async function run(name: string): Promise<number> {
-  const state = loadState();
-  if (!alive(state.pids['orchestrator-0'] ?? 0)) throw new Error(`${config.name} is not running; run up first`);
   const projectDir = [join(REPO_ROOT, 'projects', name), resolve(name)].find((dir) => existsSync(join(dir, 'spec.md')));
   if (!projectDir) throw new Error(`no project with a spec.md at ${name}`);
+  return withProjectSandbox(join(projectDir, 'sandbox.json'), join(home, 'project-sandbox.json'), () => runProject(projectDir));
+}
+
+async function runProject(projectDir: string): Promise<number> {
+  const state = loadState();
+  if (!alive(state.pids['orchestrator-0'] ?? 0)) throw new Error(`${config.name} is not running; run up first`);
   const template = readFileSync(join(projectDir, 'spec.md'), 'utf8');
   // Specs with {{RUN}} take fresh feature names per run, so no branch or scenario set is reused.
   const runId = template.includes('{{RUN}}') ? String(Date.now()).slice(-6) : '';
+  resetAgentState(join(home, 'agents'));
   seedCode(projectDir);
-  pushScenarios(join(projectDir, 'scenarios'), runId ? `-${runId}` : '');
+  if (existsSync(join(projectDir, 'scenarios'))) pushScenarios(join(projectDir, 'scenarios'), runId ? `-${runId}` : '');
+  const offsets = Object.fromEntries(podNames().map((pod) => [pod, existsSync(logOf(pod)) ? statSync(logOf(pod)).size : 0]));
   const operator = spawn(process.execPath, [join(REPO_ROOT, 'bench/orchestrator.ts')], {
     cwd: REPO_ROOT,
-    stdio: ['pipe', 'inherit', 'inherit'],
+    stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...baseEnv(), POD_NAME: 'operator-0', FACTORY_TOKEN: state.token, ORCHESTRATOR_URL: urlOf(state, 'orchestrator-0'), PLANNER_URL: urlOf(state, 'planner-0') },
   });
   operator.stdin.end(template.replaceAll('{{RUN}}', runId));
-  return exitCode(operator);
+  let output = '';
+  operator.stdout.on('data', (chunk) => { output += chunk; });
+  const code = await exitCode(operator);
+  if (code !== 0) process.stdout.write(output);
+  else console.log(JSON.stringify({ ...JSON.parse(output), usage: spentSince(offsets), patch: exportPatch(projectDir) }));
+  return code;
+}
+
+// Every pod logs its model calls, the note reviewer into integrator-0's log, so the logs hold the whole run's spend.
+function spentSince(offsets: Record<string, number>): Totals {
+  const totals: Totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  for (const [pod, offset] of Object.entries(offsets)) {
+    if (!existsSync(logOf(pod))) continue;
+    const lines = readFileSync(logOf(pod)).subarray(offset).toString('utf8').split('\n');
+    for (const line of lines.filter((entry) => entry.includes('"component":"llm"'))) {
+      const call = JSON.parse(line) as Totals;
+      for (const field of Object.keys(totals) as (keyof Totals)[]) totals[field] += call[field];
+    }
+  }
+  return totals;
 }
 
 function agentProcesses(state: State): Process[] {
-  const keys = parseEnv(readFileSync(join(REPO_ROOT, '.env'), 'utf8'));
+  const envFile = join(REPO_ROOT, '.env');
+  const keys = { ...process.env, ...(existsSync(envFile) ? parseEnv(readFileSync(envFile, 'utf8')) : {}) };
   const specs = agentSpecs(config, addresses(state));
   return specs.flatMap((spec) => podsOf(spec).map((pod) => {
     const own = { ...common(state, pod), ...resolved([...providersEnv(config), ...spec.env], keys) };
@@ -162,6 +188,8 @@ function launcherProcess(state: State): Process {
     SANDBOX_ENV: JSON.stringify(sandbox.env ?? {}),
   };
   if (sandbox.runImage) env.RUN_IMAGE = sandbox.runImage;
+  if (sandbox.buildDeadlineSeconds) env.BUILD_DEADLINE_SECONDS = String(sandbox.buildDeadlineSeconds);
+  if (sandbox.resources) env.SANDBOX_RESOURCES = JSON.stringify(sandbox.resources);
   return { pod: 'launcher-0', script: 'launcher/docker.ts', env };
 }
 
@@ -191,6 +219,7 @@ function common(state: State, pod: string): Record<string, string> {
     EXTENSIONS_DIR: join(home, 'extensions'),
     FACTORY_TOKEN: state.token,
     LISTEN_PORT: String(state.ports[pod]),
+    [LOCAL_PORTS_ENV]: JSON.stringify(state.ports),
   };
 }
 
@@ -204,7 +233,7 @@ function resolved(env: Env[], keys: Record<string, string | undefined>): Record<
   return Object.fromEntries(env.map((entry) => {
     if (!entry.secret) return [entry.name, entry.value];
     const key = keys[entry.name];
-    if (!key) throw new Error(`.env has no ${entry.name}`);
+    if (!key) throw new Error(`neither .env nor the shell sets ${entry.name}`);
     return [entry.name, key];
   }));
 }
@@ -254,8 +283,7 @@ function initRepository(dir: string, hook: string): void {
     const emptyTree = git(dir, ['mktree'], '');
     git(dir, ['update-ref', 'refs/heads/main', git(dir, ['commit-tree', emptyTree, '-m', 'chore: start'])]);
   }
-  writeFileSync(join(dir, 'hooks', 'update'), hook);
-  chmodSync(join(dir, 'hooks', 'update'), EXECUTABLE);
+  installHook(dir, hook);
 }
 
 function writePrompts(): void {
@@ -275,8 +303,30 @@ function writeExtensionTools(): void {
   }
 }
 
-// main becomes the seed, or an empty commit without one; integration, agent branches and candidates from an earlier project go.
+// main becomes the base commit, the seed, or an empty commit; integration, agent branches and candidates from an earlier project go.
 function seedCode(projectDir: string): void {
+  const base = join(projectDir, 'base');
+  if (existsSync(base)) seedFromRepository(projectDir, readFileSync(base, 'utf8').trim().split(/\s+/));
+  else seedFromDirectory(projectDir);
+  const bare = join(home, 'code.git');
+  const stale = git(bare, ['for-each-ref', '--format=delete %(refname)', 'refs/heads/integration', 'refs/heads/agents', 'refs/candidates']);
+  if (stale) git(bare, ['update-ref', '--stdin'], `${stale}\n`);
+}
+
+// The commit keeps its history, so coders and the reviewer see the repository as it was.
+function seedFromRepository(projectDir: string, [repository, commit]: string[]): void {
+  if (!repository || !commit) throw new Error(`${join(projectDir, 'base')} must hold "<repository> <commit>"`);
+  const source = existsSync(resolve(projectDir, repository)) ? resolve(projectDir, repository) : repository;
+  const work = mkdtempSync(join(tmpdir(), 'factory-seed-'));
+  try {
+    git(REPO_ROOT, ['clone', '--quiet', '--bare', source, work]);
+    git(work, ['push', '--quiet', '--force', join(home, 'code.git'), `${commit}:refs/heads/main`]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function seedFromDirectory(projectDir: string): void {
   const work = mkdtempSync(join(tmpdir(), 'factory-seed-'));
   try {
     const seed = join(projectDir, 'seed');
@@ -290,9 +340,24 @@ function seedCode(projectDir: string): void {
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+// What the run integrated, as a patch against main; empty when nothing was integrated.
+function exportPatch(projectDir: string): string {
   const bare = join(home, 'code.git');
-  const stale = git(bare, ['for-each-ref', '--format=delete %(refname)', 'refs/heads/integration', 'refs/heads/agents', 'refs/candidates']);
-  if (stale) git(bare, ['update-ref', '--stdin'], `${stale}\n`);
+  const integrated = git(bare, ['for-each-ref', 'refs/heads/integration']) !== '';
+  // git() trims, which drops a trailing blank context line and corrupts the patch.
+  const diff = integrated ? execFileSync('git', ['diff', '--binary', 'main', 'integration'], { cwd: bare, encoding: 'utf8', maxBuffer: GIT_MAX_OUTPUT_BYTES }) : '';
+  const runDir = join(home, 'runs', String(Date.now()));
+  mkdirSync(runDir, { recursive: true });
+  const patch = join(runDir, 'patch.diff');
+  writeFileSync(patch, diff);
+  const instanceFile = join(projectDir, 'instance_id');
+  if (existsSync(instanceFile)) {
+    const prediction = { instance_id: readFileSync(instanceFile, 'utf8').trim(), model_name_or_path: config.name, model_patch: diff };
+    writeFileSync(join(runDir, 'prediction.jsonl'), `${JSON.stringify(prediction)}\n`);
+  }
+  return patch;
 }
 
 function pushScenarios(scenariosDir: string, suffix: string): void {
@@ -316,7 +381,7 @@ function pushScenarios(scenariosDir: string, suffix: string): void {
 // Without POD_NAME, the repositories' hooks treat the push as the operator's.
 function git(cwd: string, args: string[], input?: string): string {
   const { POD_NAME: _agent, ...env } = process.env;
-  return execFileSync('git', [...GIT_IDENTITY, ...args], { cwd, env, input, encoding: 'utf8' }).trim();
+  return execFileSync('git', [...GIT_IDENTITY, ...args], { cwd, env, input, encoding: 'utf8', maxBuffer: GIT_MAX_OUTPUT_BYTES }).trim();
 }
 
 function podNames(): string[] {

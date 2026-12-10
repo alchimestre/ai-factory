@@ -2,17 +2,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
+import { agentOf } from './service.ts';
 import { tracked } from './telemetry.ts';
+import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 1_000;
-const SANDBOX_DEADLINE_MS = 2_400_000;
 const CALL_TIMEOUT_MS = 2_700_000;
 const MERGE_ATTEMPTS = 3;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
-const FULL_SHA = /\b[0-9a-f]{40}\b/g;
 const NOTES_TIMEOUT_MS = 30_000;
+const EXPIRY_DELETE_MS = 10_000;
 
 export type Peers = {
   coders: CoderPool;
@@ -21,21 +22,27 @@ export type Peers = {
   integratorUrl: string;
   judgeUrl: string;
   launcherUrl: string;
+  // The code repository the coders push to; the delivered commit is read from it.
+  codeRepo: string;
   observer: string;
   // `false`: the factory keeps no notes, so planner and reviewer get none.
   notes?: boolean;
 };
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
-type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string };
-type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
+type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string; expiresAt: number };
+type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string; kind?: string };
 type Report = (event: string, fields: object) => void;
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
 type Rework = { feedback: string; startFrom: string };
 type Merged = { lines: string[]; rework: Record<string, string>; integrated: string[]; head?: string };
 type Integration = { text: string; rework: Record<string, string> };
-type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string };
+export type Finding = Record<string, unknown> & { blocking: boolean };
+// Set on every delivered outcome: advisory, it never decides delivery.
+export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] } | { ran: false; error: string };
+type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: ReviewOutcome };
+const MAX_REVIEW_ERROR_CHARS = 500;
 
 export function orchestratorExtension(peers: Peers, report: Report) {
   const plan = defineTool({
@@ -57,8 +64,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds. `
-      + 'A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
+      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer then reads the diff; its findings are advisory and `
+      + 'never send work back. A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
@@ -140,7 +147,8 @@ export class Factory {
   private readonly peers: Peers;
   private readonly runId: string;
   private readonly report: Report;
-  private blockingReview?: string;
+  // The call to a coder; a field so tests can replace it.
+  private ask = askAgent;
 
   constructor(peers: Peers, runId: string, report: Report) {
     this.peers = peers;
@@ -158,24 +166,33 @@ export class Factory {
   private async roundsOn(coder: Coder, work: Work, feedback: string): Promise<Delivery> {
     const { feature, brief, scenarioSet, startFrom } = work;
     const branch = `agents/${coder.name}/${feature}`;
-    let previousSha: string | undefined;
+    // The integration head at handout: a branch still at it, or at the last built tip, holds nothing new.
+    let lastDelivered = (await this.tip(INTEGRATION)) ?? (await this.tip('main'));
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
-      const reply = await this.askCoder(coder.url, `${this.runId}-${round}`, request, feature);
-      const sha = lastSha(reply);
+      const reply = await this.ask(coder.url, `${this.runId}-${round}`, request, feature);
+      const sha = await this.tip(branch);
       this.report('coded', { feature, round, sha, coder: coder.name });
-      if (!sha || sha === previousSha) {
+      if (!sha || sha === lastDelivered) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
         return { delivered: false, rounds: round, text, branch };
       }
-      previousSha = sha;
+      lastDelivered = sha;
       const checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha);
-      const result = 'passed' in checked ? await this.review(work, sha, checked.passed) : checked;
-      if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
-      feedback = result.feedback;
+      if ('feedback' in checked) {
+        feedback = checked.feedback;
+        continue;
+      }
+      if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome, branch, sha };
+      const reviewed = await this.review(work, sha, checked.passed);
+      return { delivered: true, rounds: round, text: reviewed.outcome, branch, sha, ...(reviewed.review ? { review: reviewed.review } : {}) };
     }
     return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
+  }
+
+  private tip(branch: string): Promise<string | null> {
+    return branchTip(this.peers.codeRepo, branch);
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<Checked> {
@@ -183,10 +200,10 @@ export class Factory {
     this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases });
     try {
       if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
-      if (sandbox.status === 'built') return { passed: `Delivered ${commit}: build and tests pass. The app serves nothing, so the judge checked nothing.` };
+      if (sandbox.status === 'built') return { passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` };
       if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
-      const verdict = await this.askJudge(feature, sandbox.address);
-      this.report('judged', { feature, sha, ...verdict });
+      const verdict = await this.judgeAndRebuild(feature, sha, sandbox.address);
+      if ('feedback' in verdict) return verdict;
       if (verdict.error) return { outcome: `Stopped: the judge could not check ${feature}: ${verdict.error}` };
       if (verdict.verdict === 'pass') return { passed: `Delivered ${commit}: ${verdict.passed} acceptance scenarios pass.` };
       if (verdict.verdict === 'unsure') return { outcome: `Stopped at ${commit} for a person: the judge could not decide on: ${verdict.unsure.join('; ')}.` };
@@ -196,19 +213,61 @@ export class Factory {
     }
   }
 
-  // Runs once the behaviour checks pass; blocking findings go back to the coder like a failed scenario.
-  // A re-review gets the last blocking findings, so it checks those instead of raising new ones each round.
-  private async review(work: Work, sha: string, passed: string): Promise<{ outcome: string } | { feedback: string }> {
+  // A classifier error is judged once more on a rebuild of the same commit; a second one stops as it always did.
+  private async judgeAndRebuild(feature: string, sha: string, address: string): Promise<Verdict | { feedback: string }> {
+    const first = await this.judgeAttempt(feature, sha, address, false);
+    if (!first.failed) return first.verdict as Verdict;
+    const rebuilt = await this.runSandbox(sha);
+    this.report('sandbox', { feature, sha, status: rebuilt.status, phases: rebuilt.phases, rebuild: true });
+    try {
+      if (rebuilt.status === 'failed') return { feedback: buildFeedback(rebuilt) };
+      if (rebuilt.status !== 'ready') throw new Error(`sandbox ${rebuilt.id} ended ${rebuilt.status}`);
+      const second = await this.judgeAttempt(feature, sha, rebuilt.address, true);
+      if (second.verdict) return second.verdict;
+      throw second.error;
+    } finally {
+      await this.destroy(rebuilt);
+    }
+  }
+
+  private async judgeAttempt(feature: string, sha: string, address: string, rebuild: boolean): Promise<{ verdict?: Verdict; error?: unknown; failed: boolean }> {
+    try {
+      const verdict = await this.askJudge(feature, address);
+      this.report('judged', { feature, sha, ...verdict, ...(rebuild ? { rebuild } : {}) });
+      return { verdict, failed: verdict.kind === 'classifier' };
+    } catch (error) {
+      if ((error as { reply?: { kind?: string } }).reply?.kind !== 'classifier') throw error;
+      return { error, failed: true };
+    }
+  }
+
+  // Runs once the build and checks pass. Advisory: the commit is delivered whatever the review says or whether it fails.
+  private async review(work: Work, sha: string, passed: string): Promise<{ outcome: string; review: ReviewOutcome }> {
+    try {
+      return await this.askReview(work, sha, passed);
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, MAX_REVIEW_ERROR_CHARS);
+      this.report('review failed', { feature: work.feature, sha, error: message });
+      return { outcome: `${passed}\nCode review failed, so it gave no findings: ${message}`, review: { ran: false, error: message } };
+    }
+  }
+
+  private async askReview(work: Work, sha: string, passed: string): Promise<{ outcome: string; review: ReviewOutcome }> {
     const notes = this.peers.notes === false ? { notes: undefined } : await this.call<{ notes?: Record<string, string[]> }>(this.peers.integratorUrl, '/notes').catch(() => ({ notes: undefined }));
-    const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha, previous: this.blockingReview, notes: notes.notes });
+    const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha, notes: notes.notes });
     const review = await this.call<Review>(this.peers.reviewerUrl, '/reviews', { method: 'POST', body });
     this.report('reviewed', { feature: work.feature, sha, ...review });
-    if ('error' in review) return { outcome: `Stopped: the reviewer could not review ${work.feature}: ${review.error}` };
-    if (!review.approved) {
-      this.blockingReview = review.findings;
-      return { feedback: `The code review found problems. Fix every CRITICAL and REQUIRED finding:\n${review.findings}` };
-    }
-    return { outcome: `${passed}\nCode review approved. Its non-blocking findings:\n${review.findings}` };
+    if (review === null || typeof review !== 'object') throw new Error('the reviewer returned no review');
+    if ('error' in review) throw new Error(String(review.error));
+    if (typeof review.approved !== 'boolean') throw new Error('the reviewer returned a review without a verdict');
+    // The reviewer's findings are one text, a line each; a list of findings is kept as it came.
+    const raw: unknown = review.findings;
+    const items: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n').filter((line) => line.trim()).map((text) => ({ text })) : [];
+    const marker = items.some((item) => item !== null && typeof item === 'object' && 'blocking' in item) ? 'advisoryBlocking' : 'blocking';
+    const findings = items.map((item) => ({ ...(item !== null && typeof item === 'object' ? item : { text: String(item) }), [marker]: !review.approved })) as Finding[];
+    const shown = typeof raw === 'string' ? raw : JSON.stringify(raw ?? []);
+    const verdict = review.approved ? 'approved' : 'did not approve';
+    return { outcome: `${passed}\nCode review (advisory) ${verdict}. Its findings:\n${shown}`, review: { ran: true, approved: review.approved, findings } };
   }
 
   async integrate(features: Delivered[]): Promise<Integration> {
@@ -285,17 +344,19 @@ export class Factory {
 
   // One tracked call for the whole wait: the polls beneath it would log a line each second.
   private runSandbox(sha: string): Promise<Sandbox> {
-    return tracked(podOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha));
+    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha));
   }
 
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
   private async polledSandbox(sha: string): Promise<Sandbox> {
     const body = JSON.stringify({ sha, observer: this.peers.observer });
-    const deadline = Date.now() + SANDBOX_DEADLINE_MS;
     let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
       if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
-      if (Date.now() > deadline) throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} after ${SANDBOX_DEADLINE_MS} ms`);
+      if (Date.now() > sandbox.expiresAt) {
+        await this.destroy(sandbox, EXPIRY_DELETE_MS);
+        throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} at its expiry`);
+      }
       await sleep(SANDBOX_POLL_MS);
       sandbox = sandbox.status === 'destroying'
         ? await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body })
@@ -305,12 +366,17 @@ export class Factory {
     return sandbox;
   }
 
-  private askCoder(coderUrl: string, messageId: string, text: string, feature: string): Promise<string> {
-    return askAgent(coderUrl, messageId, text, feature);
-  }
-
-  private async destroy(sandbox: Sandbox): Promise<void> {
-    await this.request(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' });
+  // A failed teardown must never replace the round's result or error, so nothing escapes, not even from the log call.
+  private async destroy(sandbox: Sandbox, timeoutMs = CALL_TIMEOUT_MS): Promise<void> {
+    try {
+      await this.request(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' }, timeoutMs);
+    } catch (error) {
+      try {
+        this.report('sandbox destroy failed', { sandbox: sandbox.id, error: String(error) });
+      } catch {
+        // Logging is best effort.
+      }
+    }
   }
 
   private askJudge(feature: string, address: string): Promise<Verdict> {
@@ -318,12 +384,29 @@ export class Factory {
   }
 
   private call<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
-    return tracked(podOf(base), path.slice(1), () => this.request<T>(base, path, init));
+    return tracked(agentOf(base), path.slice(1), () => this.request<T>(base, path, init));
   }
 
-  private async request<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
-    const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+  private async request<T = unknown>(base: string, path: string, init: RequestInit = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
+    const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) {
+      const text = await response.text().catch(() => undefined);
+      const body = text === undefined ? '<unreadable body>' : text.slice(0, 200);
+      const failure = new Error(`${base + path} replied ${response.status}: ${body}`);
+      throw Object.assign(failure, { reply: parsedReply(text) });
+    }
     return (await response.json()) as T;
+  }
+}
+
+
+// The JSON body of an error reply, so a caller reads its fields instead of its text; anything else has none.
+function parsedReply(text: string | undefined): object | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text ?? '');
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -378,14 +461,6 @@ function conflictRework(conflicted: string[]): { text: string; rework: string } 
   const files = conflicted.join(', ');
   const rework = `Your branch conflicts with integration in ${files}: other features changed them since you started. Call \`git_merge\` with integration, resolve every conflict so both sides keep working, and commit.`;
   return { text: `conflicts with integration in ${files}.`, rework };
-}
-
-export function lastSha(reply: string): string | undefined {
-  return reply.match(FULL_SHA)?.at(-1);
-}
-
-function podOf(url: string): string {
-  return new URL(url).hostname.split('.')[0];
 }
 
 function outcome(text: string, isError = false): ToolExecutionResult {

@@ -1,13 +1,67 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { buildFeedback, CoderPool, codersOf, coderRequest, Factory, lastSha } from './orchestrator.ts';
+import { afterEach, test } from 'node:test';
+import { buildFeedback, CoderPool, codersOf, coderRequest, Factory } from './orchestrator.ts';
 
 const OLD_SHA = 'a'.repeat(40);
 const NEW_SHA = 'b'.repeat(40);
 
-test('the delivered commit is the last full SHA in the coder reply', () => {
-  assert.equal(lastSha(`Was at ${OLD_SHA}, pushed agents/coder-0/greet at ${NEW_SHA}.`), NEW_SHA);
-  assert.equal(lastSha('Pushed at 0bd3e71.'), undefined);
+const INTEGRATION_HEAD = 'c'.repeat(40);
+
+// A factory whose coder replies with `replies` and whose remote branch tips are `tips`, one per round.
+function tippedFactory(replies: string[], tips: (string | null | Error)[]) {
+  const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:60365'])), ...NO_PEERS }, 'run', () => {});
+  const checked: string[] = [];
+  Object.assign(factory, {
+    ask: async () => replies.shift(),
+    tip: async (branch: string) => {
+      if (branch === 'integration') return INTEGRATION_HEAD;
+      const tip = tips.shift();
+      if (tip instanceof Error) throw tip;
+      return tip;
+    },
+    check: async (_feature: string, _commit: string, sha: string) => {
+      checked.push(sha);
+      return { feedback: 'again' };
+    },
+  });
+  return { factory, checked };
+}
+
+test('the delivered commit is the branch tip, whatever SHAs the reply quotes', async () => {
+  const { factory, checked } = tippedFactory([`Merge base ${OLD_SHA}, integration ${INTEGRATION_HEAD}, pushed ${OLD_SHA}.`, 'Done, no SHA.'], [NEW_SHA, OLD_SHA, null]);
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.deepEqual(checked.slice(0, 2), [NEW_SHA, OLD_SHA]);
+  assert.equal(delivery.delivered, false);
+});
+
+test('a tip equal to the integration head or the last built tip is not delivered', async () => {
+  const unchanged = tippedFactory(['x'], [INTEGRATION_HEAD]);
+  const first = await unchanged.factory.deliver('greet', 'Say hello.');
+  assert.match(first.text, /pushed no new commit/);
+  assert.deepEqual(unchanged.checked, []);
+  const repeated = tippedFactory(['x', 'y'], [NEW_SHA, NEW_SHA]);
+  const second = await repeated.factory.deliver('greet', 'Say hello.');
+  assert.equal(second.rounds, 2);
+  assert.match(second.text, /pushed no new commit/);
+  assert.deepEqual(repeated.checked, [NEW_SHA]);
+});
+
+test('a force-pushed tip that differs from the last built one is delivered', async () => {
+  const { factory, checked } = tippedFactory(['x', 'y', 'z'], [NEW_SHA, OLD_SHA, NEW_SHA]);
+  await factory.deliver('greet', 'Say hello.');
+  assert.deepEqual(checked, [NEW_SHA, OLD_SHA, NEW_SHA]);
+});
+
+test('a missing branch gets the nothing-pushed message', async () => {
+  const { factory, checked } = tippedFactory(['x'], [null]);
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.match(delivery.text, /^Not delivered: in round 1 the coder pushed no new commit\. Its reply:\nx$/);
+  assert.deepEqual(checked, []);
+});
+
+test('a failed branch lookup rejects the delivery for the factory-error path', async () => {
+  const { factory } = tippedFactory(['x'], [new Error('auth failed')]);
+  await assert.rejects(factory.deliver('greet', 'Say hello.'), /auth failed/);
 });
 
 test('a coder pod takes one delivery at a time and waiting deliveries get the next free pod', async () => {
@@ -29,14 +83,15 @@ test('a coder pod takes one delivery at a time and waiting deliveries get the ne
 
 test('a failed round goes back to the same coder with the feedback, on its own branch', async () => {
   const coderUrl = 'http://localhost:60365';
-  const factory = new Factory({ coders: new CoderPool(codersOf([coderUrl])), plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' }, 'run', () => {});
+  const factory = new Factory({ coders: new CoderPool(codersOf([coderUrl])), ...NO_PEERS }, 'run', () => {});
   const asked: { url: string; text: string }[] = [];
   const verdicts = [{ feedback: '- greets by name' }, { outcome: 'Delivered agents/coder-0/greet' }];
   Object.assign(factory, {
-    askCoder: async (url: string, _messageId: string, text: string) => {
+    ask: async (url: string, _messageId: string, text: string) => {
       asked.push({ url, text });
-      return `Pushed at ${String(asked.length).repeat(40)}`;
+      return 'Pushed.';
     },
+    tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : String(asked.length).repeat(40)),
     check: async () => verdicts.shift(),
   });
   const delivery = await factory.deliver('greet', 'Say hello.');
@@ -48,7 +103,7 @@ test('a failed round goes back to the same coder with the feedback, on its own b
 });
 
 test('build feedback carries the log of the failed phase', () => {
-  const failedBuild = { id: 'sb', status: 'failed', address: '', phases: { fetch: 'succeeded', build: 'failed' }, failureLog: 'npm ERR! missing script' };
+  const failedBuild = { id: 'sb', status: 'failed', address: '', phases: { fetch: 'succeeded', build: 'failed' }, failureLog: 'npm ERR! missing script', expiresAt: 0 };
   assert.match(buildFeedback(failedBuild), /build phase failed[\s\S]*npm ERR! missing script/);
   const crashedRun = { ...failedBuild, phases: { fetch: 'succeeded', build: 'succeeded', run: 'failed' } };
   assert.match(buildFeedback(crashedRun), /exited with an error/);
@@ -60,7 +115,7 @@ test('a rework request repeats the brief before the feedback', () => {
   assert.match(coderRequest('greet', 'Say hello.', '- greets by name'), /^Feature: greet\n\nSay hello\.\n\n## Rework[\s\S]*- greets by name$/);
 });
 
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
 const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
 
 // A fake integrator and launcher: every merge succeeds and gets a ready sandbox; `stalePromotions` are refused first.
@@ -138,18 +193,230 @@ test('a conflicting merge leaves integration alone and returns rework for the co
   assert.match(integration.rework.todos, /git_merge[\s\S]*server\.js|server\.js[\s\S]*git_merge/);
 });
 
+test('a merge the integrator fails on is a factory error: it throws and sends the coder no rework', async () => {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
+  const asked: string[] = [];
+  Object.assign(factory, {
+    call: async () => {
+      throw new Error('integrator replied 500: refusing to merge unrelated histories');
+    },
+    ask: async (_url: string, _messageId: string, text: string) => {
+      asked.push(text);
+      return '';
+    },
+  });
+  await assert.rejects(factory.merge([GREET]), /unrelated histories/);
+  await assert.rejects(factory.integrate([GREET]), /unrelated histories/);
+  assert.deepEqual(asked, []);
+});
+
 test('a rework delivery sends the coder back to the earlier branch with the feedback', async () => {
   const factory = new Factory({ coders: new CoderPool([{ name: 'coder-2', url: 'https://coder-2.coder.agents.svc:8443' }]), ...NO_PEERS }, 'run', () => {});
   const asked: string[] = [];
   Object.assign(factory, {
-    askCoder: async (_url: string, _messageId: string, text: string) => {
+    ask: async (_url: string, _messageId: string, text: string) => {
       asked.push(text);
-      return `Pushed at ${NEW_SHA}`;
+      return 'Pushed.';
     },
+    tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : NEW_SHA),
     check: async () => ({ outcome: 'Delivered agents/coder-2/todos' }),
   });
   const rework = { feedback: 'Your branch conflicts with integration in server.js.', startFrom: 'agents/coder-1/todos' };
   const delivery = await factory.deliver('todos', 'List todos.', 'todos', rework);
   assert.equal(delivery.delivered, true);
   assert.match(asked[0], /from: "agents\/coder-1\/todos"[\s\S]*conflicts with integration in server\.js/);
+});
+
+// Teardown and launcher replies, with a stubbed fetch and no network.
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+type Call = { url: string; method: string };
+function launcherFactory(fetchStub: (url: string, init: RequestInit) => Promise<Response> | Response) {
+  const logs: { event: string; fields: Record<string, unknown> }[] = [];
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS, launcherUrl: 'http://launcher.test' }, 'run', (event, fields) => {
+    logs.push({ event, fields: fields as Record<string, unknown> });
+  });
+  const calls: Call[] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, method: init.method ?? 'GET' });
+    return fetchStub(url, init);
+  }) as typeof fetch;
+  return { factory, logs, calls };
+}
+
+const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };
+
+function stubbedRound(factory: Factory, judge: () => Promise<unknown>) {
+  Object.assign(factory, { runSandbox: async () => READY, askJudge: judge });
+  return (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
+}
+
+function rebuildingFactory(judgements: (() => unknown)[]) {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
+  const built: string[] = [];
+  Object.assign(factory, {
+    runSandbox: async (sha: string) => {
+      built.push(sha);
+      return READY;
+    },
+    destroy: async () => {},
+    askJudge: async () => judgements.shift()?.(),
+  });
+  const check = () => (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
+  return { built, check };
+}
+
+const CLASSIFIER_FAILURE = () => {
+  throw Object.assign(new Error('http://judge/verdicts replied 422: classifier: overloaded'), { reply: { error: 'classifier: overloaded', kind: 'classifier' } });
+};
+
+test('the same message text without kind is not a classifier error, thrown or in a verdict', async () => {
+  const thrown = rebuildingFactory([() => { throw Object.assign(new Error('replied 422: classifier: overloaded'), { reply: { error: 'classifier: overloaded' } }); }]);
+  await assert.rejects(thrown.check(), /classifier: overloaded/);
+  assert.deepEqual(thrown.built, [NEW_SHA]);
+  const inVerdict = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'classifier: overloaded' })]);
+  assert.match(JSON.stringify(await inVerdict.check()), /could not check/);
+  assert.deepEqual(inVerdict.built, [NEW_SHA]);
+});
+
+test('a classifier error rebuilds the same commit once and the re-judged pass delivers', async () => {
+  const { built, check } = rebuildingFactory([CLASSIFIER_FAILURE, () => PASS]);
+  assert.match(((await check()) as { passed: string }).passed, /1 acceptance scenarios pass/);
+  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+});
+
+test('a second classifier error stops as the first would have, after one rebuild', async () => {
+  const { built, check } = rebuildingFactory([CLASSIFIER_FAILURE, CLASSIFIER_FAILURE]);
+  await assert.rejects(check(), /classifier: overloaded/);
+  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+});
+
+test('a failing verdict and a non-classifier error are not rebuilt', async () => {
+  const failing = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: ['x'], unsure: [] })]);
+  assert.match(((await failing.check()) as { feedback: string }).feedback, /- x/);
+  assert.deepEqual(failing.built, [NEW_SHA]);
+  const down = rebuildingFactory([() => { throw new Error('judge down'); }]);
+  await assert.rejects(down.check(), /judge down/);
+  assert.deepEqual(down.built, [NEW_SHA]);
+});
+
+test('an error that merely mentions the classifier is not rebuilt, whether thrown or in a verdict', async () => {
+  const thrown = rebuildingFactory([() => { throw new Error('the classifier word in a transport failure'); }]);
+  await assert.rejects(thrown.check(), /transport failure/);
+  assert.deepEqual(thrown.built, [NEW_SHA]);
+  const inVerdict = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'scenarios unreadable' })]);
+  assert.match(JSON.stringify(await inVerdict.check()), /could not check/);
+  assert.deepEqual(inVerdict.built, [NEW_SHA]);
+});
+
+test('a classifier error in a verdict is rebuilt like a thrown one', async () => {
+  const error = { verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'classifier: overloaded', kind: 'classifier' };
+  const { built, check } = rebuildingFactory([() => error, () => PASS]);
+  assert.ok('passed' in ((await check()) as object));
+  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+});
+
+test('a rebuild that fails to build returns the build feedback', async () => {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
+  const sandboxes = [READY, { id: 'sb-2', status: 'failed', phases: { build: 'failed' }, failureLog: 'boom', address: '', expiresAt: 0 }];
+  Object.assign(factory, { runSandbox: async () => sandboxes.shift(), destroy: async () => {}, askJudge: async () => CLASSIFIER_FAILURE() });
+  const checked = await (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
+  assert.ok('feedback' in (checked as object));
+});
+
+test('a classifier error costs no coder message and no round, and the rebuild is not a new delivery', async () => {
+  const factory = new Factory({ coders: new CoderPool([{ name: 'coder-2', url: 'https://coder-2.coder.agents.svc:8443' }]), ...NO_PEERS }, 'run', () => {});
+  const asked: string[] = [];
+  const judgements = [CLASSIFIER_FAILURE, () => PASS];
+  const built: string[] = [];
+  Object.assign(factory, {
+    ask: async (_url: string, _id: string, text: string) => {
+      asked.push(text);
+      return 'Pushed.';
+    },
+    tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : NEW_SHA),
+    runSandbox: async (sha: string) => {
+      built.push(sha);
+      return READY;
+    },
+    destroy: async () => {},
+    askJudge: async () => judgements.shift()?.(),
+    review: async () => ({ outcome: 'Delivered agents/coder-2/greet' }),
+  });
+  const delivery = await factory.deliver('greet', 'Greet.');
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.rounds, 1);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+});
+
+test('a destroy that rejects is logged with the sandbox id and the successful round still returns its verdict', async () => {
+  const { factory, logs } = launcherFactory(() => {
+    throw new TypeError('fetch failed');
+  });
+  const checked = await stubbedRound(factory, async () => PASS);
+  assert.match((checked as { passed: string }).passed, /1 acceptance scenarios pass/);
+  const failure = logs.find(({ event }) => event === 'sandbox destroy failed');
+  assert.equal(failure?.fields.sandbox, 'sb-1');
+  assert.match(String(failure?.fields.error), /fetch failed/);
+});
+
+test('a destroy 500 is logged and the round that threw still throws its own error', async () => {
+  const { factory, logs } = launcherFactory(() => new Response('<h1>boom</h1>', { status: 500 }));
+  await assert.rejects(stubbedRound(factory, async () => { throw new Error('judge down'); }), /^Error: judge down$/);
+  const failure = logs.find(({ event }) => event === 'sandbox destroy failed');
+  assert.equal(failure?.fields.sandbox, 'sb-1');
+  assert.match(String(failure?.fields.error), /500/);
+});
+
+test('a destroy whose log call throws still lets the round return', async () => {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS, launcherUrl: 'http://launcher.test' }, 'run', (event) => {
+    if (event === 'sandbox destroy failed') throw new Error('log broken');
+  });
+  globalThis.fetch = (async () => new Response('no', { status: 500 })) as typeof fetch;
+  const checked = await stubbedRound(factory, async () => PASS);
+  assert.ok('passed' in (checked as object));
+});
+
+test('a non-2xx reply with an HTML body throws an error with the status and the first 200 characters', async () => {
+  const html = `<html>${'x'.repeat(500)}</html>`;
+  const { factory } = launcherFactory(() => new Response(html, { status: 502 }));
+  const request = (factory as unknown as { request: (b: string, p: string) => Promise<unknown> }).request.bind(factory);
+  await assert.rejects(request('http://launcher.test', '/sandboxes'), (error: Error) => {
+    assert.ok(!(error instanceof SyntaxError));
+    assert.match(error.message, /502/);
+    assert.ok(error.message.includes(html.slice(0, 200)));
+    assert.ok(!error.message.includes(html.slice(0, 201)));
+    return true;
+  });
+});
+
+test('a non-2xx reply whose body cannot be read says so', async () => {
+  const unreadable = { ok: false, status: 503, text: async () => { throw new Error('reset'); } } as unknown as Response;
+  const { factory } = launcherFactory(() => unreadable);
+  const request = (factory as unknown as { request: (b: string, p: string) => Promise<unknown> }).request.bind(factory);
+  await assert.rejects(request('http://launcher.test', '/sandboxes'), /503.*<unreadable body>/);
+});
+
+test('a sandbox that is still pending at its expiry is deleted before the timeout error is thrown', async () => {
+  const pending = { id: 'sb-9', status: 'building', phases: {}, address: '', expiresAt: Date.now() - 1 };
+  const { factory, calls } = launcherFactory((_url, init) => (init.method === 'DELETE' ? new Response('{}') : Response.json(pending)));
+  await assert.rejects(
+    (factory as unknown as { polledSandbox: (sha: string) => Promise<unknown> }).polledSandbox(NEW_SHA),
+    /sandbox sb-9 still building at its expiry/,
+  );
+  assert.deepEqual(calls.at(-1), { url: 'http://launcher.test/sandboxes/sb-9', method: 'DELETE' });
+});
+
+test('a failing delete at expiry is logged and the timeout error is still thrown', async () => {
+  const pending = { id: 'sb-9', status: 'building', phases: {}, address: '', expiresAt: Date.now() - 1 };
+  const { factory, logs } = launcherFactory((_url, init) => (init.method === 'DELETE' ? new Response('nope', { status: 500 }) : Response.json(pending)));
+  await assert.rejects(
+    (factory as unknown as { polledSandbox: (sha: string) => Promise<unknown> }).polledSandbox(NEW_SHA),
+    /still building at its expiry/,
+  );
+  assert.equal(logs.find(({ event }) => event === 'sandbox destroy failed')?.fields.sandbox, 'sb-9');
 });

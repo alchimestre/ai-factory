@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { integrationBranch, runGit, WorkDirEnv } from './coder.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { integrationBranch, listFilesUnder, resolveInWorkingCopy, runGit, WorkDirEnv } from './coder.ts';
+
+// A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
+process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+process.env.GIT_CONFIG_NOSYSTEM = '1';
 
 const cwd = mkdtempSync(join(tmpdir(), 'work-'));
 const env = new WorkDirEnv({ cwd });
@@ -27,13 +32,56 @@ test('file tools cannot touch git metadata, which git would execute', async () =
   assert.equal(await allowed('vendor/.git/config'), false);
 });
 
+test('the helper returns a normalized path relative to the root, or the refusal', async () => {
+  const rel = async (path: string) => {
+    const result = await resolveInWorkingCopy(path, BACKGROUND_CONTEXT, env);
+    return result.ok ? result.value : undefined;
+  };
+  assert.equal(await rel(''), '');
+  assert.equal(await rel('.'), '');
+  assert.equal(await rel('./agent/'), 'agent');
+  assert.equal(await rel(join(cwd, 'agent', 'a.ts')), join('agent', 'a.ts'));
+  assert.equal(await rel('../x'), undefined);
+  assert.equal(await rel('/etc'), undefined);
+});
+
+test('list_files filters by path, and refuses paths outside the working copy', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'list-'));
+  const git = (args: string[]) => runGit('test-coder', repo, args);
+  await git(['init', '--initial-branch=main']);
+  mkdirSync(join(repo, 'agent'));
+  mkdirSync(join(repo, 'other'));
+  writeFileSync(join(repo, 'agent', 'coder.ts'), '');
+  writeFileSync(join(repo, 'other', 'x.ts'), '');
+  writeFileSync(join(repo, 'root.md'), '');
+  await git(['add', 'agent/coder.ts']);
+  const repoEnv = new WorkDirEnv({ cwd: repo });
+  const list = async (path?: string) => {
+    const result = await listFilesUnder(git, repoEnv, path);
+    const text = ((result.output ?? [])[0] as { text: string }).text;
+    const files = text.split('\n').filter(Boolean);
+    if (result.isError !== true) files.sort();
+    return { error: result.isError === true, files };
+  };
+  const all = ['agent/coder.ts', 'other/x.ts', 'root.md'];
+  assert.deepEqual((await list()).files, all);
+  assert.deepEqual((await list('')).files, all);
+  assert.deepEqual((await list('.')).files, all);
+  for (const path of ['agent', 'agent/', './agent']) assert.deepEqual((await list(path)).files, ['agent/coder.ts']);
+  assert.deepEqual((await list('other/x.ts')).files, ['other/x.ts']);
+  assert.deepEqual(await list('missing'), { error: false, files: [] });
+  assert.deepEqual(await list(':!agent'), { error: false, files: [] });
+  assert.deepEqual(await list('../x'), { error: true, files: ['only files of the working copy, outside .git'] });
+  assert.equal((await list('/etc')).error, true);
+});
+
 test('integration falls back to main until the integration branch exists', async () => {
   const root = mkdtempSync(join(tmpdir(), 'integration-'));
   const origin = join(root, 'origin.git');
   const seed = join(root, 'seed');
   const clone = join(root, 'clone');
   const runIn = (dir: string) => (args: string[]) => runGit('test-coder', dir, args);
-  await runIn(root)(['init', '--bare', origin]);
+  await runIn(root)(['init', '--bare', '--initial-branch=main', origin]);
   await runIn(root)(['init', '--initial-branch=main', seed]);
   await runIn(seed)(['commit', '--allow-empty', '--message', 'init']);
   await runIn(seed)(['push', origin, 'HEAD:refs/heads/main']);

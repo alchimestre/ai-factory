@@ -26,6 +26,7 @@ async function runCase(coder: Coder, caseName: string, rep: number) {
     integratorUrl: required('INTEGRATOR_URL'),
     judgeUrl: required('JUDGE_URL'),
     launcherUrl: required('LAUNCHER_URL'),
+    codeRepo: required('CODE_REPO_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
   };
   const brief = readFileSync(new URL(`${caseName}/brief.md`, CASE_DIR), 'utf8');

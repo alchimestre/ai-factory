@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
 import { draftNote, lookupNotes, type Notes, notesByPath, notesIn, notesIndex, type Quote, refreshNotes } from './notes.ts';
-import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveCallers, DATA_DIR } from './service.ts';
+import { BadRequest, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/integration`;
@@ -70,7 +70,7 @@ function route(request: IncomingMessage, response: ServerResponse, caller: strin
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, notes: Notes | undefined) {
-  const body = JSON.parse(await readBody(request)) as Partial<MergeRequest & { candidate: string }>;
+  const body = await readJson<MergeRequest & { candidate: string }>(request);
   if (request.method === 'POST' && request.url === '/merges') {
     const { feature = '', branch = '', sha = '' } = body;
     if (!FEATURE_PATTERN.test(feature) || !BRANCH_PATTERN.test(branch) || !SHA_PATTERN.test(sha)) {
@@ -95,7 +95,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 async function handleNotes(request: IncomingMessage, response: ServerResponse, caller: string, notes: Notes) {
   if (request.method === 'GET' && request.url === '/notes') return reply(response, HTTP_OK, { notes: await notesByPath(notes) });
   if (request.method === 'GET' && request.url === '/notes/index') return reply(response, HTTP_OK, { index: await notesIndex(notes) });
-  const { query, text, quotes } = JSON.parse(await readBody(request)) as Partial<NotesRequest>;
+  const { query, text, quotes } = await readJson<NotesRequest>(request);
   if (request.method === 'POST' && request.url === '/notes/lookup') {
     if (typeof query !== 'string' || !query.trim()) return reply(response, HTTP_BAD_REQUEST, { error: 'needs a query' });
     return reply(response, HTTP_OK, await lookupNotes(notes, query));
@@ -121,20 +121,35 @@ function validDraft(text: unknown, quotes: unknown): boolean {
 export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRequest): Promise<MergeResult> {
   const git = gitIn(repo);
   const base = await freshBase(repo);
-  if (!(await isAncestor(git, sha, `origin/${branch}`))) throw new Error(`${sha} is not on ${branch}`);
+  if (!(await isAncestor(git, sha, `origin/${branch}`))) throw new BadRequest(`${sha} is not on ${branch}`);
   if (await isAncestor(git, sha, base)) return { status: 'already integrated', integration: await git(['rev-parse', base]) };
   await git(['checkout', '--detach', base]);
   try {
     await git(['merge', '--no-ff', '--message', `Integrate ${branch} at ${sha}`, sha]);
-  } catch {
+  } catch (failure) {
     const files = (await git(['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(Boolean);
-    await git(['merge', '--abort']);
-    return { status: 'conflict', files };
+    if (files.length) {
+      await git(['merge', '--abort']);
+      return { status: 'conflict', files };
+    }
+    await abortMerge(git);
+    const { stderr, message } = failure as { stderr?: string; message: string };
+    throw new Error(`git merge of ${sha} failed without conflicts: ${stderr?.trim() || message}`);
   }
   const candidate = await git(['rev-parse', 'HEAD']);
   await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, 12)}`]);
   const sameTree = (await git(['rev-parse', 'HEAD^{tree}'])) === (await git(['rev-parse', `${sha}^{tree}`]));
   return { status: 'merged', candidate, base: await git(['rev-parse', base]), sameTree };
+}
+
+// A failed abort is ignored only when no merge is in progress, which is what `git merge --abort` complains about.
+async function abortMerge(git: Git): Promise<void> {
+  try {
+    await git(['merge', '--abort']);
+  } catch (error) {
+    const inProgress = await git(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']).then(() => true, () => false);
+    if (inProgress) throw error;
+  }
 }
 
 // Fast-forwards integration to a candidate; refuses one that does not contain the current integration head.

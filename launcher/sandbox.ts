@@ -1,6 +1,7 @@
 export const SANDBOX_LABEL = 'factory.example/sandbox';
 export const APP_PORT = 8080;
 const DEFAULT_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
+const MILLICPUS_PER_CPU = 1_000;
 
 const ANNOTATION_PREFIX = 'factory.example/';
 const SHA_PREFIX_LENGTH = 12;
@@ -42,6 +43,7 @@ export interface SandboxConfig {
   npmRegistry: string;
   env?: Record<string, string>;
   resources?: object;
+  buildDeadlineSeconds?: number;
 }
 
 interface Condition { type: string; status: string }
@@ -162,7 +164,7 @@ export function buildJob(id: string, config: SandboxConfig) {
   };
   // Default ndots 5 sends search-domain lookups first; Cilium's DNS proxy refuses them and musl gives up.
   const dnsConfig = { options: [{ name: 'ndots', value: '1' }] };
-  return job(id, 'build', BUILD_DEADLINE_SECONDS, container, config, { dnsConfig });
+  return job(id, 'build', config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS, container, config, { dnsConfig });
 }
 
 export function runPod(id: string, config: SandboxConfig) {
@@ -196,6 +198,14 @@ export function buildScript({ buildCommand }: Pick<SandboxConfig, 'buildCommand'
 
 export function runScript({ runCommand }: Pick<SandboxConfig, 'runCommand'>): string {
   return `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${runCommand}; fi`;
+}
+
+// Pod limits in Docker's terms: 500m CPUs is 0.5, and Docker reads g, m and k as Gi, Mi and Ki.
+export function dockerLimits({ limits }: { limits?: { cpu?: string; memory?: string } }): string[] {
+  const cpu = limits?.cpu ?? DEFAULT_RESOURCES.limits.cpu;
+  const cpus = cpu.endsWith('m') ? String(Number(cpu.slice(0, -1)) / MILLICPUS_PER_CPU) : cpu;
+  const memory = (limits?.memory ?? DEFAULT_RESOURCES.limits.memory).replace(/([KMG])i$/, (_, unit: string) => unit.toLowerCase());
+  return ['--cpus', cpus, '--memory', memory];
 }
 
 export function appService(id: string) {

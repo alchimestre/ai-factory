@@ -48,7 +48,7 @@ test('the reviewer sees only notes on the files its diff touches', () => {
 });
 
 function commit(dir: string, files: Record<string, string>): string {
-  execFileSync('git', ['init', '--quiet', dir]);
+  execFileSync('git', ['init', '--quiet', '--initial-branch=main', dir]);
   for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
   const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' }).trim();
   git('add', '--all');

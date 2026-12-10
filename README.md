@@ -14,18 +14,19 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a plan or a failed delivery; the planner and orchestrator consult it, coders do not. Optional: omit `roles.advisor` and the reviewer's model checks notes | Claude Sonnet, medium | `agent/advisor.ts` |
-| Reviewer | Reads a feature's diff against its brief after the judge passes it; blocking findings go back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
+| Reviewer | Reads a feature's diff against its brief after the judge passes it; advisory: its findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches, promotes green candidates, and keeps the [notes](#notes) about the code on `integration` | Advisor's model, for notes only | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
+| Local launcher | Does the launcher's work locally: builds and starts a SHA in a Docker container on 127.0.0.1 | none | `launcher/docker.ts` |
 
 ## How a feature lands
 
 1. A coder pushes the feature branch.
 2. The launcher builds it (`npm install && npm test`, or `factory/build`) and starts it (`node server.js` on port 8080, or `factory/run`).
 3. The judge replays the feature's scenarios.
-4. The reviewer reads the branch's diff against the brief; `CRITICAL` and `REQUIRED` findings block.
-5. Failures and blocking findings go back to the coder, up to 3 rounds in total.
+4. The reviewer reads the branch's diff against the brief; its findings are advisory and travel with the delivery outcome.
+5. Build and check failures go back to the coder, up to 3 rounds in total.
 6. The integrator merges the branch onto `integration` as a candidate ref under `refs/candidates/`.
 7. The candidate is built and tested; only a green candidate is fast-forwarded onto `integration`.
 8. A conflict or a broken build goes back to a coder, who merges `integration` and resolves it.
@@ -67,7 +68,7 @@ A draft is checked by the advisor's model (`agent/note-reviewer.ts`) and publish
 
 ## Configure a factory
 
-Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Files other than the example are git-ignored.
+Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Every file in `factories/` other than `example.yaml`, `sovereign.yaml` and `nemeton.yaml`, and a `factory.yaml` at the repository root, is git-ignored.
 
 | Key | Meaning |
 |---|---|
@@ -86,7 +87,8 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `sandbox.buildImage`, `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
-| `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit |
+| `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
+| `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
 | `extensions` | Extension directories, relative to the factory file (its symlink target when `factories/<name>.yaml` links into a project repo), applied in order; see [Extensions](#extensions) |
 
 ## Deploy
@@ -135,8 +137,9 @@ The same roles run as one process each on `localhost`, with bare git repositorie
 | `/factory setup <factory.yaml>` | Writes a factory file from `factories/example.yaml`, named after the repository holding it, and git-ignores `.factory/` there |
 | `/factory up <factory.yaml>` | Creates `.factory/<name>/` next to the factory file (repositories, prompts, agent data, logs) and starts every agent |
 | `/factory status <factory.yaml>` | Each agent's process, URL and log |
-| `/factory run <factory.yaml> <project>` | Starts `code.git` afresh from `<project>/seed` (empty without one), pushes its scenarios, sends its spec and prints the result JSON |
-| `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data stays, and `up` resumes durable work |
+| `/factory run <factory.yaml> <project>` | Starts `code.git` afresh from `<project>/base` or `<project>/seed` (empty without either), pushes its scenarios, sends its spec and prints the result JSON; `patch` names the integrated work as a diff under `.factory/<name>/runs/` |
+| `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data and the npm cache volume stay, and `up` resumes durable work |
+| `/factory destroy <factory.yaml>` | Runs `down`, then removes every container and Docker volume labelled for this factory (the npm cache included) and deletes `.factory/<name>`; exits 1 if any step failed |
 
 `/factory` is a slash command in `.claude/commands/factory.md`; without an agent, run `node deploy/local.ts` with the same arguments.
 
@@ -164,9 +167,9 @@ The same roles run as one process each on `localhost`, with bare git repositorie
 | Agent identity | Plain HTTP on loopback; a caller names itself in `x-factory-caller` and proves it with the factory's token, kept in `.factory/<name>/state.json` |
 | Branch ownership | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
 | Hidden scenarios | Coders' file tools stop at their working copy, and `scenarios.git` is outside it |
-| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB; the app is published on `127.0.0.1` only |
+| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise; the app is published on `127.0.0.1` only |
 
-Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHosts`, `sandbox.resources` and extension `manifests/` are ignored.
+Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHosts`, `sandbox.resources.requests` and extension `manifests/` are ignored.
 
 ## Extensions
 
@@ -215,6 +218,8 @@ FACTORY=factory bench/project.sh my-project
 |---|---|
 | `seed/` | The starting code, committed as the new `main` |
 | `prepare.sh` | Optional; runs with the seed copy's directory as its argument before the commit |
+| `base` | Local only; `<repository> <commit>`: `main` becomes that commit with its history, in place of `seed/`; a relative path resolves from the project |
+| `instance_id` | Local only; a SWE-bench instance id: the run also writes `prediction.jsonl` beside the patch |
 | `spec.md` | The specification sent to the orchestrator |
 | `scenarios/<set>/*.json` | Hidden acceptance scenarios, one set per feature |
 
@@ -231,6 +236,12 @@ One page for the whole cluster: every factory as a diagram of its pods, with the
    ```sh
    kubectl -n factory-viewer get service viewer
    ```
+
+A local factory of `deploy/local.ts` gets the same view on one machine, its processes as pods and its Docker containers as sandboxes:
+
+```sh
+FACTORY_HOME=.factory/<name> PORT=8091 node viewer/server.ts
+```
 
 | Drawn | Source |
 |---|---|
