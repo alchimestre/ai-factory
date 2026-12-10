@@ -5,13 +5,12 @@ image: ai-factory/agent:dev
 # Secret key holding each model provider's credential, read from the factory-keys Secret (.env).
 providerKeys:
   anthropic: ANTHROPIC_OAUTH_TOKEN
-  deepseek: DEEPSEEK_API_KEY
   typesafe: TYPESAFE_API_KEY
 
 roles:
   orchestrator: {model: "anthropic/claude-opus-5-5:low"}
   planner: {model: "anthropic/claude-opus-5-5:high"}
-  advisor: {model: "deepseek/deepseek-flash:low"}
+  advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
   judge: {model: "typesafe/jev-latest"}
