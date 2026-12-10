@@ -7,7 +7,7 @@
   },
   "scripts": {
     "check": "tsc",
-    "test": "node --test launcher/ agent/ deploy/ viewer/"
+    "test": "node --test launcher/ agent/ deploy/ viewer/ bench/"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
