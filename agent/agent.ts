@@ -44,7 +44,8 @@ const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE'), required('INTEGRATOR_URL')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 registry.install(telemetryExtension());
-if (!isCoder) registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
+const advisorModel = process.env.ADVISOR_MODEL;
+if (!isCoder && advisorModel) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 for (const { file, extension } of await extensionTools(EXTENSIONS_DIR, { role, podName })) {
   registry.install(extension);
   log('extension tools', { file, tools: extension.tools?.map((tool) => tool.name) });

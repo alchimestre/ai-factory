@@ -1,9 +1,8 @@
 // Usage: node --env-file=.env bench/tool-calls.ts <reps> <provider/model:thinking>...
 // Runs each mechanical case (integrator-style chores against fake tools) per rep per model, and prints one JSON line per run.
 // A case passes when the calls the model made match what the case expects: right tools, right arguments, nothing extra.
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai';
-import { parseModelSpec } from '../agent/model.ts';
+import { factoryModels, parseModelSpec } from '../agent/model.ts';
 import { CASES, type Call, type ToolCase } from './tool-cases.ts';
 
 const MAX_TURNS = 12;
@@ -14,7 +13,7 @@ const SYSTEM_PROMPT = 'You run chores for a software factory with the tools give
 
 const [repsArgument, ...specs] = process.argv.slice(2);
 if (!repsArgument || specs.length === 0) throw new Error('usage: node bench/tool-calls.ts <reps> <provider/model:thinking>...');
-const models = builtinModels();
+const models = factoryModels();
 const runs = specs.flatMap((spec) => CASES.flatMap((toolCase) =>
   Array.from({ length: Number(repsArgument) }, (_, index) => ({ spec, toolCase, rep: index + 1 }))));
 await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
@@ -32,7 +31,7 @@ async function runCase(spec: string, toolCase: ToolCase, rep: number) {
   const started = Date.now();
   let error: string | undefined;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const reply: AssistantMessage = await models.complete(model, { systemPrompt: SYSTEM_PROMPT, messages, tools: tools.declarations }, { reasoning: thinkingLevel });
+    const reply: AssistantMessage = await models.completeSimple(model, { systemPrompt: SYSTEM_PROMPT, messages, tools: tools.declarations }, { reasoning: thinkingLevel === 'off' ? undefined : thinkingLevel });
     usage.output += reply.usage.output;
     usage.cost += reply.usage.cost.total;
     messages.push(reply);

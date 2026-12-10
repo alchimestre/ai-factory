@@ -51,7 +51,7 @@ function customProvider({ id, baseUrl, apiKeyEnv, headers, models }: CustomProvi
 }
 
 function chatModel(provider: string, baseUrl: string, headers: Record<string, string> | undefined, { id, contextWindow, maxTokens, reasoning = false }: CustomModel): Model<'openai-completions'> {
-  // llama.cpp, vLLM and Ollama reject the `developer` role and ignore reasoning_effort.
-  const compat = { supportsDeveloperRole: false, supportsReasoningEffort: false };
+  // llama.cpp, vLLM and Ollama reject the `developer` role and ignore reasoning_effort; thinking goes through the chat template and a token budget.
+  const compat = { supportsDeveloperRole: false, supportsReasoningEffort: false, thinkingFormat: 'qwen-chat-template' as const, supportsThinkingTokenBudget: true };
   return { id, name: id, api: 'openai-completions', provider, baseUrl, reasoning, input: ['text'], cost: FREE, contextWindow, maxTokens, compat, ...(headers && { headers }) };
 }

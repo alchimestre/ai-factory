@@ -17,7 +17,8 @@ export type FactoryConfig = {
   // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
   extensions?: string[];
   sandbox: Partial<SandboxSettings>;
-  roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'reviewer' | 'judge', Role>;
+  // Without `advisor`, no agent gets consult_advisor and notes are checked by the reviewer's model.
+  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role };
 };
 type Env = { name: string; value?: string; valueFrom?: object };
 type AgentSpec = {
@@ -229,7 +230,8 @@ function agents(): void {
   const { roles } = config;
   const codeRepo = value('CODE_REPO_URL', `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`);
   const coderUrls = Array.from({ length: replicasOf(roles.coder) }, (_, index) => agentUrl('coder', index)).join(',');
-  const advisor = [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(roles.advisor)];
+  const noteChecker = roles.advisor ?? roles.reviewer;
+  const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(roles.advisor)] : [];
   agent({
     role: 'orchestrator',
     port: 'a2a',
@@ -252,7 +254,7 @@ function agents(): void {
   agent({ role: 'judge', port: 'https', command: ['node', 'agent/judge.ts'], env: [value('CALLERS', 'orchestrator'), scenarios, value('SANDBOX_NAMESPACE', sandboxNs), ...modelEnv(roles.judge)] });
   agent({ role: 'reviewer', port: 'https', prompts: true, command: ['node', 'agent/reviewer.ts'], env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(roles.reviewer)] });
   // The note reviewer runs under truthiness, which keeps its stdout; PID 1's stdout is the container log.
-  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', NOTE_REVIEWER), value('LLM_LOG', '/proc/1/fd/1'), ...advisor] });
+  agent({ role: 'integrator', port: 'https', command: ['node', 'agent/integrator.ts'], env: [value('CALLERS', 'orchestrator,coder'), codeRepo, value('TRUTHINESS_REVIEWER', NOTE_REVIEWER), value('LLM_LOG', '/proc/1/fd/1'), value('ADVISOR_MODEL', noteChecker.model), ...keyEnv(noteChecker)] });
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 

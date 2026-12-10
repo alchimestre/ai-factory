@@ -13,7 +13,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Opus, low effort | `agent/orchestrator.ts` |
 | Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
-| Advisor | One fresh-context call that doubts a plan or a failed delivery; the planner and orchestrator consult it, coders do not | Claude Sonnet, medium | `agent/advisor.ts` |
+| Advisor | One fresh-context call that doubts a plan or a failed delivery; the planner and orchestrator consult it, coders do not. Optional: omit `roles.advisor` and the reviewer's model checks notes | Claude Sonnet, medium | `agent/advisor.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it; blocking findings go back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches, promotes green candidates, and keeps the [notes](#notes) about the code on `integration` | Advisor's model, for notes only | `agent/integrator.ts` |
@@ -73,7 +73,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 |---|---|
 | `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
 | `image` | Agent image |
-| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor`, `coder`, `reviewer`, `judge` |
+| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
 | `providerKeys` | Secret key name holding each provider's credential |
