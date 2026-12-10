@@ -145,13 +145,34 @@ export async function send(address: string, request: Scenario['request']): Promi
 
 async function decide(scenario: Scenario, observed: Observed, classifier: Classifier): Promise<Outcome> {
   if ('error' in observed) return 'fail';
-  const state = { request: describedRequest(scenario.request), response: fittedResponse(scenario, observed), expected: scenario.expect };
+  const state = { request: describedRequest(scenario.request), response: fittedResponse(scenario, keysInExpectedOrder(scenario.expect, observed)), expected: scenario.expect };
   const started = Date.now();
   const result = await models.classify(classifier, { state, questions: { shows: QUESTION } });
   recordLlm({ role: 'judge', provider: result.provider, model: result.model, stopReason: result.stopReason, durationMs: Date.now() - started, ...usageOf(result.usage) });
   const answer = result.answers.shows;
   if (result.stopReason !== 'stop' || answer?.type !== 'bool') throw new Error(`classifier: ${result.errorMessage ?? result.stopReason}`);
   return outcomeOf(answer.probability);
+}
+
+// The classifier reads a correct body with keys in another order (e.g. alphabetical) as a mismatch.
+export function keysInExpectedOrder<T extends { body: string }>(expect: string, response: T): T {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(response.body);
+  } catch {
+    return response;
+  }
+  const rank = (key: string) => {
+    const position = expect.indexOf(`"${key}"`);
+    return position < 0 ? Number.MAX_SAFE_INTEGER : position;
+  };
+  const reorder = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(reorder);
+    if (value === null || typeof value !== 'object') return value;
+    const entries = Object.entries(value).sort(([a], [b]) => rank(a) - rank(b));
+    return Object.fromEntries(entries.map(([key, nested]) => [key, reorder(nested)]));
+  };
+  return { ...response, body: JSON.stringify(reorder(parsed)) };
 }
 
 const COOKIE_PLACEHOLDER = /\{\{cookie:([A-Za-z0-9_]+)\}\}/g;

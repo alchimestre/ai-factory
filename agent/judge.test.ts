@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { captureCookies, fillRequest, fittedResponse, outcomeOf, parseScenario, requestBody, send, summarise } from './judge.ts';
+import { captureCookies, fillRequest, fittedResponse, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, send, summarise } from './judge.ts';
 
 const HTTP_FOUND = 302;
 
@@ -68,4 +68,12 @@ test('a later request carries the cookie an earlier response set', () => {
 
 test('a binary request body is sent as bytes, padded to its length', () => {
   assert.deepEqual(requestBody({ path: '/api/rooms', bodyHex: 'ffd8ff', bodyLength: 5 }), new Uint8Array([0xff, 0xd8, 0xff, 0, 0]));
+});
+
+test('a JSON body is judged with its keys in the order the expectation names them', () => {
+  const expect = 'Status 200 with body {"roomId": "<uuid>", "status": "analyzed", "arrangement": {"source": "llm", "items": [{"n": 1, "itemId": "f1", "category": "<text>", "x": <number>, "y": <number>, "rationale": "<text>"}]}}';
+  const body = '{"arrangement":{"items":[{"category":"canapé","itemId":"f1","n":1,"rationale":"r","x":0.2,"y":0.8}],"source":"llm"},"extra":true,"roomId":"u","status":"analyzed"}';
+  const reordered = keysInExpectedOrder(expect, { status: 200, body });
+  assert.equal(reordered.body, '{"roomId":"u","status":"analyzed","arrangement":{"source":"llm","items":[{"n":1,"itemId":"f1","category":"canapé","x":0.2,"y":0.8,"rationale":"r"}]},"extra":true}');
+  assert.equal(keysInExpectedOrder(expect, { status: 200, body: 'not json' }).body, 'not json');
 });
