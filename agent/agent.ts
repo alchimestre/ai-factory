@@ -11,8 +11,8 @@ import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a
 import { Agent, setGlobalDispatcher } from 'undici';
 import { advisorExtension } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
-import { coderEnv, coderExtension, workingDiff } from './coder.ts';
-import { emit, telemetryExtension, tunedModel, type Role } from './dashboard.ts';
+import { coderEnv, coderExtension } from './coder.ts';
+import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { CoderPool, orchestratorExtension } from './orchestrator.ts';
 import { HTTP_NOT_FOUND, HTTP_OK, logger, required, tlsOptions } from './service.ts';
@@ -43,7 +43,7 @@ setOutboundDispatcher();
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('NAMESPACE'), required('INTEGRATOR_URL')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
-registry.install(telemetryExtension(isCoder ? () => workingDiff(podName) : undefined));
+registry.install(telemetryExtension());
 if (!isCoder) registry.install(advisorExtension(models, parseModelSpec(required('ADVISOR_MODEL')), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 for (const { file, extension } of await extensionTools(EXTENSIONS_DIR, { role, podName })) {
   registry.install(extension);
@@ -110,15 +110,7 @@ async function conversationFor(identity: Identity, request: { reason: 'send' | '
   log('conversation', { caller: identity.userId });
   const fromPeer = isCoder && /^coder-\d+$/.test(identity.userId);
   const base = fromPeer ? peerAgent : agent;
-  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: await tuned(base) }, context);
-}
-
-// Only the model and thinking level are tunable.
-async function tuned<T extends typeof agent>(base: T): Promise<T> {
-  const spec = await tunedModel(role as Role, model, models);
-  if (spec === model) return base;
-  log('tuned', { model: `${spec.provider}/${spec.modelId}`, thinkingLevel: spec.thinkingLevel });
-  return { ...base, model: { provider: spec.provider, modelId: spec.modelId }, thinkingLevel: spec.thinkingLevel };
+  return harness.createConversation({ ownership: { kind: 'ownerless' }, agent: base }, context);
 }
 
 function agentCard(): AgentCard {
@@ -166,10 +158,8 @@ function peersFromEnv() {
   };
 }
 
-// Model-written findings stay out of both: the reviewer's own llm event shows them on the dashboard.
+// Model-written findings stay out of the logs.
 function report(event: string, fields: object = {}): void {
-  const { findings, ...rest } = fields as { findings?: string; feature?: string };
-  const shown = findings === undefined ? rest : { ...rest, findings: `${findings.length} characters, in the reviewer's llm event` };
-  emit('status', { event, ...shown }, rest.feature);
-  log(event, shown);
+  const { findings, ...rest } = fields as { findings?: string };
+  log(event, findings === undefined ? rest : { ...rest, findings: `${findings.length} characters` });
 }

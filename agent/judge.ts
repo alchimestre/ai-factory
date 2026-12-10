@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ClassifierApi, ClassifierModel, ClassifierQuestion } from '@earendil-works/pi-ai';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
-import { emit, recordLlm, usageOf } from './dashboard.ts';
+import { recordLlm, tracked, usageOf } from './telemetry.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readBody, reply, required, serveMtls } from './service.ts';
 
@@ -64,7 +64,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     const scenarios = await loadScenarios(scenariosUrl, feature);
     if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for feature ${feature}` });
     await waitReachable(address);
-    const verdict = await judgeScenarios(feature, scenarios, address, classifier);
+    const verdict = await tracked(address.split('.')[0], feature, () => judgeScenarios(feature, scenarios, address, classifier));
     log('verdict', { caller, feature, address, ...verdict });
     reply(response, HTTP_OK, verdict);
   } catch (error) {
@@ -74,7 +74,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
-// What the app answered goes to the dashboard only: the verdict reaches coders, who must not see the hidden scenarios.
+// What the app answered is not logged: the verdict reaches coders, who must not see the hidden scenarios.
 async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
   const cookies: Cookies = new Map();
@@ -83,7 +83,6 @@ async function judgeScenarios(feature: string, scenarios: Scenario[], address: s
     const observed = await send(address, filled.request);
     if ('setCookie' in observed) captureCookies(observed.setCookie, cookies);
     const outcome = await decide(filled, observed, classifier);
-    emit('status', { event: 'scenario', behaviour: scenario.behaviour, outcome, request: filled.request, expect: scenario.expect, observed }, feature);
     if (outcome !== 'pass') log('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome });
     results.push({ behaviour: scenario.behaviour, outcome });
   }

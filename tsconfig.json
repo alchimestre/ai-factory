@@ -10,5 +10,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["launcher/**/*.ts", "agent/**/*.ts", "bench/**/*.ts", "deploy/**/*.ts"]
+  "include": ["launcher/**/*.ts", "agent/**/*.ts", "bench/**/*.ts", "deploy/**/*.ts", "viewer/**/*.ts"]
 }

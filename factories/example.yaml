@@ -27,5 +27,3 @@ sandbox:
   ttlSeconds: 7200
 
 # extensions: [../../my-project/factory/extension] # project stacks: sandbox, prompts, manifests, tools; see README
-
-# dashboard: {image: factory-dashboard:dev} # built by deploy/dashboard.sh from the code repo's integration branch

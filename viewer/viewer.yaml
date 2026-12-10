@@ -1,0 +1,65 @@
+# The factories view, once per cluster: kubectl apply -k viewer/
+# Each factory grants this service account its pods and logs (viewerAccess in deploy/factory.ts).
+apiVersion: v1
+kind: Namespace
+metadata: {name: factory-viewer}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: viewer, namespace: factory-viewer}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: factory-viewer}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: factory-viewer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: factory-viewer}
+subjects:
+  - {kind: ServiceAccount, name: viewer, namespace: factory-viewer}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: viewer, namespace: factory-viewer}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: viewer}
+  template:
+    metadata:
+      labels: {app: viewer}
+    spec:
+      serviceAccountName: viewer
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000}
+      containers:
+        - name: viewer
+          image: node:24-alpine
+          command: [node, /app/server.ts]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}
+          volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+      volumes:
+        - name: code
+          configMap: {name: viewer-code}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: viewer, namespace: factory-viewer}
+spec:
+  type: LoadBalancer
+  selector: {app: viewer}
+  ports:
+    - {name: http, port: 8091, targetPort: http}

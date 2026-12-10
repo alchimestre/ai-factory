@@ -13,7 +13,7 @@ import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { TLS_DIR } from './service.ts';
-import { emit, type Diff } from './dashboard.ts';
+import { tracked } from './telemetry.ts';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = '/data/work';
@@ -131,7 +131,7 @@ export function coderExtension(podName: string, repoUrl: string, namespace: stri
         const peer = await coderOf(git, feature, podName);
         if (!peer) return `No coder has started ${feature} yet. Build from your brief; once ${feature} is delivered, git_merge integration.`;
         const role = peer.replace(/-\d+$/, '');
-        const answer = await askAgent(`https://${peer}.${role}.${namespace}.svc:${A2A_PORT}`, newMessageId(), `Feature: ${feature}\n\n${question}`);
+        const answer = await askAgent(`https://${peer}.${role}.${namespace}.svc:${A2A_PORT}`, newMessageId(), `Feature: ${feature}\n\n${question}`, feature);
         return `${peer}, on agents/${peer}/${feature}, answers:\n${answer}`;
       });
     },
@@ -202,20 +202,16 @@ async function coderOf(git: (cwd: string, args: string[]) => Promise<string>, fe
 }
 
 // The agent dedupes on messageId, so a replayed call with the same id resumes the same task.
-export async function askAgent(url: string, messageId: string, text: string): Promise<string> {
-  const peer = new URL(url).hostname.split('.')[0];
-  emit('message', { to: peer, messageId, text });
-  const client = await connectAgent(url);
-  const response = await sendMessage(client, text, messageId);
-  const result = isTask(response) ? await waitForTask(client, response.id) : response;
-  const reply = textOf(result);
-  // The peer's own llm event holds the whole reply.
-  emit('message', { from: peer, messageId, text: reply.slice(0, REPLY_PREVIEW_CHARS), characters: reply.length });
-  return reply;
+export function askAgent(url: string, messageId: string, text: string, what: string): Promise<string> {
+  return tracked(new URL(url).hostname.split('.')[0], what, async () => {
+    const client = await connectAgent(url);
+    const response = await sendMessage(client, text, messageId);
+    const result = isTask(response) ? await waitForTask(client, response.id) : response;
+    return textOf(result);
+  });
 }
 
 const A2A_TEXT_BYTES = 8_192;
-const REPLY_PREVIEW_CHARS = 500;
 const LONG_MESSAGE_CAPTION = 'This request is too long for a text message, so it is the attached document message.md. '
   + 'It comes from the same sender as this line: read it and act on it exactly as you would on a text message.';
 
@@ -225,31 +221,6 @@ export function sendMessage(client: Client, text: string, messageId: string) {
   const document = { raw: Buffer.from(text).toString('base64'), mediaType: 'text/markdown', filename: 'message.md' };
   const message = { messageId, role: 'ROLE_USER', parts: [{ text: LONG_MESSAGE_CAPTION, mediaType: 'text/plain' }, document] };
   return client.sendMessage(SendMessageRequest.fromJSON({ message, configuration: { returnImmediately: true } }));
-}
-
-// The checked-out branch against where it left integration, committed or not, new files included.
-// Read-only on the index: a peer's question may run git beside this coder's own work.
-export async function workingDiff(podName: string): Promise<Diff | undefined> {
-  if (!(await isRepository(WORK_DIR))) return undefined;
-  const git = (args: string[]) => runGit(podName, WORK_DIR, args);
-  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (!AGENT_BRANCH.test(branch)) return undefined;
-  const upstream = `origin/${await integrationBranch(git)}`;
-  const base = await git(['merge-base', 'HEAD', upstream]);
-  // Without the flag a diff refreshes the index under a lock, and the coder's own git call beside it fails.
-  const tracked = await git(['--no-optional-locks', 'diff', '--no-color', base]);
-  const untracked = (await git(['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
-  const added = await Promise.all(untracked.map((file) => newFileDiff(podName, file)));
-  return { branch, patch: [tracked, ...added].filter(Boolean).join('\n') };
-}
-
-// `git diff --no-index` exits 1 when the files differ, which execFile reports as an error carrying the diff.
-async function newFileDiff(podName: string, file: string): Promise<string> {
-  try {
-    return await runGit(podName, WORK_DIR, ['diff', '--no-color', '--no-index', '/dev/null', file]);
-  } catch (error) {
-    return String((error as { stdout?: string }).stdout ?? '').trim();
-  }
 }
 
 export function coderEnv(): WorkDirEnv {

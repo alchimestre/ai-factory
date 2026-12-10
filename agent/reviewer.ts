@@ -1,7 +1,6 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { askModel } from './advisor.ts';
-import { tunedModel } from './dashboard.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
@@ -42,7 +41,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   const earlier = previous ? `\n\nPREVIOUS REVIEW:\n${previous}` : '';
   const known = notesFor(diff, notes);
   const models = factoryModels();
-  const answer = await askModel(models, await tunedModel('reviewer', model, models), instructions, `BRIEF:\n${brief}${earlier}${known}\n\nDIFF:\n${diff}`, 'reviewer', feature);
+  const answer = await askModel(models, model, instructions, `BRIEF:\n${brief}${earlier}${known}\n\nDIFF:\n${diff}`, 'reviewer', feature);
   const review: Review = 'error' in answer ? { error: `the review model did not answer: ${answer.error}` } : verdictOf(answer.text);
   log('review', { caller, feature, sha, ...('approved' in review ? { approved: review.approved } : review) });
   reply(response, HTTP_OK, review);

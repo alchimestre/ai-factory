@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
-import { currentTuning } from './dashboard.ts';
+import { tracked } from './telemetry.ts';
 import type { Review } from './reviewer.ts';
 
 const MAX_ROUNDS = 3;
@@ -44,7 +44,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     replay: 'safe',
     execute: async ({ specification }, api) => {
       try {
-        return outcome(await askAgent(peers.plannerUrl, `${api.taskId}-plan`, specification + await notesIndex(peers.integratorUrl, report)));
+        return outcome(await askAgent(peers.plannerUrl, `${api.taskId}-plan`, specification + await notesIndex(peers.integratorUrl, report), 'plan'));
       } catch (error) {
         report('planning failed', { error: String(error) });
         return outcome(`The planner failed: ${error}`, true);
@@ -54,7 +54,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds unless tuned. `
+      + `a reviewer reads the diff, and failures and blocking findings go back to the coder, up to ${MAX_ROUNDS} rounds. `
       + 'A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
@@ -156,12 +156,10 @@ export class Factory {
     const { feature, brief, scenarioSet, startFrom } = work;
     const branch = `agents/${podOf(coderUrl)}/${feature}`;
     let previousSha: string | undefined;
-    const { maxRounds } = await currentTuning();
-    const rounds = Number.isInteger(maxRounds) && maxRounds! >= 1 ? maxRounds! : MAX_ROUNDS;
-    for (let round = 1; round <= rounds; round++) {
+    for (let round = 1; round <= MAX_ROUNDS; round++) {
       const handedOver = round === 1 && startFrom !== branch ? startFrom : undefined;
       const request = coderRequest(feature, brief, feedback, handedOver);
-      const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, request);
+      const reply = await this.askCoder(coderUrl, `${this.runId}-${round}`, request, feature);
       const sha = lastSha(reply);
       this.report('coded', { feature, round, sha, coder: podOf(coderUrl) });
       if (!sha || sha === previousSha) {
@@ -174,7 +172,7 @@ export class Factory {
       if ('outcome' in result) return { delivered: result.outcome.startsWith('Delivered'), rounds: round, text: result.outcome, branch, sha };
       feedback = result.feedback;
     }
-    return { delivered: false, rounds, text: `Not delivered after ${rounds} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
+    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
   }
 
   private async check(feature: string, commit: string, sha: string): Promise<Checked> {
@@ -282,36 +280,45 @@ export class Factory {
     return lines;
   }
 
+  // One tracked call for the whole wait: the polls beneath it would log a line each second.
+  private runSandbox(sha: string): Promise<Sandbox> {
+    return tracked(podOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha));
+  }
+
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
-  private async runSandbox(sha: string): Promise<Sandbox> {
+  private async polledSandbox(sha: string): Promise<Sandbox> {
     const body = JSON.stringify({ sha, observer: this.peers.observer });
     const deadline = Date.now() + SANDBOX_DEADLINE_MS;
-    let sandbox = await this.call<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
+    let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
       if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
       if (Date.now() > deadline) throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} after ${SANDBOX_DEADLINE_MS} ms`);
       await sleep(SANDBOX_POLL_MS);
       sandbox = sandbox.status === 'destroying'
-        ? await this.call<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body })
-        : await this.call<Sandbox>(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`);
+        ? await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body })
+        : await this.request<Sandbox>(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`);
     }
     if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
     return sandbox;
   }
 
-  private askCoder(coderUrl: string, messageId: string, text: string): Promise<string> {
-    return askAgent(coderUrl, messageId, text);
+  private askCoder(coderUrl: string, messageId: string, text: string, feature: string): Promise<string> {
+    return askAgent(coderUrl, messageId, text, feature);
   }
 
   private async destroy(sandbox: Sandbox): Promise<void> {
-    await this.call(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' });
+    await this.request(this.peers.launcherUrl, `/sandboxes/${sandbox.id}`, { method: 'DELETE' });
   }
 
   private askJudge(feature: string, address: string): Promise<Verdict> {
     return this.call<Verdict>(this.peers.judgeUrl, '/verdicts', { method: 'POST', body: JSON.stringify({ feature, address }) });
   }
 
-  private async call<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
+  private call<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
+    return tracked(podOf(base), path.slice(1), () => this.request<T>(base, path, init));
+  }
+
+  private async request<T = unknown>(base: string, path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(base + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
     return (await response.json()) as T;
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: FACTORY=<namespace> bench/project.sh <project>   e.g. bench/project.sh dashboard, or bench/project.sh ../other-repo/factory
+# Usage: FACTORY=<namespace> bench/project.sh <project>   e.g. bench/project.sh my-project, or bench/project.sh ../other-repo/factory
 # Replaces the code repo's main with <project>/seed (plus prepare.sh's output), drops integration,
 # uploads the hidden scenarios, then sends the spec to the orchestrator and prints its result JSON.
 set -euo pipefail

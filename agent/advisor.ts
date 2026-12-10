@@ -1,7 +1,7 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { Models } from '@earendil-works/pi-ai';
-import { recordLlm, tunedModel, usageOf } from './dashboard.ts';
+import { recordLlm, usageOf } from './telemetry.ts';
 import type { ModelSpec } from './model.ts';
 
 // The advisor is a fresh-context, different-model reviewer that the planner and orchestrator consult; it sees only what it is given.
@@ -17,7 +17,7 @@ export function advisorExtension(models: Models, spec: ModelSpec, instructions: 
     }),
     replay: 'safe',
     execute: async ({ artifact, contract }) => {
-      const answer = await askModel(models, await tunedModel('advisor', spec, models), instructions, `ARTIFACT:\n${artifact}\n\nCONTRACT:\n${contract}`, 'advisor');
+      const answer = await askModel(models, spec, instructions, `ARTIFACT:\n${artifact}\n\nCONTRACT:\n${contract}`, 'advisor');
       return 'error' in answer ? result(`The advisor did not answer: ${answer.error}`, true) : result(answer.text);
     },
   });
@@ -33,7 +33,7 @@ export async function askModel(models: Models, spec: ModelSpec, instructions: st
   const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: started }] }, { reasoning });
   const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('');
   const call = { role, provider: spec.provider, model: spec.modelId, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) };
-  recordLlm(call, { text }, feature);
+  recordLlm(call, feature);
   if (answer.stopReason === 'error' || !text) return { error: answer.errorMessage ?? answer.stopReason };
   return { text };
 }

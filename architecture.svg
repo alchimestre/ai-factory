@@ -105,8 +105,8 @@
   <path d="M260,486 L260,588 L180,588" class="line" marker-end="url(#a)"/><text x="268" y="575" class="edge">scenarios over HTTP</text>
 
   <rect x="620" y="610" width="320" height="56" rx="8" class="box"/>
-  <text x="780" y="635" text-anchor="middle" font-weight="600">Dashboard (optional)</text>
-  <text x="780" y="653" text-anchor="middle" class="muted">live feed, conversations, diffs, tuning</text>
-  <path d="M400,638 L620,638" class="call" marker-end="url(#c)"/>
-  <text x="410" y="630" class="edge">every agent: events out, tuning in</text>
+  <text x="780" y="635" text-anchor="middle" font-weight="600">Factories view</text>
+  <text x="780" y="653" text-anchor="middle" class="muted">one per cluster: pods and calls in flight</text>
+  <path d="M620,638 L400,638" class="call" marker-end="url(#c)"/>
+  <text x="410" y="630" class="edge">reads pod states and agent logs</text>
 </svg>

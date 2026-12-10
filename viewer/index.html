@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factories</title>
+<style>
+  :root { --paper: #0a3566; --grid: #164a85; --ink: #e8f2ff; --faint: #86acd9; --live: #ffd866; --down: #ff9a9a; }
+  body {
+    margin: 0; padding: 16px 24px; color: var(--ink); font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background-color: var(--paper);
+    background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+  header { display: flex; gap: 24px; align-items: baseline; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: 0.2em; text-transform: uppercase; }
+  h2 { font-size: 15px; margin: 0; letter-spacing: 0.1em; text-transform: uppercase; }
+  .muted { color: var(--faint); }
+  .down { color: var(--down); }
+  .key-live { color: var(--live); }
+  section { margin-top: 24px; border: 1.5px solid var(--faint); padding: 12px; }
+  .sheet { overflow-x: auto; }
+  svg { display: block; width: 100%; min-width: 960px; }
+  text { fill: var(--ink); font-size: 12px; }
+  text.detail { fill: var(--faint); font-size: 11px; }
+  text.label { fill: var(--live); font-size: 11px; text-anchor: middle; paint-order: stroke; stroke: var(--paper); stroke-width: 5px; }
+  .node rect { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
+  .node.virtual rect { stroke-dasharray: 2 4; }
+  .node.down rect { stroke: var(--down); stroke-dasharray: 6 4; }
+  .node.down text { fill: var(--down); }
+  .node.live rect { stroke: var(--live); stroke-width: 2.5; }
+  .node.flash rect { animation: flash 1.6s ease-out forwards; animation-delay: var(--age); }
+  path { fill: none; }
+  path.wire { stroke: var(--faint); stroke-width: 1; opacity: 0.45; }
+  path.live { stroke: var(--live); stroke-width: 2.5; stroke-dasharray: 8 6; animation: flow 1s linear infinite; animation-delay: var(--phase); }
+  path.pulse { stroke: var(--ink); stroke-width: 3; animation: fade 1.6s ease-out forwards; animation-delay: var(--age); }
+  @keyframes flow { to { stroke-dashoffset: -14; } }
+  @keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+  @keyframes flash { from { fill: var(--faint); } to { fill: var(--paper); } }
+  @media (prefers-reduced-motion: reduce) { path.live, path.pulse, .node.flash rect { animation: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Factories</h1>
+  <span id="link" class="muted" role="status">connecting</span>
+  <span class="muted">solid: ready · <span class="down">dashed: not ready</span> · <span class="key-live">moving: call in flight</span> · flash: activity</span>
+</header>
+<main id="factories"><p class="muted">Waiting for the first state.</p></main>
+<noscript>This page needs JavaScript.</noscript>
+<script type="module">
+const SVG = 'http://www.w3.org/2000/svg';
+const NODE_WIDTH = 190;
+const NODE_HEIGHT = 56;
+const COLUMN_X = [16, 316, 616, 916, 1216];
+const SHEET_WIDTH = COLUMN_X.at(-1) + NODE_WIDTH + COLUMN_X[0];
+const ROW_HEIGHT = 72;
+const TOP = 12;
+const SAME_COLUMN_REACH = 48;
+const PULSE_MS = 1600;
+const FLOW_CYCLE_MS = 1000;
+const TICK_MS = 1000;
+const TEXT_CHARS = 26;
+const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
+const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
+const WIRES = [
+  ['operator', 'orchestrator'], ['orchestrator', 'advisor'], ['planner', 'advisor'], ['orchestrator', 'planner'], ['orchestrator', 'coder'],
+  ['orchestrator', 'integrator'], ['orchestrator', 'reviewer'], ['orchestrator', 'judge'], ['orchestrator', 'launcher'],
+  ['coder', 'forgejo'], ['integrator', 'forgejo'], ['launcher', 'sandbox'], ['judge', 'sandbox'], ['sandbox', 'npm-cache'],
+];
+const SERVICE_DETAIL = { operator: 'sends a specification', advisor: 'one-shot model call', forgejo: 'code, scenarios', 'npm-cache': 'package cache', launcher: 'one sandbox per SHA', integrator: 'merges onto integration' };
+
+let factories = [];
+let pulses = [];
+
+const events = new EventSource('events');
+events.onopen = () => { document.getElementById('link').textContent = 'live'; };
+events.onerror = () => { document.getElementById('link').textContent = 'reconnecting'; };
+events.addEventListener('state', (event) => {
+  factories = JSON.parse(event.data);
+  render();
+});
+events.addEventListener('pulse', (event) => {
+  pulses.push({ ...JSON.parse(event.data), at: Date.now() });
+  render();
+});
+setInterval(render, TICK_MS);
+
+function render() {
+  pulses = pulses.filter((pulse) => Date.now() - pulse.at < PULSE_MS);
+  const main = document.getElementById('factories');
+  const sheets = factories.map(factorySheet);
+  main.replaceChildren(...(sheets.length ? sheets : [element('p', { class: 'muted' }, 'No factory in this cluster.')]));
+}
+
+function factorySheet(factory) {
+  const ready = factory.pods.filter((pod) => pod.ready).length;
+  const summary = `${ready}/${factory.pods.length} pods ready · ${factory.calls.length} calls in flight · ${factory.sandboxes.length} sandboxes`;
+  const heading = element('header', {}, '', [element('h2', {}, factory.name), element('span', { class: 'muted' }, summary)]);
+  if (factory.error) heading.append(element('span', { class: 'down', role: 'alert' }, factory.error));
+  const sheet = element('div', { class: 'sheet' }, '', [diagram(factory)]);
+  return element('section', { 'aria-label': `Factory ${factory.name}` }, '', [heading, sheet]);
+}
+
+function diagram(factory) {
+  const nodes = layout(factory);
+  const rows = Math.max(...[...nodes.values()].map((node) => node.row)) + 1;
+  const svg = svgElement('svg', { viewBox: `0 0 ${SHEET_WIDTH} ${TOP * 2 + rows * ROW_HEIGHT}`, role: 'img', 'aria-label': `Agents and calls of ${factory.name}` });
+  svg.style.setProperty('--phase', `-${Date.now() % FLOW_CYCLE_MS}ms`);
+  const mine = pulses.filter((pulse) => pulse.factory === factory.name);
+  for (const [from, to] of staticWires(nodes)) svg.append(svgElement('path', { class: 'wire', d: wirePath(from, to) }));
+  for (const pulse of mine) svg.append(...pulseWire(pulse, nodes));
+  const live = callGroups(factory.calls, nodes).map(liveWire);
+  svg.append(...live.map(([wire]) => wire));
+  const busy = new Set(factory.calls.flatMap((call) => [call.from, call.to]));
+  for (const node of nodes.values()) svg.append(nodeBox(node, factory.activity[node.name], busy.has(node.name), mine.find((pulse) => pulse.pod === node.name)));
+  svg.append(...live.map(([, label]) => label));
+  return svg;
+}
+
+// Orchestrator on the left, everything it calls in one column, what those reach to the right: no wire crosses a box.
+function layout(factory) {
+  const nodes = new Map();
+  const place = (name, role, column, row, ready) => nodes.set(name, { name, role, column, row, ready });
+  const byRole = (role) => factory.pods.filter((pod) => pod.role === role);
+  const services = [...SERVICE_ROLES.flatMap(byRole), ...factory.pods.filter((pod) => !PLACED_ROLES.includes(pod.role))];
+  services.forEach((pod, row) => place(pod.name, pod.role, 2, row, pod.ready));
+  const rowOf = (role, fallback) => (services.some((pod) => pod.role === role) ? services.findIndex((pod) => pod.role === role) : fallback);
+  const hubRow = Math.max(1, (services.length - 1) / 2);
+  place('advisor', 'advisor', 1, 0, true);
+  for (const pod of byRole('orchestrator')) place(pod.name, pod.role, 1, hubRow, pod.ready);
+  for (const pod of byRole('operator')) place(pod.name, pod.role, 0, hubRow, pod.ready);
+  for (const pod of byRole('forgejo')) place(pod.name, pod.role, 3, rowOf('coder', 1) + (byRole('coder').length - 1) / 2, pod.ready);
+  const sandboxRow = rowOf('judge', services.length);
+  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: 3, row: sandboxRow + index, ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
+  for (const pod of byRole('npm-cache')) place(pod.name, pod.role, 4, sandboxRow, pod.ready);
+  return nodes;
+}
+
+function phaseOf(sandbox) {
+  const phase = ['run', 'build', 'fetch'].find((name) => sandbox.phases[name]);
+  return phase ? `${phase}: ${sandbox.phases[phase]}` : '';
+}
+
+function staticWires(nodes) {
+  const all = [...nodes.values()];
+  return WIRES.flatMap(([fromRole, toRole]) => all.filter((node) => node.role === fromRole).flatMap((from) => all.filter((node) => node.role === toRole).map((to) => [from, to])));
+}
+
+function callGroups(calls, nodes) {
+  const groups = new Map();
+  for (const call of calls) {
+    const from = nodes.get(call.from);
+    const to = nodes.get(call.to);
+    if (!from || !to) continue;
+    const key = `${call.from}>${call.to}`;
+    const group = groups.get(key) ?? { from, to, whats: new Set(), since: call.since };
+    group.whats.add(call.what);
+    if (call.since < group.since) group.since = call.since;
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+function liveWire({ from, to, whats, since }) {
+  const wire = svgElement('path', { class: 'live', d: wirePath(from, to) });
+  const [x, y] = wireMiddle(from, to);
+  return [wire, svgElement('text', { class: 'label', x, y: y - 6 }, `${clip([...whats].join(', '))} ${elapsed(since)}`)];
+}
+
+function pulseWire(pulse, nodes) {
+  const from = nodes.get(pulse.from);
+  const to = nodes.get(pulse.to);
+  if (!from || !to) return [];
+  const wire = svgElement('path', { class: 'pulse', d: wirePath(from, to) });
+  wire.style.setProperty('--age', `-${Date.now() - pulse.at}ms`);
+  return [wire];
+}
+
+function nodeBox(node, activity, busy, pulse) {
+  const classes = ['node', node.role === 'advisor' && 'virtual', !node.ready && 'down', busy && 'live', pulse && 'flash'].filter(Boolean).join(' ');
+  const group = svgElement('g', { class: classes, transform: `translate(${COLUMN_X[node.column]},${topOf(node)})` });
+  if (pulse) group.style.setProperty('--age', `-${Date.now() - pulse.at}ms`);
+  const lines = [activity?.model ?? node.detail ?? SERVICE_DETAIL[node.role] ?? '', activity ? `${clock(activity.time)} ${activity.text}` : ''];
+  group.append(
+    svgElement('title', {}, `${node.name}: ${node.ready ? 'ready' : 'not ready'}`),
+    svgElement('rect', { width: NODE_WIDTH, height: NODE_HEIGHT, rx: 3 }),
+    svgElement('text', { x: 10, y: 18, 'font-weight': 600 }, clip(node.name)),
+    svgElement('text', { class: 'detail', x: 10, y: 33 }, clip(lines[0])),
+    svgElement('text', { class: 'detail', x: 10, y: 47 }, clip(lines[1])),
+  );
+  return group;
+}
+
+function wirePath(from, to) {
+  const [x1, y1, x2, y2] = wireEnds(from, to);
+  const bend = from.column === to.column ? x1 + SAME_COLUMN_REACH : (x1 + x2) / 2;
+  return `M${x1},${y1} C${bend},${y1} ${bend},${y2} ${x2},${y2}`;
+}
+
+function wireMiddle(from, to) {
+  const [x1, y1, x2, y2] = wireEnds(from, to);
+  const x = from.column === to.column ? x1 + SAME_COLUMN_REACH : (x1 + x2) / 2;
+  return [x, (y1 + y2) / 2];
+}
+
+// Wires leave and enter on the facing sides; two boxes of one column are joined around their right sides.
+function wireEnds(from, to) {
+  const left = (node) => COLUMN_X[node.column];
+  const right = (node) => COLUMN_X[node.column] + NODE_WIDTH;
+  const middle = (node) => topOf(node) + NODE_HEIGHT / 2;
+  if (from.column === to.column) return [right(from), middle(from), right(to), middle(to)];
+  return from.column < to.column ? [right(from), middle(from), left(to), middle(to)] : [left(from), middle(from), right(to), middle(to)];
+}
+
+function topOf(node) {
+  return TOP + node.row * ROW_HEIGHT;
+}
+
+function clip(text) {
+  return text.length > TEXT_CHARS ? `${text.slice(0, TEXT_CHARS - 1)}…` : text;
+}
+
+function clock(time) {
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour12: false });
+}
+
+function elapsed(since) {
+  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(since)) / 1000));
+  if (Number.isNaN(seconds)) return '';
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+function element(tag, attributes, text = '', children = []) {
+  return filled(document.createElement(tag), attributes, text, children);
+}
+
+function svgElement(tag, attributes, text = '') {
+  return filled(document.createElementNS(SVG, tag), attributes, text, []);
+}
+
+function filled(node, attributes, text, children) {
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text) node.textContent = text;
+  node.append(...children);
+  return node;
+}
+</script>
+</body>
+</html>

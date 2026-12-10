@@ -1,0 +1,5 @@
+resources: [viewer.yaml]
+configMapGenerator:
+  - name: viewer-code
+    namespace: factory-viewer
+    files: [server.ts, state.ts, index.html]

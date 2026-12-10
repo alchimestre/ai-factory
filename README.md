@@ -87,7 +87,6 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit |
 | `extensions` | Extension directories, relative to the factory file, applied in order; see [Extensions](#extensions) |
-| `dashboard.image` | Dashboard image; omit for no dashboard. Agents send it their model answers, tool calls, messages and diffs, and read its tuning |
 
 ## Deploy
 
@@ -166,7 +165,7 @@ To compare models, deploy one factory per model set and run the same spec on eac
 `bench/project.sh` replaces the code repository's `main` with `<project>/seed`, deletes `integration`, pushes the project's scenarios, sends its spec to the orchestrator and prints the result. `<project>` is a name under the git-ignored `projects/` or a directory path, absolute or relative to the current directory:
 
 ```sh
-FACTORY=factory bench/project.sh dashboard
+FACTORY=factory bench/project.sh my-project
 ```
 
 | Project entry | Holds |
@@ -176,18 +175,25 @@ FACTORY=factory bench/project.sh dashboard
 | `spec.md` | The specification sent to the orchestrator |
 | `scenarios/<set>/*.json` | Hidden acceptance scenarios, one set per feature |
 
-## Dashboard
+## Factories view
 
-1. Build the image from `integration` once the factory has delivered the dashboard project:
+One page for the whole cluster: every factory as a diagram of its pods, with the calls between them drawn while they run.
+
+1. Deploy it, once per cluster:
    ```sh
-   FACTORY=factory deploy/dashboard.sh factory-dashboard:dev
+   kubectl apply -k viewer/
    ```
-2. Load the image into the cluster, set `dashboard.image` in the factory file, rerun `deploy/up.sh`.
-3. Open it:
+2. Deploy or redeploy each factory with `deploy/up.sh`, which grants the view that factory's pods and agent logs.
+3. Find the address of its LoadBalancer Service and open port 8091:
    ```sh
-   kubectl -n factory port-forward pod/dashboard-0 8080
+   kubectl -n factory-viewer get service viewer
    ```
-4. Tuning applies to the next conversation, review or delivery: a model replaces its role's model only within the same provider, and coder replicas are not tunable.
+
+| Drawn | Source |
+|---|---|
+| Boxes, ready or not | Pods of every namespace labelled `factory.example/agents`, and of its sandbox namespace |
+| Moving wires | Calls in flight: the `calling` and `called` log lines of the agents (`agent/telemetry.ts`) |
+| Flashes | Model calls, tool calls and served requests in the agent logs |
 
 ## Benchmarks
 
@@ -214,4 +220,4 @@ npm test
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
-- Under Cilium, agent pods can only send events to the dashboard and read its tuning; with `egress: open` any pod in the namespace can also change the tuning.
+- The factories view has no login: whoever reaches its port sees pod, feature and model names.

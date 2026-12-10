@@ -18,7 +18,6 @@ export type FactoryConfig = {
   extensions?: string[];
   sandbox: Partial<SandboxSettings>;
   roles: Record<'orchestrator' | 'planner' | 'advisor' | 'coder' | 'reviewer' | 'judge', Role>;
-  dashboard?: { image: string };
 };
 type Env = { name: string; value?: string; valueFrom?: object };
 type AgentSpec = {
@@ -36,10 +35,7 @@ const FORGEJO_PORT = 443;
 const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
 const NPM_CACHE_SIZE = '10Gi';
-const DASHBOARD_PORT = 8080;
 const AGENT_RESOURCES = { requests: { cpu: '100m', memory: '256Mi' }, limits: { memory: '2Gi' } };
-const DASHBOARD_RESOURCES = { requests: { cpu: '50m', memory: '128Mi' }, limits: { memory: '1Gi' } };
-const DASHBOARD_DATA_SIZE = '1Gi';
 const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:6.1.2';
 const AGENT_USER_GROUP = 1000;
 const CA_VALIDITY = '87600h';
@@ -70,7 +66,7 @@ npmCache();
 launcher();
 prompts();
 agents();
-dashboard();
+viewerAccess();
 extensionTools();
 for (const manifest of extensionManifests(extensions, { agents: ns, sandboxes: sandboxNs })) add(manifest);
 process.stdout.write(app.synthYaml());
@@ -260,42 +256,16 @@ function agents(): void {
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 
-// Agents push their model, tool, message and diff events to it and read its tuning; people reach it by port-forward.
-function dashboard(): void {
-  if (!config.dashboard) return;
-  add(headlessService('dashboard', 'http', DASHBOARD_PORT));
-  add(dashboardPolicy());
-  const container = {
-    name: 'dashboard',
-    image: config.dashboard.image,
-    imagePullPolicy: 'IfNotPresent',
-    env: [value('PORT', String(DASHBOARD_PORT)), value('DATA_DIR', '/data')],
-    ports: [{ name: 'http', containerPort: DASHBOARD_PORT }],
-    readinessProbe: { tcpSocket: { port: 'http' } },
-    resources: DASHBOARD_RESOURCES,
-    volumeMounts: [{ name: 'data', mountPath: '/data' }],
-  };
-  const pod = { automountServiceAccountToken: false, enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers: [container] };
-  add(statefulSet('dashboard', 1, pod, DASHBOARD_DATA_SIZE));
-}
-
-// Agents may only send events and read the tuning. Without Cilium there is no HTTP-level rule, so any pod in the
-// namespace can also write the tuning.
-function dashboardPolicy(): object {
-  const metadata = { name: 'dashboard', namespace: ns };
-  const dashboardPods = { matchLabels: { app: 'dashboard' } };
-  if (sandbox.egress !== 'cilium') {
-    const ingress = [{ from: [{ podSelector: {} }], ports: [{ port: DASHBOARD_PORT }] }];
-    return { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata, spec: { podSelector: dashboardPods, policyTypes: ['Ingress'], ingress } };
+// The factories view reads pod states here and agent logs; its service account must match viewer/viewer.yaml.
+function viewerAccess(): void {
+  const subjects = [{ kind: 'ServiceAccount', name: 'viewer', namespace: 'factory-viewer' }];
+  const roleRef = { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'viewer' };
+  const readable = { [ns]: ['pods', 'pods/log'], [sandboxNs]: ['pods'] };
+  for (const [namespace, resources] of Object.entries(readable)) {
+    const metadata = { name: 'viewer', namespace };
+    add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata, rules: [{ apiGroups: [''], resources, verbs: ['get', 'list'] }] });
+    add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata, roleRef, subjects });
   }
-  const http = [{ method: 'POST', path: '/api/events' }, { method: 'GET', path: '/api/tuning' }];
-  const toPorts = [{ ports: [{ port: String(DASHBOARD_PORT), protocol: 'TCP' }], rules: { http } }];
-  const ingress = [{ fromEndpoints: [{ matchLabels: { 'k8s:io.kubernetes.pod.namespace': ns } }], toPorts }];
-  return { apiVersion: 'cilium.io/v2', kind: 'CiliumNetworkPolicy', metadata, spec: { endpointSelector: dashboardPods, ingress } };
-}
-
-function dashboardEnv(): Env[] {
-  return config.dashboard ? [value('DASHBOARD_URL', `http://dashboard-0.dashboard.${ns}.svc:${DASHBOARD_PORT}`)] : [];
 }
 
 function providersEnv(): Env[] {
@@ -330,7 +300,7 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
     image: config.image,
     imagePullPolicy: 'IfNotPresent',
     ...(command && { command }),
-    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...dashboardEnv(), ...providersEnv(), ...env],
+    env: [{ name: 'POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } }, { name: 'NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, ...providersEnv(), ...env],
     ...(port && { ports: [{ name: port, containerPort: AGENT_PORT }], readinessProbe: { tcpSocket: { port } } }),
     volumeMounts: mounts,
     resources: AGENT_RESOURCES,
