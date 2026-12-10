@@ -7,7 +7,6 @@ import type { Review } from './reviewer.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 1_000;
-const SANDBOX_DEADLINE_MS = 2_400_000;
 const CALL_TIMEOUT_MS = 2_700_000;
 const MERGE_ATTEMPTS = 3;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
@@ -27,7 +26,7 @@ export type Peers = {
 };
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
-type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string };
+type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string; expiresAt: number };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; error?: string };
 type Report = (event: string, fields: object) => void;
 type Checked = { passed: string } | { outcome: string } | { feedback: string };
@@ -183,7 +182,7 @@ export class Factory {
     this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases });
     try {
       if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
-      if (sandbox.status === 'built') return { passed: `Delivered ${commit}: build and tests pass. The app serves nothing, so the judge checked nothing.` };
+      if (sandbox.status === 'built') return { passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` };
       if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
       const verdict = await this.askJudge(feature, sandbox.address);
       this.report('judged', { feature, sha, ...verdict });
@@ -291,11 +290,10 @@ export class Factory {
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
   private async polledSandbox(sha: string): Promise<Sandbox> {
     const body = JSON.stringify({ sha, observer: this.peers.observer });
-    const deadline = Date.now() + SANDBOX_DEADLINE_MS;
     let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
       if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
-      if (Date.now() > deadline) throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} after ${SANDBOX_DEADLINE_MS} ms`);
+      if (Date.now() > sandbox.expiresAt) throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} at its expiry`);
       await sleep(SANDBOX_POLL_MS);
       sandbox = sandbox.status === 'destroying'
         ? await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body })

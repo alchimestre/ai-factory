@@ -188,6 +188,7 @@ function launcherEnv(): PodEnv[] {
     ...(sandbox.runImage ? [value('RUN_IMAGE', sandbox.runImage)] : []),
     ...json(sandbox.env, 'SANDBOX_ENV'),
     ...json(sandbox.resources, 'SANDBOX_RESOURCES'),
+    ...(sandbox.buildDeadlineSeconds ? [value('BUILD_DEADLINE_SECONDS', String(sandbox.buildDeadlineSeconds))] : []),
     value('BUILD_COMMAND', sandbox.buildCommand),
     value('NPM_REGISTRY', `http://${npmCacheHost(ns)}:${NPM_CACHE_PORT}/`),
     value('RUN_COMMAND', sandbox.runCommand),

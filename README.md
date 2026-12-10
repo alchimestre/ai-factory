@@ -86,7 +86,8 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Fi
 | `sandbox.buildImage`, `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
-| `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit |
+| `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
+| `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
 | `extensions` | Extension directories, relative to the factory file (its symlink target when `factories/<name>.yaml` links into a project repo), applied in order; see [Extensions](#extensions) |
 
 ## Deploy
@@ -135,7 +136,7 @@ The same roles run as one process each on `localhost`, with bare git repositorie
 | `/factory setup <factory.yaml>` | Writes a factory file from `factories/example.yaml`, named after the repository holding it, and git-ignores `.factory/` there |
 | `/factory up <factory.yaml>` | Creates `.factory/<name>/` next to the factory file (repositories, prompts, agent data, logs) and starts every agent |
 | `/factory status <factory.yaml>` | Each agent's process, URL and log |
-| `/factory run <factory.yaml> <project>` | Starts `code.git` afresh from `<project>/seed` (empty without one), pushes its scenarios, sends its spec and prints the result JSON |
+| `/factory run <factory.yaml> <project>` | Starts `code.git` afresh from `<project>/base` or `<project>/seed` (empty without either), pushes its scenarios, sends its spec and prints the result JSON; `patch` names the integrated work as a diff under `.factory/<name>/runs/` |
 | `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data stays, and `up` resumes durable work |
 
 `/factory` is a slash command in `.claude/commands/factory.md`; without an agent, run `node deploy/local.ts` with the same arguments.
@@ -164,9 +165,9 @@ The same roles run as one process each on `localhost`, with bare git repositorie
 | Agent identity | Plain HTTP on loopback; a caller names itself in `x-factory-caller` and proves it with the factory's token, kept in `.factory/<name>/state.json` |
 | Branch ownership | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
 | Hidden scenarios | Coders' file tools stop at their working copy, and `scenarios.git` is outside it |
-| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB; the app is published on `127.0.0.1` only |
+| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise; the app is published on `127.0.0.1` only |
 
-Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHosts`, `sandbox.resources` and extension `manifests/` are ignored.
+Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHosts`, `sandbox.resources.requests` and extension `manifests/` are ignored.
 
 ## Extensions
 
@@ -215,6 +216,8 @@ FACTORY=factory bench/project.sh my-project
 |---|---|
 | `seed/` | The starting code, committed as the new `main` |
 | `prepare.sh` | Optional; runs with the seed copy's directory as its argument before the commit |
+| `base` | Local only; `<repository> <commit>`: `main` becomes that commit with its history, in place of `seed/`; a relative path resolves from the project |
+| `instance_id` | Local only; a SWE-bench instance id: the run also writes `prediction.jsonl` beside the patch |
 | `spec.md` | The specification sent to the orchestrator |
 | `scenarios/<set>/*.json` | Hidden acceptance scenarios, one set per feature |
 

@@ -14,6 +14,7 @@ export type SandboxSettings = {
   allowedHosts?: string[];
   env?: Record<string, string>;
   resources?: object;
+  buildDeadlineSeconds?: number;
 };
 export type Extension = {
   name: string;

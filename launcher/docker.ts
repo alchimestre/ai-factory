@@ -8,7 +8,7 @@ import {
   callerName, createServer, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readBody, reply, required,
 } from '../agent/service.ts';
 import {
-  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus,
+  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus,
 } from './sandbox.ts';
 
 const CONTROL_PORT = 8443;
@@ -21,9 +21,6 @@ const HTTP_ACCEPTED = 202;
 const HTTP_METHOD_NOT_ALLOWED = 405;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const WORK_DIR = '/work';
-// The default pod limits of sandbox.ts, in Docker's terms.
-const CPU_LIMIT = '2';
-const MEMORY_LIMIT = '2g';
 const LOOPBACK = '127.0.0.1';
 
 type LocalSandbox = Sandbox & { failureLog?: string; port?: number };
@@ -43,6 +40,8 @@ const config = {
   buildCommand: required('BUILD_COMMAND'),
   runCommand: required('RUN_COMMAND'),
   env: JSON.parse(process.env.SANDBOX_ENV ?? '{}') as Record<string, string>,
+  buildDeadlineSeconds: Number(process.env.BUILD_DEADLINE_SECONDS ?? BUILD_DEADLINE_SECONDS),
+  limits: dockerLimits(JSON.parse(process.env.SANDBOX_RESOURCES ?? '{}') as object),
 };
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
@@ -102,7 +101,7 @@ async function prepare(sandbox: LocalSandbox): Promise<void> {
   const container = `${containerOf(sandbox)}-build`;
   // nocopy: Docker would otherwise copy the image's /work into an empty volume and hand its root back to root.
   const build = ['run', '--rm', ...sandboxArgs(container), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, config.buildImage, 'sh', '-c', buildScript(config)];
-  if (!record(sandbox, 'build', await docker(build, { deadlineSeconds: BUILD_DEADLINE_SECONDS, container }))) return;
+  if (!record(sandbox, 'build', await docker(build, { deadlineSeconds: config.buildDeadlineSeconds, container }))) return;
   await startApp(sandbox);
 }
 
@@ -193,8 +192,7 @@ async function removeLeftovers(): Promise<void> {
 
 function sandboxArgs(container: string): string[] {
   const env = Object.entries(config.env).flatMap(([name, value]) => ['--env', `${name}=${value}`]);
-  const limits = ['--cpus', CPU_LIMIT, '--memory', MEMORY_LIMIT];
-  return ['--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...limits, '--workdir', WORK_DIR, ...env];
+  return ['--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...config.limits, '--workdir', WORK_DIR, ...env];
 }
 
 // A shell as PID 1 ignores SIGTERM, so a phase past its deadline is removed rather than signalled.
