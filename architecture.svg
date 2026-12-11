@@ -111,7 +111,7 @@
   <text x="780" y="635" text-anchor="middle" font-weight="600">Factories view</text>
   <text x="780" y="653" text-anchor="middle" class="muted">Kubernetes only: pods and calls in flight</text>
   <path d="M620,638 L400,638" class="call" marker-end="url(#c)"/>
-  <text x="410" y="630" class="edge">reads pod states and agent logs</text>
+  <text x="410" y="630" class="edge">reads pods, agent and sandbox logs</text>
 
   <rect x="20" y="690" width="920" height="220" rx="10" class="box"/>
   <text x="40" y="714" font-weight="600">Bindings: where the same roles run</text>

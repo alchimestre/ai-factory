@@ -1,6 +1,6 @@
 // Usage: node viewer/server.ts   serves the factories view. Runs in the cluster as the `viewer` service account of viewer/viewer.yaml.
 //        FACTORY_REPO=. PORT=8091 node viewer/server.ts   serves the local factories of deploy/local.ts declared in a repository instead.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readSync, openSync, closeSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -8,6 +8,7 @@ import http, { type ClientRequest, type IncomingMessage, type ServerResponse } f
 import https from 'node:https';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { applyLine, dropCallsFrom, roleOf, type FactoryActivity } from './state.ts';
 
 const PORT = Number(process.env.PORT ?? '8080');
@@ -22,9 +23,13 @@ const HEARTBEAT_MS = 15_000;
 // Calls open before the viewer started are found in the logs; no call outlives the orchestrator's 45-minute timeout.
 const HISTORY_SECONDS = 3_600;
 const PULSE_MAX_AGE_MS = 5_000;
+const LOG_LINES_KEPT = 40;
+const LOG_LINE_CHARS = 400;
+const SANDBOX_PHASES = ['fetch', 'build', 'run'];
 const HTTP_OK = 200;
 const HTTP_REDIRECT_START = 300;
 const HTTP_NOT_FOUND = 404;
+const HTTP_BAD_GATEWAY = 502;
 const PAGE = readFileSync(new URL('index.html', import.meta.url));
 const LOCAL_REPO = process.env.FACTORY_REPO ?? '';
 const NOT_RUNNING = 'not running';
@@ -36,12 +41,15 @@ type PodView = { name: string; role: string; ready: boolean };
 type SandboxView = { id: string; phases: Record<string, string> };
 type Factory = FactoryActivity & { name: string; pods: PodView[]; sandboxes: SandboxView[]; error?: string };
 type Tail = { factory: Factory; pod: string; container: string; containerId: string; lastStamp: string; request?: ClientRequest };
+type PhaseLines = (phase: string) => Promise<string[]>;
 
 const factories = new Map<string, Factory>();
 const tails = new Map<string, Tail>();
 const clients = new Set<ServerResponse>();
 let sentState = '';
 const logOffsets = new Map<string, number>();
+const recentLines = new Map<string, string[]>();
+const execFileAsync = promisify(execFile);
 
 const server = http.createServer(serve).listen(PORT, process.env.LISTEN_HOST, () => {
   const { port } = server.address() as AddressInfo;
@@ -66,7 +74,63 @@ function serve(request: IncomingMessage, response: ServerResponse): void {
     response.on('close', () => clients.delete(response));
     return;
   }
+  const url = new URL(request.url ?? '/', 'http://viewer');
+  if (request.method === 'GET' && url.pathname === '/logs') {
+    serveLogs(url.searchParams.get('factory') ?? '', url.searchParams.get('node') ?? '', response);
+    return;
+  }
   response.writeHead(HTTP_NOT_FOUND).end();
+}
+
+async function serveLogs(factoryName: string, node: string, response: ServerResponse): Promise<void> {
+  try {
+    const lines = await linesOf(factoryName, node);
+    response.writeHead(HTTP_OK, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' }).end(JSON.stringify(lines));
+  } catch (error) {
+    response.writeHead(HTTP_BAD_GATEWAY, { 'Content-Type': 'text/plain; charset=utf-8' }).end(String(error));
+  }
+}
+
+// Agent lines are kept as they stream in; a sandbox's are read when asked for, since nothing else needs them.
+async function linesOf(factoryName: string, node: string): Promise<string[]> {
+  const sandbox = factories.get(factoryName)?.sandboxes.find((candidate) => candidate.id === node);
+  if (!sandbox) return recentLines.get(`${factoryName}/${node}`) ?? [];
+  const read = LOCAL_REPO ? containerLines(factoryName, sandbox.id) : await podLines(factoryName, sandbox.id);
+  const phases = SANDBOX_PHASES.filter((phase) => sandbox.phases[phase]);
+  // The page shows `== phase: state ==` lines as headings.
+  const sections = await Promise.all(phases.map(async (phase) => [`== ${phase}: ${sandbox.phases[phase]} ==`, ...(await read(phase).catch((error: Error) => [error.message]))]));
+  return sections.flat().map((line) => line.slice(0, LOG_LINE_CHARS));
+}
+
+async function podLines(factoryName: string, id: string): Promise<PhaseLines> {
+  const namespace = `${factoryName}-sandboxes`;
+  const pods = (await kube<List<Pod>>(`/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`${SANDBOX_LABEL}=${id}`)}`)).items;
+  return async (phase) => {
+    const pod = pods.find((candidate) => candidate.metadata.labels?.phase === phase);
+    if (!pod) return [];
+    return linesIn(await kubeText(`/api/v1/namespaces/${namespace}/pods/${pod.metadata.name}/log?tailLines=${LOG_LINES_KEPT}`));
+  };
+}
+
+// docker logs splits the container's stdout and stderr; their timestamps put the lines back in order.
+function containerLines(factoryName: string, id: string): PhaseLines {
+  return async (phase) => {
+    const args = ['logs', '--timestamps', '--tail', String(LOG_LINES_KEPT), `${factoryName}-${id}-${phase}`];
+    const { stdout, stderr } = await execFileAsync('docker', args);
+    return [...linesIn(stdout), ...linesIn(stderr)].sort().map((line) => line.slice(line.indexOf(' ') + 1));
+  };
+}
+
+function linesIn(text: string): string[] {
+  return text.split('\n').filter(Boolean);
+}
+
+function remember(factory: Factory, pod: string, line: string): void {
+  const key = `${factory.name}/${pod}`;
+  const lines = recentLines.get(key) ?? [];
+  lines.push(line.slice(0, LOG_LINE_CHARS));
+  if (lines.length > LOG_LINES_KEPT) lines.shift();
+  recentLines.set(key, lines);
 }
 
 function pushState(): void {
@@ -187,6 +251,7 @@ function readNewLines(factory: Factory, pod: string, file: string): void {
   const complete = text.lastIndexOf('\n') + 1;
   logOffsets.set(file, offset + Buffer.byteLength(text.slice(0, complete)));
   for (const line of text.slice(0, complete).split('\n').filter(Boolean)) {
+    remember(factory, pod, line);
     const pulse = applyLine(factory, pod, line);
     const time = Date.parse((/"time":"([^"]+)"/.exec(line) ?? [])[1] ?? '');
     if (pulse && Date.now() - time < PULSE_MAX_AGE_MS) send(`event: pulse\ndata: ${JSON.stringify({ factory: factory.name, ...pulse })}\n\n`);
@@ -236,6 +301,7 @@ function forgetGone(factory: Factory, present: Set<string>): void {
     if (tail.factory !== factory || present.has(tail.pod)) continue;
     tail.request?.destroy();
     tails.delete(key);
+    recentLines.delete(key);
     dropCallsFrom(factory, tail.pod);
     delete factory.activity[tail.pod];
   }
@@ -264,6 +330,7 @@ function onLogLine(tail: Tail, line: string): void {
   const stamp = line.slice(0, space);
   if (space < 0 || stamp <= tail.lastStamp) return;
   tail.lastStamp = stamp;
+  remember(tail.factory, tail.pod, line.slice(space + 1));
   const pulse = applyLine(tail.factory, tail.pod, line.slice(space + 1));
   const fresh = Date.now() - Date.parse(stamp) < PULSE_MAX_AGE_MS;
   if (pulse && fresh) send(`event: pulse\ndata: ${JSON.stringify({ factory: tail.factory.name, ...pulse })}\n\n`);
@@ -280,16 +347,20 @@ function kubeRequest(path: string, onResponse: (response: IncomingMessage) => vo
   return https.get(options, onResponse);
 }
 
-function kube<T>(path: string): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
+async function kube<T>(path: string): Promise<T> {
+  return JSON.parse((await kubeText(path)) || '{}');
+}
+
+function kubeText(path: string): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
   const request = kubeRequest(path, (response) => {
     const chunks: Buffer[] = [];
     response.on('data', (chunk: Buffer) => chunks.push(chunk));
     response.on('error', reject);
     response.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
-      if ((response.statusCode ?? HTTP_OK) < HTTP_REDIRECT_START) return resolve(body);
-      reject(new Error(body.message ?? `kubernetes answered ${response.statusCode}`));
+      const text = Buffer.concat(chunks).toString();
+      if ((response.statusCode ?? HTTP_OK) < HTTP_REDIRECT_START) return resolve(text);
+      reject(new Error(JSON.parse(text || '{}').message ?? `kubernetes answered ${response.statusCode}`));
     });
   });
   request.on('error', reject);

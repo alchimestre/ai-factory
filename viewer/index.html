@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Factories</title>
 <style>
-  :root { --paper: #0a3566; --grid: #164a85; --ink: #e8f2ff; --faint: #86acd9; --live: #ffd866; --down: #ff9a9a; }
+  :root { --paper: #0a3566; --grid: #164a85; --ink: #e8f2ff; --faint: #86acd9; --live: #ffd866; --down: #ff9a9a; --key: #8fd0ff; --string: #a8e6a1; --number: #ffb86b; --literal: #d7a6ff; }
   body {
     margin: 0; padding: 16px 24px; color: var(--ink); font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     background-color: var(--paper);
@@ -39,6 +39,15 @@
   @keyframes flow { to { stroke-dashoffset: -14; } }
   @keyframes fade { from { opacity: 1; } to { opacity: 0; } }
   @keyframes flash { from { fill: var(--faint); } to { fill: var(--paper); } }
+  .logs { position: fixed; z-index: 1; margin: 0; padding: 8px; max-width: min(90ch, 60vw); max-height: 50vh; overflow: hidden; background: var(--paper); border: 1.5px solid var(--live); color: var(--ink); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
+  .log-heading { color: var(--live); font-weight: 600; }
+  .log-json, .log-time { color: var(--faint); }
+  .log-key { color: var(--key); }
+  .log-string { color: var(--string); }
+  .log-number { color: var(--number); }
+  .log-literal { color: var(--literal); }
+  .log-event { color: var(--live); }
+  .log-error { color: var(--down); }
   @media (prefers-reduced-motion: reduce) { path.live, path.pulse, .node.flash rect { animation: none; } }
 </style>
 </head>
@@ -49,6 +58,7 @@
   <span class="muted">solid: ready · <span class="down">dashed: not ready</span> · <span class="key-live">moving: call in flight</span> · flash: activity</span>
 </header>
 <main id="factories"><p class="muted">Waiting for the first state.</p></main>
+<pre id="logs" class="logs" role="log" aria-live="off" hidden></pre>
 <noscript>This page needs JavaScript.</noscript>
 <script type="module">
 const SVG = 'http://www.w3.org/2000/svg';
@@ -67,6 +77,12 @@ const TICK_MS = 1000;
 const TEXT_CHARS = 26;
 const ORCA_POLL_MS = 500;
 const DRAWING_SCALE = 1;
+const LOGS_OFFSET = 16;
+const PHASE_HEADING = /^== .+ ==$/;
+const ERROR_WORDS = /\b(error|err!|failed|fail|fatal)\b/i;
+// A string, and the colon that makes it a key; a number; a literal.
+const JSON_TOKEN = /("(?:[^"\\]|\\.)*")(\s*:)?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b/g;
+const VALUE_CLASSES = { time: 'log-time', event: 'log-event', error: 'log-error' };
 const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
 const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
 const EDGE_ROLES = ['operator', 'sandbox'];
@@ -79,10 +95,16 @@ const SERVICE_DETAIL = { operator: 'sends a specification', advisor: 'one-shot m
 
 let factories = null;
 let pulses = [];
+let workspaceId = null;
+let hovered = null;
+let pointer = { x: 0, y: 0 };
 
 if (window.orca) followOrca();
 else followEvents();
 setInterval(render, TICK_MS);
+setInterval(showLogs, TICK_MS);
+document.addEventListener('mousemove', onPointerMove);
+document.documentElement.addEventListener('mouseleave', () => onPointerMove({ clientX: 0, clientY: 0, target: document.body }));
 
 function followEvents() {
   const events = new EventSource('events');
@@ -102,7 +124,7 @@ function followEvents() {
 async function followOrca() {
   // The untitled .factories file holds nothing, but Orca reports an editor that never reads its document as broken.
   orca.document?.onDidChange(() => {});
-  const workspaceId = (await orca.host.call('workspace.readContext'))?.workspaceId;
+  workspaceId = (await orca.host.call('workspace.readContext'))?.workspaceId;
   if (!workspaceId) return showLink('no workspace is open');
   let after = 0;
   for (;;) {
@@ -122,6 +144,76 @@ async function followOrca() {
 
 function showLink(text) {
   document.getElementById('link').textContent = text;
+}
+
+// render() replaces the boxes every tick, so hover is read from the pointer rather than enter and leave events.
+function onPointerMove(event) {
+  pointer = { x: event.clientX, y: event.clientY };
+  const box = event.target.closest?.('.node[data-node]');
+  const next = box ? { factory: box.dataset.factory, node: box.dataset.node } : null;
+  if (next?.factory === hovered?.factory && next?.node === hovered?.node) return placeLogs();
+  hovered = next;
+  showLogs();
+}
+
+async function showLogs() {
+  const panel = document.getElementById('logs');
+  const target = hovered;
+  if (!target) {
+    panel.hidden = true;
+    return;
+  }
+  const lines = await recentLines(target).catch((error) => [`logs unavailable: ${error.message}`]);
+  if (hovered !== target) return;
+  const shown = [element('span', { class: 'log-heading' }, target.node), ...(lines.length ? lines.map(logLine) : ['no log line yet'])];
+  panel.replaceChildren(...shown.flatMap((line, index) => (index ? ['\n', line] : [line])));
+  panel.hidden = false;
+  panel.scrollTop = panel.scrollHeight;
+  placeLogs();
+}
+
+async function recentLines({ factory, node }) {
+  if (window.orca) return orca.plugin.request('logs', { workspaceId, factory, node });
+  const response = await fetch(`logs?${new URLSearchParams({ factory, node })}`);
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+function logLine(line) {
+  if (PHASE_HEADING.test(line)) return element('span', { class: 'log-heading' }, line);
+  if (!line.startsWith('{')) return element('span', ERROR_WORDS.test(line) ? { class: 'log-error' } : {}, line);
+  const parts = [];
+  let key = '';
+  let end = 0;
+  for (const match of line.matchAll(JSON_TOKEN)) {
+    parts.push(line.slice(end, match.index));
+    end = match.index + match[0].length;
+    if (match[2]) {
+      key = match[1].slice(1, -1);
+      parts.push(element('span', { class: 'log-key' }, match[1]), match[2]);
+      continue;
+    }
+    const named = match[0].startsWith('"') ? VALUE_CLASSES[key] : undefined;
+    key = '';
+    parts.push(element('span', { class: named ?? valueClass(match[0]) }, match[0]));
+  }
+  parts.push(line.slice(end));
+  return element('span', { class: 'log-json' }, '', parts.filter((part) => part !== ''));
+}
+
+function valueClass(token) {
+  if (token.startsWith('"')) return 'log-string';
+  return /^[tfn]/.test(token) ? 'log-literal' : 'log-number';
+}
+
+// Beside the pointer, flipped to its other side near the window's right or bottom edge.
+function placeLogs() {
+  const panel = document.getElementById('logs');
+  if (panel.hidden) return;
+  const fitsRight = pointer.x + LOGS_OFFSET + panel.offsetWidth < window.innerWidth;
+  const fitsBelow = pointer.y + LOGS_OFFSET + panel.offsetHeight < window.innerHeight;
+  panel.style.left = `${Math.max(0, fitsRight ? pointer.x + LOGS_OFFSET : pointer.x - LOGS_OFFSET - panel.offsetWidth)}px`;
+  panel.style.top = `${Math.max(0, fitsBelow ? pointer.y + LOGS_OFFSET : pointer.y - LOGS_OFFSET - panel.offsetHeight)}px`;
 }
 
 function render() {
@@ -158,7 +250,11 @@ function diagram(factory) {
   const live = callGroups(factory.calls, nodes).map(liveWire);
   svg.append(...live.map(([wire]) => wire));
   const busy = new Set(factory.calls.flatMap((call) => [call.from, call.to]));
-  for (const node of nodes.values()) svg.append(nodeBox(node, factory.activity[node.name], busy.has(node.name), mine.find((pulse) => pulse.pod === node.name)));
+  for (const node of nodes.values()) {
+    const box = nodeBox(node, factory.activity[node.name], busy.has(node.name), mine.find((pulse) => pulse.pod === node.name));
+    if (node.role !== 'advisor') Object.assign(box.dataset, { factory: factory.name, node: node.name });
+    svg.append(box);
+  }
   svg.append(...live.map(([, label]) => label));
   return svg;
 }

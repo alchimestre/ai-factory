@@ -13,8 +13,9 @@ const EVENT_PREFIX = 'event: ';
 const DATA_PREFIX = 'data: ';
 
 type Pulse = { seq: number; at: number } & Record<string, unknown>;
-type Viewer = { child: ChildProcess; state: unknown[] | null; pulses: Pulse[]; seq: number; error?: string };
+type Viewer = { child: ChildProcess; state: unknown[] | null; pulses: Pulse[]; seq: number; port?: number; error?: string };
 type Request = { workspaceId: string; after: number };
+type LogsRequest = { workspaceId: string; factory: string; node: string };
 
 const viewers = new Map<string, Viewer>();
 
@@ -26,6 +27,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (viewer.error) throw new Error(viewer.error);
     const since = after > viewer.seq ? 0 : after;
     return { state: viewer.state, seq: viewer.seq, pulses: viewer.pulses.filter((pulse) => pulse.seq > since) };
+  });
+  orca.panels.handle('logs', async (input) => {
+    const { workspaceId, factory, node } = input as LogsRequest;
+    const port = viewers.get(await repositoryOf(orca, workspaceId))?.port;
+    if (!port) return [];
+    const response = await fetch(`http://${LOOPBACK}:${port}/logs?${new URLSearchParams({ factory, node })}`);
+    if (!response.ok) throw new Error(await response.text());
+    return response.json();
   });
 }
 
@@ -61,6 +70,7 @@ function start(repo: string): Viewer {
 }
 
 function follow(viewer: Viewer, port: number): void {
+  viewer.port = port;
   http.get({ host: LOOPBACK, port, path: '/events' }, (response) => {
     let event = '';
     createInterface({ input: response }).on('line', (line) => {

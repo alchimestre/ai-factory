@@ -223,11 +223,11 @@ function agents(): void {
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
 
-// The factories view reads pod states here and agent logs; its service account must match viewer/viewer.yaml.
+// The factories view reads pod states and the logs of agents and sandboxes; its service account must match viewer/viewer.yaml.
 function viewerAccess(): void {
   const subjects = [{ kind: 'ServiceAccount', name: 'viewer', namespace: 'factory-viewer' }];
   const roleRef = { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'viewer' };
-  const readable = { [ns]: ['pods', 'pods/log'], [sandboxNs]: ['pods'] };
+  const readable = { [ns]: ['pods', 'pods/log'], [sandboxNs]: ['pods', 'pods/log'] };
   for (const [namespace, resources] of Object.entries(readable)) {
     const metadata = { name: 'viewer', namespace };
     add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata, rules: [{ apiGroups: [''], resources, verbs: ['get', 'list'] }] });
