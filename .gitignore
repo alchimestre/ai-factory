@@ -8,3 +8,4 @@ factories/*
 /factory.yaml
 projects/
 .factory/
+/logs/
