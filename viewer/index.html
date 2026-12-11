@@ -20,7 +20,7 @@
   .key-live { color: var(--live); }
   section { margin-top: 24px; border: 1.5px solid var(--faint); padding: 12px; }
   .sheet { overflow-x: auto; }
-  svg { display: block; width: 100%; min-width: 960px; }
+  svg { display: block; }
   text { fill: var(--ink); font-size: 12px; }
   text.detail { fill: var(--faint); font-size: 11px; }
   text.label { fill: var(--live); font-size: 11px; text-anchor: middle; paint-order: stroke; stroke: var(--paper); stroke-width: 5px; }
@@ -29,6 +29,8 @@
   .node.down rect { stroke: var(--down); stroke-dasharray: 6 4; }
   .node.down text { fill: var(--down); }
   .node.live rect { stroke: var(--live); stroke-width: 2.5; }
+  .node.idle rect { stroke-opacity: 0.5; }
+  .node.idle text { fill-opacity: 0.5; }
   .node.flash rect { animation: flash 1.6s ease-out forwards; animation-delay: var(--age); }
   path { fill: none; }
   path.wire { stroke: var(--faint); stroke-width: 1; opacity: 0.45; }
@@ -63,6 +65,7 @@ const PULSE_MS = 1600;
 const FLOW_CYCLE_MS = 1000;
 const TICK_MS = 1000;
 const TEXT_CHARS = 26;
+const DRAWING_SCALE = 1;
 const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
 const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
 const WIRES = [
@@ -109,7 +112,8 @@ function diagram(factory) {
   const all = [...nodes.values()];
   const rows = Math.max(...all.map((node) => node.row)) + 1;
   const width = columnX(Math.max(...all.map((node) => node.column))) + NODE_WIDTH + MARGIN;
-  const svg = svgElement('svg', { viewBox: `0 0 ${width} ${TOP * 2 + rows * ROW_HEIGHT}`, role: 'img', 'aria-label': `Agents and calls of ${factory.name}` });
+  const height = TOP * 2 + rows * ROW_HEIGHT;
+  const svg = svgElement('svg', { viewBox: `0 0 ${width} ${height}`, width: width * DRAWING_SCALE, height: height * DRAWING_SCALE, role: 'img', 'aria-label': `Agents and calls of ${factory.name}` });
   svg.style.setProperty('--phase', `-${Date.now() % FLOW_CYCLE_MS}ms`);
   const mine = pulses.filter((pulse) => pulse.factory === factory.name);
   for (const [from, to] of staticWires(nodes)) svg.append(svgElement('path', { class: 'wire', d: wirePath(from, to) }));
@@ -190,7 +194,8 @@ function pulseWire(pulse, nodes) {
 }
 
 function nodeBox(node, activity, busy, pulse) {
-  const classes = ['node', node.role === 'advisor' && 'virtual', !node.ready && 'down', busy && 'live', pulse && 'flash'].filter(Boolean).join(' ');
+  const idle = node.ready && !busy && !pulse && !activity;
+  const classes = ['node', node.role === 'advisor' && 'virtual', !node.ready && 'down', busy && 'live', pulse && 'flash', idle && 'idle'].filter(Boolean).join(' ');
   const group = svgElement('g', { class: classes, transform: `translate(${columnX(node.column)},${topOf(node)})` });
   if (pulse) group.style.setProperty('--age', `-${Date.now() - pulse.at}ms`);
   const lines = [activity?.model ?? node.detail ?? SERVICE_DETAIL[node.role] ?? '', activity ? `${clock(activity.time)} ${activity.text}` : ''];
