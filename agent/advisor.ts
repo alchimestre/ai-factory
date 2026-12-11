@@ -4,6 +4,11 @@ import type { Models } from '@earendil-works/pi-ai';
 import { recordLlm, usageOf } from './telemetry.ts';
 import type { ModelSpec } from './model.ts';
 
+// Only the orchestrator, and only with an advisor model configured, gets the advisor tool.
+export function shouldUseAdvisor(role: string, advisorModel: string | undefined): boolean {
+  return role === 'orchestrator' && typeof advisorModel === 'string' && advisorModel !== '';
+}
+
 // The advisor is a fresh-context, different-model reviewer that the orchestrator consults; it sees only what it is given.
 export function advisorExtension(models: Models, spec: ModelSpec, instructions: string) {
   if (!models.getModel(spec.provider, spec.modelId)) throw new Error(`no advisor model ${spec.provider}/${spec.modelId}`);

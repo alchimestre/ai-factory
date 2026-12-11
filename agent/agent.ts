@@ -6,7 +6,7 @@ import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
-import { advisorExtension } from './advisor.ts';
+import { advisorExtension, shouldUseAdvisor } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
 import { coderEnv, coderExtension } from './coder.ts';
 import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
@@ -40,7 +40,7 @@ if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'),
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
-if (role === 'orchestrator' && advisorModel) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
+if (advisorModel && shouldUseAdvisor(role, advisorModel)) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 for (const { file, extension } of await extensionTools(EXTENSIONS_DIR, { role, podName })) {
   registry.install(extension);
   log('extension tools', { file, tools: extension.tools?.map((tool) => tool.name) });

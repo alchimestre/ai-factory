@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { ClassifierError, captureCookies, decide, errorReply, fillRequest, fittedResponse, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, retryClassifier, send, summarise } from './judge.ts';
+import { ClassifierError, MAX_LOGGED_BODY_LENGTH, captureCookies, decide, decideOutcome, errorReply, fillRequest, fittedResponse, judgeScenarios, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, retryClassifier, send, summarise } from './judge.ts';
 
 const HTTP_FOUND = 302;
 
@@ -125,6 +125,30 @@ test('a failed request is a fail without any classifier call or wait', async () 
   const untouchable = new Proxy({}, { has: () => { throw new Error('classifier touched'); } }) as Parameters<typeof decide>[2];
   assert.equal(await decide(SCENARIO, { error: 'ECONNREFUSED' }, untouchable, async (ms) => { waits.push(ms); }), 'fail');
   assert.deepEqual(waits, []);
+});
+
+test('a scenario that fails logs the status and the first MAX_LOGGED_BODY_LENGTH characters of the body', async () => {
+  const long = 'x'.repeat(MAX_LOGGED_BODY_LENGTH + 100);
+  const server = createServer((_, response) => { response.statusCode = 503; response.end(long); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const entries: [string, object][] = [];
+  const stub: typeof decideOutcome = async () => ({ outcome: 'fail', probability: 0.42 });
+  try {
+    const verdict = await judgeScenarios('f', [SCENARIO], address, {} as Parameters<typeof decide>[2],
+      ((message: string, fields: object) => { entries.push([message, fields]); }) as never,
+      stub);
+    assert.equal(verdict.verdict, 'fail');
+  } finally {
+    server.close();
+  }
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0][0], 'scenario not passed');
+  const fields = entries[0][1] as { status: number; body: string; probability?: number };
+  assert.equal(fields.status, 503);
+  assert.equal(fields.body, long.slice(0, MAX_LOGGED_BODY_LENGTH));
+  assert.equal(fields.probability, 0.42);
+  assert.equal('reason' in fields, false);
 });
 
 test('a binary request body is sent as bytes, padded to its length', () => {
