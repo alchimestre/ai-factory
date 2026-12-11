@@ -65,6 +65,7 @@ const PULSE_MS = 1600;
 const FLOW_CYCLE_MS = 1000;
 const TICK_MS = 1000;
 const TEXT_CHARS = 26;
+const ORCA_POLL_MS = 500;
 const DRAWING_SCALE = 1;
 const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
 const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
@@ -75,27 +76,59 @@ const WIRES = [
 ];
 const SERVICE_DETAIL = { operator: 'sends a specification', advisor: 'one-shot model call', forgejo: 'code, scenarios', 'npm-cache': 'package cache', launcher: 'one sandbox per SHA', integrator: 'merges onto integration' };
 
-let factories = [];
+let factories = null;
 let pulses = [];
 
-const events = new EventSource('events');
-events.onopen = () => { document.getElementById('link').textContent = 'live'; };
-events.onerror = () => { document.getElementById('link').textContent = 'reconnecting'; };
-events.addEventListener('state', (event) => {
-  factories = JSON.parse(event.data);
-  render();
-});
-events.addEventListener('pulse', (event) => {
-  pulses.push({ ...JSON.parse(event.data), at: Date.now() });
-  render();
-});
+if (window.orca) followOrca();
+else followEvents();
 setInterval(render, TICK_MS);
+
+function followEvents() {
+  const events = new EventSource('events');
+  events.onopen = () => showLink('live');
+  events.onerror = () => showLink('reconnecting');
+  events.addEventListener('state', (event) => {
+    factories = JSON.parse(event.data);
+    render();
+  });
+  events.addEventListener('pulse', (event) => {
+    pulses.push({ ...JSON.parse(event.data), at: Date.now() });
+    render();
+  });
+}
+
+// Inside Orca the plugin worker (orca-worker.ts) runs this server for the open workspace and relays its events.
+async function followOrca() {
+  // The untitled .factories file holds nothing, but Orca reports an editor that never reads its document as broken.
+  orca.document?.onDidChange(() => {});
+  const workspaceId = (await orca.host.call('workspace.readContext'))?.workspaceId;
+  if (!workspaceId) return showLink('no workspace is open');
+  let after = 0;
+  for (;;) {
+    try {
+      const answer = await orca.plugin.request('factories', { workspaceId, after });
+      after = answer.seq;
+      pulses.push(...answer.pulses.map((pulse) => ({ ...pulse, at: Date.now() })));
+      if (answer.state) factories = answer.state;
+      showLink(answer.state ? 'live' : 'starting');
+      render();
+    } catch (error) {
+      showLink(error.message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, ORCA_POLL_MS));
+  }
+}
+
+function showLink(text) {
+  document.getElementById('link').textContent = text;
+}
 
 function render() {
   pulses = pulses.filter((pulse) => Date.now() - pulse.at < PULSE_MS);
+  if (!factories) return;
   const main = document.getElementById('factories');
   const sheets = factories.map(factorySheet);
-  main.replaceChildren(...(sheets.length ? sheets : [element('p', { class: 'muted' }, 'No factory in this cluster.')]));
+  main.replaceChildren(...(sheets.length ? sheets : [element('p', { class: 'muted' }, 'No factory.')]));
 }
 
 function factorySheet(factory) {
@@ -103,8 +136,8 @@ function factorySheet(factory) {
   const summary = `${ready}/${factory.pods.length} pods ready · ${factory.calls.length} calls in flight · ${factory.sandboxes.length} sandboxes`;
   const heading = element('header', {}, '', [element('h2', {}, factory.name), element('span', { class: 'muted' }, summary)]);
   if (factory.error) heading.append(element('span', { class: 'down', role: 'alert' }, factory.error));
-  const sheet = element('div', { class: 'sheet' }, '', [diagram(factory)]);
-  return element('section', { 'aria-label': `Factory ${factory.name}` }, '', [heading, sheet]);
+  const sheets = factory.pods.length ? [element('div', { class: 'sheet' }, '', [diagram(factory)])] : [];
+  return element('section', { 'aria-label': `Factory ${factory.name}` }, '', [heading, ...sheets]);
 }
 
 function diagram(factory) {

@@ -1,8 +1,9 @@
 // Usage: node viewer/server.ts   serves the factories view. Runs in the cluster as the `viewer` service account of viewer/viewer.yaml.
-//        FACTORY_HOME=.factory/<name> PORT=8091 node viewer/server.ts   serves one local factory of deploy/local.ts instead.
+//        FACTORY_REPO=. PORT=8091 node viewer/server.ts   serves the local factories of deploy/local.ts declared in a repository instead.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readSync, openSync, closeSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readFileSync, readSync, openSync, closeSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { dirname, join } from 'node:path';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { createInterface } from 'node:readline';
@@ -25,7 +26,8 @@ const HTTP_OK = 200;
 const HTTP_REDIRECT_START = 300;
 const HTTP_NOT_FOUND = 404;
 const PAGE = readFileSync(new URL('index.html', import.meta.url));
-const LOCAL_HOME = process.env.FACTORY_HOME ?? '';
+const LOCAL_REPO = process.env.FACTORY_REPO ?? '';
+const NOT_RUNNING = 'not running';
 
 type ContainerStatus = { name: string; ready: boolean; containerID?: string; state?: { running?: object } };
 type Pod = { metadata: { name: string; labels?: Record<string, string> }; status?: { phase?: string; containerStatuses?: ContainerStatus[] } };
@@ -41,7 +43,10 @@ const clients = new Set<ServerResponse>();
 let sentState = '';
 const logOffsets = new Map<string, number>();
 
-http.createServer(serve).listen(PORT, () => console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'started', port: PORT })));
+const server = http.createServer(serve).listen(PORT, process.env.LISTEN_HOST, () => {
+  const { port } = server.address() as AddressInfo;
+  console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'started', port }));
+});
 setInterval(pushState, PUSH_MS);
 setInterval(() => send(': ping\n\n'), HEARTBEAT_MS);
 for (;;) {
@@ -76,7 +81,7 @@ function send(message: string): void {
 }
 
 async function poll(): Promise<void> {
-  if (LOCAL_HOME) return observeLocal(LOCAL_HOME);
+  if (LOCAL_REPO) return observeRepo(LOCAL_REPO);
   const namespaces = await kube<List<{ metadata: { name: string } }>>(`/api/v1/namespaces?labelSelector=${encodeURIComponent(FACTORY_SELECTOR)}`);
   const names = new Set(namespaces.items.map((namespace) => namespace.metadata.name));
   for (const name of factories.keys()) {
@@ -100,15 +105,48 @@ async function observe(name: string): Promise<void> {
   }
 }
 
+async function observeRepo(repo: string): Promise<void> {
+  const homes = await declaredHomes(repo);
+  for (const name of factories.keys()) {
+    if (!homes.has(name)) factories.delete(name);
+  }
+  for (const [name, home] of homes) observeLocal(name, home);
+}
+
+// A repository declares its factories in factory.yaml and factories/*.yaml; deploy/local.ts keeps each one's data in
+// .factory/<name> beside the file's target. Two files naming one factory share its containers: the running one is shown.
+async function declaredHomes(repo: string): Promise<Map<string, string>> {
+  // The cluster runs this file from a ConfigMap without node_modules: a static import of yaml would break it there.
+  const { parse } = await import('yaml');
+  const dir = join(repo, 'factories');
+  const listed = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.yaml')).map((file) => join(dir, file)) : [];
+  const homes = new Map<string, string>();
+  for (const file of [join(repo, 'factory.yaml'), ...listed].filter((file) => existsSync(file))) {
+    const { name } = parse(readFileSync(file, 'utf8')) as { name: string };
+    const home = join(dirname(realpathSync(file)), '.factory', name);
+    if (!homes.has(name) || existsSync(join(home, 'state.json'))) homes.set(name, home);
+  }
+  return homes;
+}
+
 // A local factory's pods are its processes, their logs its log files, its sandboxes the Docker containers of launcher/docker.ts.
-function observeLocal(home: string): void {
-  const name = basename(home);
+function observeLocal(name: string, home: string): void {
   const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {} };
   factories.set(name, factory);
-  const { pids } = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) as { pids: Record<string, number> };
-  factory.pods = Object.entries(pids).map(([pod, pid]) => ({ name: pod, role: roleOf(pod), ready: isAlive(pid) }));
-  factory.sandboxes = localSandboxes(name);
-  for (const pod of Object.keys(pids)) readNewLines(factory, pod, join(home, 'logs', `${pod}.log`));
+  const statePath = join(home, 'state.json');
+  if (!existsSync(statePath)) {
+    Object.assign(factory, { pods: [], sandboxes: [], calls: [], error: NOT_RUNNING });
+    return;
+  }
+  try {
+    const { pids } = JSON.parse(readFileSync(statePath, 'utf8')) as { pids: Record<string, number> };
+    factory.pods = Object.entries(pids).map(([pod, pid]) => ({ name: pod, role: roleOf(pod), ready: isAlive(pid) }));
+    factory.sandboxes = localSandboxes(name);
+    factory.error = undefined;
+    for (const pod of Object.keys(pids)) readNewLines(factory, pod, join(home, 'logs', `${pod}.log`));
+  } catch (error) {
+    factory.error = String(error);
+  }
 }
 
 function isAlive(pid: number): boolean {

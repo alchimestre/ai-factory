@@ -222,11 +222,20 @@ One page for the whole cluster: every factory as a diagram of its pods, with the
    kubectl -n factory-viewer get service viewer
    ```
 
-A local factory of `deploy/local.ts` gets the same view on one machine, its processes as pods and its Docker containers as sandboxes:
+The local factories of `deploy/local.ts` declared in a repository (`factory.yaml`, `factories/*.yaml`) get the same view on one machine, their processes as pods and their Docker containers as sandboxes:
 
 ```sh
-FACTORY_HOME=.factory/<name> PORT=8091 node viewer/server.ts
+FACTORY_REPO=. PORT=8091 node viewer/server.ts
 ```
+
+In Orca, `viewer/` is a plugin that adds Factory Viewer to the tab bar's + menu; it shows the factories declared in the workspace's repository and runs `node` from Orca's `PATH`:
+
+1. Load it once:
+   ```sh
+   orca plugin dev load viewer --json
+   ```
+2. Re-run the command it prints with `--approve <fingerprint>`: the worker starts `viewer/server.ts` and reads the workspace list.
+3. Open a tab with + → Factory Viewer.
 
 | Drawn | Source |
 |---|---|

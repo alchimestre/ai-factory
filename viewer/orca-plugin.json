@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 2,
+  "id": "ai-factory-viewer",
+  "name": "Factory Viewer",
+  "version": "0.1.0",
+  "description": "Live diagram of the factories declared in the open ai-factory repository.",
+  "engines": {
+    "orca": ">=1.4.247"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "orca-worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    }
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "factories",
+        "title": "Factory Viewer",
+        "extensions": [
+          ".factories"
+        ],
+        "entry": "index.html",
+        "icon": "orca-icon.png"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "factories",
+        "title": "Factory Viewer",
+        "extension": ".factories",
+        "icon": "orca-icon.png"
+      }
+    ]
+  },
+  "icon": "orca-icon.png"
+}

@@ -10,5 +10,6 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["launcher/**/*.ts", "agent/**/*.ts", "bench/**/*.ts", "deploy/**/*.ts", "viewer/**/*.ts"]
+  "include": ["launcher/**/*.ts", "agent/**/*.ts", "bench/**/*.ts", "deploy/**/*.ts", "viewer/**/*.ts"],
+  "exclude": ["viewer/orca-worker.ts"]
 }
