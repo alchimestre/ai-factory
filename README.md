@@ -11,7 +11,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Agent | Does | Model | Source |
 |---|---|---|---|
 | Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Sonnet, low effort | `agent/orchestrator.ts` |
-| Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
+| Planner | Splits the specification into ordered features and writes one brief per feature; when several features extend an application whose shared files (`server.js`, `package.json`) do not exist yet, it writes those files once, with a loader over a per-feature module directory, and copies them verbatim into every such brief so the features run in one wave without merge conflicts | Claude Opus, medium effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a failed delivery; the orchestrator consults it, no other agent does. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it; advisory: its findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |

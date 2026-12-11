@@ -9,7 +9,7 @@ providerKeys:
 
 roles:
   orchestrator: {model: "anthropic/claude-sonnet-5-5:low"}
-  planner: {model: "anthropic/claude-opus-5-5:high"}
+  planner: {model: "anthropic/claude-opus-5-5:medium"}
   advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
