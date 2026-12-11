@@ -69,6 +69,7 @@ const ORCA_POLL_MS = 500;
 const DRAWING_SCALE = 1;
 const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
 const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
+const EDGE_ROLES = ['operator', 'sandbox'];
 const WIRES = [
   ['operator', 'orchestrator'], ['orchestrator', 'advisor'], ['orchestrator', 'planner'], ['orchestrator', 'coder'],
   ['orchestrator', 'integrator'], ['orchestrator', 'reviewer'], ['orchestrator', 'judge'], ['orchestrator', 'launcher'],
@@ -144,10 +145,13 @@ function diagram(factory) {
   const nodes = layout(factory);
   const all = [...nodes.values()];
   const rows = Math.max(...all.map((node) => node.row)) + 1;
-  const width = columnX(Math.max(...all.map((node) => node.column))) + NODE_WIDTH + MARGIN;
+  // Columns left of the first box stay off the sheet until a box fills them, so new sandboxes get that room first.
+  const left = columnX(Math.min(...all.map((node) => node.column))) - MARGIN;
+  const width = columnX(Math.max(...all.map((node) => node.column))) + NODE_WIDTH + MARGIN - left;
   const height = TOP * 2 + rows * ROW_HEIGHT;
-  const svg = svgElement('svg', { viewBox: `0 0 ${width} ${height}`, width: width * DRAWING_SCALE, height: height * DRAWING_SCALE, role: 'img', 'aria-label': `Agents and calls of ${factory.name}` });
+  const svg = svgElement('svg', { viewBox: `${left} 0 ${width} ${height}`, width: width * DRAWING_SCALE, height: height * DRAWING_SCALE, role: 'img', 'aria-label': `Agents and calls of ${factory.name}` });
   svg.style.setProperty('--phase', `-${Date.now() % FLOW_CYCLE_MS}ms`);
+  if (EDGE_ROLES.every((role) => all.some((node) => node.role === role))) svg.style.marginInline = 'auto';
   const mine = pulses.filter((pulse) => pulse.factory === factory.name);
   for (const [from, to] of staticWires(nodes)) svg.append(svgElement('path', { class: 'wire', d: wirePath(from, to) }));
   for (const pulse of mine) svg.append(...pulseWire(pulse, nodes));

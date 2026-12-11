@@ -9,3 +9,4 @@ factories/*
 projects/
 .factory/
 /logs/
+*.factories
