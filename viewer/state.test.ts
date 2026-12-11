@@ -28,15 +28,15 @@ test('lines flash the connection they show', () => {
   assert.deepEqual(applyLine(factory, 'judge-0', line({ component: 'judge', event: 'verdict', caller: 'orchestrator-0', feature: 'greet' })), { pod: 'judge-0', from: 'orchestrator-0', to: 'judge-0' });
   assert.deepEqual(applyLine(factory, 'coder-0', line({ component: 'tool', event: 'call', tool: 'git_push' })), { pod: 'coder-0', from: 'coder-0', to: 'forgejo-0' });
   assert.deepEqual(applyLine(factory, 'coder-0', line({ component: 'tool', event: 'call', tool: 'edit' })), { pod: 'coder-0' });
-  assert.deepEqual(applyLine(factory, 'planner-0', line({ component: 'llm', event: 'call', role: 'advisor', model: 'other' })), { pod: 'planner-0', from: 'planner-0', to: 'advisor' });
+  assert.deepEqual(applyLine(factory, 'orchestrator-0', line({ component: 'llm', event: 'call', role: 'advisor', model: 'other' })), { pod: 'orchestrator-0', from: 'orchestrator-0', to: 'advisor' });
   assert.equal(factory.activity['judge-0'].text, 'verdict greet');
 });
 
 test('a pod shows its own model, not the advisor model it consulted', () => {
   const factory = empty();
-  applyLine(factory, 'planner-0', line({ component: 'llm', event: 'call', role: 'planner', model: 'opus' }));
-  applyLine(factory, 'planner-0', line({ component: 'llm', event: 'call', role: 'advisor', model: 'other' }));
-  assert.equal(factory.activity['planner-0'].model, 'opus');
+  applyLine(factory, 'orchestrator-0', line({ component: 'llm', event: 'call', role: 'orchestrator', model: 'opus' }));
+  applyLine(factory, 'orchestrator-0', line({ component: 'llm', event: 'call', role: 'advisor', model: 'other' }));
+  assert.equal(factory.activity['orchestrator-0'].model, 'opus');
 });
 
 test('output that is not a JSON log line is ignored', () => {

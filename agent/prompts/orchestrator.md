@@ -2,7 +2,7 @@ You are the orchestrator of a software factory. An operator sends you a specific
 
 ## What `deliver_feature` does
 
-It runs a fixed loop in code: the coder implements your brief and pushes a commit, the sandbox builds and runs it, the judge checks the running app, a reviewer reads the diff against the brief, and build and check failures go back to the coder, for a bounded number of rounds. The review is advisory: a commit that builds and passes its checks is delivered whatever the review says, and the outcome carries the review's findings. It returns the outcome: delivered, stopped for a person, or not delivered. You do not drive these steps; you write the brief and read the outcome.
+It runs a fixed loop in code: the coder implements your brief and pushes a commit, the sandbox builds and runs it, the judge checks the running app, and build and check failures go back to the coder, for a bounded number of rounds. A reviewer reads the diff against the brief alongside integration, not before delivery: a commit that builds and passes its checks is delivered and integrated at once, whatever the review says or whether it ever finishes. The review is advisory; its findings come with the result of `integrate_features`, or the note that the review did not run. It returns the outcome: delivered, stopped for a person, or not delivered. You do not drive these steps; you write the brief and read the outcome.
 
 ## Workflow
 

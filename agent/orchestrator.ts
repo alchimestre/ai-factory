@@ -38,10 +38,40 @@ type Integration = { text: string; rework: Record<string, string> };
 export type Finding = Record<string, unknown> & { blocking: boolean };
 // Set on every delivered outcome: advisory, it never decides delivery.
 export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] } | { ran: false; error: string };
-type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: ReviewOutcome };
+// `review` is the pending review of the delivered commit; it always resolves and nothing waits on it to deliver.
+type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome> };
 const MAX_REVIEW_ERROR_CHARS = 500;
+export const REVIEW_WAIT_MS = 600_000;
 
-export function orchestratorExtension(peers: Peers, report: Report) {
+function failedReview(error: unknown): ReviewOutcome {
+  return { ran: false, error: (error instanceof Error ? error.message : String(error)).slice(0, MAX_REVIEW_ERROR_CHARS) };
+}
+
+// Waits, within one bound, for every pending review. One still unsettled at the bound did not run.
+export async function collectReviews(pending: Map<string, Promise<ReviewOutcome>>, timeoutMs = REVIEW_WAIT_MS): Promise<Map<string, ReviewOutcome>> {
+  const settled = new Map<string, ReviewOutcome>();
+  const all = Promise.all([...pending].map(([feature, review]) => review.then((outcome) => void settled.set(feature, outcome), (error) => void settled.set(feature, failedReview(error)))));
+  const stop = new AbortController();
+  await Promise.race([all, sleep(timeoutMs, undefined, { signal: stop.signal }).catch(() => undefined)]);
+  stop.abort();
+  const outcomes = new Map<string, ReviewOutcome>();
+  for (const feature of pending.keys()) {
+    outcomes.set(feature, settled.get(feature) ?? { ran: false, error: `the review timed out: it had not finished after ${timeoutMs} ms` });
+  }
+  return outcomes;
+}
+
+export function reviewLines(outcomes: Map<string, ReviewOutcome>): string[] {
+  return [...outcomes].map(([feature, review]) => {
+    if (!review.ran) return `- ${feature}: the review did not run: ${review.error}`;
+    const found = review.findings.map((finding) => String(finding.text ?? JSON.stringify(finding))).join('; ') || 'none';
+    return `- ${feature}: ${review.approved ? 'approved' : 'did not approve'}; findings: ${found}`;
+  });
+}
+
+export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS) {
+  // Reviews run alongside integration; the run report waits for them.
+  const reviews = new Map<string, Promise<ReviewOutcome>>();
   const plan = defineTool({
     name: 'plan_features',
     description: 'Send the specification to the planner. Returns the features in delivery order, each with its brief, '
@@ -60,8 +90,8 @@ export function orchestratorExtension(peers: Peers, report: Report) {
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer then reads the diff; its findings are advisory and `
-      + 'never send work back. A delivered feature is then merged onto integration. Deliveries run in parallel on separate coders, which can ask '
+      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer reads the diff of the delivered commit alongside integration; the outcome does not wait for it, and its findings are advisory and `
+      + 'never send work back. They come with the result of integrate_features. A delivered feature is merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
@@ -73,6 +103,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
       const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
       try {
         const delivery = await factory.deliver(feature, brief);
+        if (delivery.review) reviews.set(feature, delivery.review);
         report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
         const integration = await integrateDelivery(factory, feature, delivery);
         const rework = integration?.rework[feature];
@@ -81,6 +112,7 @@ export function orchestratorExtension(peers: Peers, report: Report) {
         report('integration rework', { feature, from: delivery.branch });
         const reworker = new Factory(peers, `${api.taskId}-${feature}-rework`, report);
         const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
+        if (redelivery.review) reviews.set(feature, redelivery.review);
         report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
         const reintegration = await integrateDelivery(reworker, feature, redelivery);
         const first = `First integration:\n${integration.text}`;
@@ -107,7 +139,11 @@ export function orchestratorExtension(peers: Peers, report: Report) {
     execute: async ({ features }, api) => {
       const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
-        return outcome((await factory.integrate(features)).text);
+        const integration = await factory.integrate(features);
+        const outcomes = await collectReviews(reviews, reviewWaitMs);
+        reviews.clear();
+        const lines = reviewLines(outcomes);
+        return outcome(lines.length ? `${integration.text}\n\nReviews (advisory):\n${lines.join('\n')}` : integration.text);
       } catch (error) {
         report('integration failed', { error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
@@ -168,8 +204,10 @@ export class Factory {
         continue;
       }
       if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome, branch, sha };
-      const reviewed = await this.review(work, sha, checked.passed);
-      return { delivered: true, rounds: round, text: reviewed.outcome, branch, sha, ...(reviewed.review ? { review: reviewed.review } : {}) };
+      // Started, not awaited: a review that rejects, throws or never settles cannot change the delivery.
+      const review = new Promise<{ review?: ReviewOutcome }>((resolve) => resolve(this.review(work, sha, checked.passed)))
+        .then((reviewed) => reviewed.review ?? failedReview('the review returned no outcome'), failedReview);
+      return { delivered: true, rounds: round, text: checked.passed, branch, sha, review };
     }
     return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
   }

@@ -13,7 +13,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Orchestrator | Gets the plan, delivers each feature, then integrates them | Claude Sonnet, low effort | `agent/orchestrator.ts` |
 | Planner | Splits the specification into ordered features and writes one brief per feature | Claude Opus, high effort | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Coders run in parallel: one asks another over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
-| Advisor | One fresh-context call that doubts a plan or a failed delivery; the planner and orchestrator consult it, coders do not. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
+| Advisor | One fresh-context call that doubts a failed delivery; the orchestrator consults it, no other agent does. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it; advisory: its findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches and promotes green candidates onto `integration` | none | `agent/integrator.ts` |
@@ -25,7 +25,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 1. A coder pushes the feature branch.
 2. The launcher builds it (`npm install && npm test`, or `factory/build`) and starts it (`node server.js` on port 8080, or `factory/run`).
 3. The judge replays the feature's scenarios.
-4. The reviewer reads the branch's diff against the brief; its findings are advisory and travel with the delivery outcome.
+4. The reviewer reads the delivered commit's diff against the brief alongside integration, never before delivery; its findings are advisory, and the run report waits for them (up to 10 minutes) and shows "the review did not run" for a review that fails or times out.
 5. Build and check failures go back to the coder, up to 3 rounds in total.
 6. The integrator merges the branch onto `integration` as a candidate ref under `refs/candidates/`.
 7. The candidate is built and tested; only a green candidate is fast-forwarded onto `integration`.

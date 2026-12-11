@@ -66,7 +66,7 @@ const TEXT_CHARS = 26;
 const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
 const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
 const WIRES = [
-  ['operator', 'orchestrator'], ['orchestrator', 'advisor'], ['planner', 'advisor'], ['orchestrator', 'planner'], ['orchestrator', 'coder'],
+  ['operator', 'orchestrator'], ['orchestrator', 'advisor'], ['orchestrator', 'planner'], ['orchestrator', 'coder'],
   ['orchestrator', 'integrator'], ['orchestrator', 'reviewer'], ['orchestrator', 'judge'], ['orchestrator', 'launcher'],
   ['coder', 'forgejo'], ['integrator', 'forgejo'], ['launcher', 'sandbox'], ['judge', 'sandbox'], ['sandbox', 'npm-cache'],
 ];

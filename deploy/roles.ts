@@ -13,7 +13,8 @@ export type FactoryConfig = {
   // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
   extensions?: string[];
   sandbox: Partial<SandboxSettings>;
-  // Without `advisor`, no agent gets consult_advisor.
+  // Without `advisor`, the orchestrator gets no consult_advisor.
+  // Only the orchestrator ever gets it.
   roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role };
 };
 // `secret`: the value is the provider credential of that name, which the binding supplies.
@@ -61,7 +62,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         ...advisor,
       ],
     },
-    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(config, roles.planner), ...advisor] },
+    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(config, roles.planner)] },
     { role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
     {
       role: 'judge',
