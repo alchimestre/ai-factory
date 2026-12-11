@@ -16,7 +16,7 @@ import { destroyFactory } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
-import { resetAgentState } from './reset.ts';
+import { clearConversationStores, resetAgentState } from './reset.ts';
 import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
 
@@ -70,7 +70,9 @@ function setup(file: string): void {
   console.log(`${file} written for factory ${name}; ${DATA_IGNORE} ignored in ${gitignore}. Set its roles and providerKeys, then run up.`);
 }
 
-async function up(): Promise<void> {
+type Log = (...args: unknown[]) => void;
+
+async function up(log: Log = console.log): Promise<void> {
   const state = loadState();
   const running = Object.keys(state.pids).filter((pod) => alive(state.pids[pod]));
   if (running.length) throw new Error(`${config.name} is already running (${running.join(', ')}); run down first`);
@@ -84,11 +86,11 @@ async function up(): Promise<void> {
   for (const { pod, script, env } of processes) state.pids[pod] = start(pod, script, env).pid ?? 0;
   saveState(state);
   const late = await notListening(state, Date.now() + START_DEADLINE_MS);
-  status();
+  status(log);
   if (late.length) throw new Error(`not listening after ${START_DEADLINE_MS} ms: ${late.join(', ')}; see their logs`);
 }
 
-async function down(): Promise<void> {
+async function down(log: Log = console.log): Promise<void> {
   const state = loadState();
   for (const pid of Object.values(state.pids)) if (alive(pid)) process.kill(pid, 'SIGTERM');
   const deadline = Date.now() + STOP_DEADLINE_MS;
@@ -98,7 +100,7 @@ async function down(): Promise<void> {
   const containers = execFileSync('docker', ['ps', '--all', '--quiet', '--filter', `label=factory.local=${config.name}`], { encoding: 'utf8' }).split(/\s+/).filter(Boolean);
   if (containers.length) execFileSync('docker', ['rm', '--force', ...containers], { stdio: 'ignore' });
   saveState({ ...state, pids: {} });
-  console.log(`${config.name} stopped; its repositories and agent data stay in ${home}`);
+  log(`${config.name} stopped; its repositories and agent data stay in ${home}`);
 }
 
 function dockerCommand(args: string[]): Promise<{ code: number; output: string }> {
@@ -106,12 +108,12 @@ function dockerCommand(args: string[]): Promise<{ code: number; output: string }
   return Promise.resolve({ code: result.status ?? 1, output: `${result.stdout}${result.stderr}${result.error ?? ''}` });
 }
 
-function status(): void {
+function status(log: Log = console.log): void {
   const state = loadState();
   for (const pod of podNames()) {
     const pid = state.pids[pod];
     const condition = pid && alive(pid) ? `running, pid ${pid}` : 'stopped';
-    console.log(`${pod.padEnd(14)} ${condition.padEnd(20)} ${urlOf(state, pod)}  ${logOf(pod)}`);
+    log(`${pod.padEnd(14)} ${condition.padEnd(20)} ${urlOf(state, pod)}  ${logOf(pod)}`);
   }
 }
 
@@ -129,6 +131,10 @@ async function runProject(projectDir: string): Promise<number> {
   const template = readFileSync(join(projectDir, 'spec.md'), 'utf8');
   // Specs with {{RUN}} take fresh feature names per run, so no branch or scenario set is reused.
   const runId = template.includes('{{RUN}}') ? String(Date.now()).slice(-6) : '';
+  // A stopped factory has no open store; restarting makes every agent begin without an earlier conversation.
+  await down(console.error);
+  await clearConversationStores(home);
+  await up(console.error);
   resetAgentState(join(home, 'agents'));
   seedCode(projectDir);
   if (existsSync(join(projectDir, 'scenarios'))) pushScenarios(join(projectDir, 'scenarios'), runId ? `-${runId}` : '');
