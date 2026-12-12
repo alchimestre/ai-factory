@@ -13,8 +13,25 @@ export type PlanDeps = {
   integrate?: (features: { feature: string; branch: string; sha: string }[]) => Promise<string>;
   // Registers where the planner's published sections go; returns the call that stops them. Without it nothing is published.
   subscribe?: (accept: (heading: string, text: string) => void) => () => void;
+  // Asks the planner, in its own conversation, for one feature's brief given the published outline. `attempt` is 0, then 1 for the retry.
+  // Without it a published outline is only kept.
+  brief?: (feature: string, outline: string, attempt: number) => Promise<string>;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
+
+const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on\s*:\s*(.*)$/i;
+
+// The features of a planner's outline, in order, from lines `- <name> — Depends on: <names | none>`; any other line is skipped.
+export function parseOutline(text: string): { name: string; dependsOn: string[] }[] {
+  const found = new Map<string, string[]>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = OUTLINE_LINE.exec(line);
+    if (!match || found.has(match[1])) continue;
+    const needs = match[2].split(',').map((part) => part.replace(/[`*_\s]/g, '')).filter((part) => part !== '' && part.toLowerCase() !== 'none');
+    found.set(match[1], needs);
+  }
+  return [...found].map(([name, dependsOn]) => ({ name, dependsOn }));
+}
 type Slot = { promise: Promise<Verdict>; settle: (verdict: Verdict) => void };
 
 export async function deliverPlan(io: PlanDeps): Promise<string> {
@@ -28,6 +45,9 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   const dependencies = new Map<string, string[]>();
   const slots = new Map<string, Slot>();
   const runs: Promise<void>[] = [];
+  const briefRequests: Promise<void>[] = [];
+  const outlineDeps = new Map<string, string[]>();
+  const outlineNames: string[] = [];
 
   const slot = (name: string): Slot => {
     let found = slots.get(name);
@@ -78,7 +98,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
       // The skeleton section follows the features: until the reply ends, a brief that relies on it waits.
       if ('error' in stored && !ended) continue;
       started.add(feature);
-      const needs = dependenciesOf(raw);
+      const needs = outlineDeps.get(feature) ?? dependenciesOf(raw);
       dependencies.set(feature, needs);
       if ('error' in stored) {
         results.set(feature, { text: stored.error, isError: true, delivered: false, integrated: false });
@@ -97,10 +117,43 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     for (const feature of started) if (reaches(feature, feature)) slot(feature).settle('bad');
   };
 
+  // Asks for one feature's brief, twice at most; a brief that never comes is reported as that feature's outcome.
+  const requestBrief = async (feature: string, outline: string) => {
+    let failure: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const reply = await (io.brief as NonNullable<PlanDeps['brief']>)(feature, outline, attempt);
+        const brief = reply.replace(/^\s*## .*\n/, '').trim();
+        if (!brief) throw new Error('the planner replied with no brief');
+        if (!published.has(feature)) published.set(feature, brief);
+        launch();
+        return;
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (started.has(feature)) return;
+    started.add(feature);
+    dependencies.set(feature, outlineDeps.get(feature) ?? []);
+    const message = failure instanceof Error ? failure.message : String(failure);
+    results.set(feature, { text: `Not delivered: the planner could not write the brief: ${message}`, isError: true, delivered: false, integrated: false });
+    slot(feature).settle('bad');
+  };
+  const startBriefs = (outline: string) => {
+    const features = parseOutline(outline);
+    if (!io.brief || !features.length) return;
+    for (const { name, dependsOn } of features) {
+      outlineNames.push(name);
+      outlineDeps.set(name, dependsOn);
+    }
+    for (const { name } of features) briefRequests.push(requestBrief(name, outline));
+  };
+
   const unsubscribe = io.subscribe?.((heading, body) => {
     const key = heading.toLowerCase();
     if (ended || published.has(key)) return;
     published.set(key, body);
+    if (key === 'outline') startBriefs(body);
     launch();
   });
   try {
@@ -110,12 +163,14 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     }
   } catch (error) {
     unsubscribe?.();
+    await Promise.all(briefRequests);
     settleRest();
     if (started.size) await (published.size ? io.store(assemble(false), true) : io.store(text, false));
     await Promise.all(runs);
     throw error;
   }
   unsubscribe?.();
+  await Promise.all(briefRequests);
   ended = true;
   launch();
   settleRest();
@@ -123,7 +178,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   await io.store(plan, true);
   await Promise.all(runs);
 
-  const order = [...parsePlan(plan).keys()];
+  const order = [...new Set([...outlineNames, ...parsePlan(plan).keys()])];
   const outcomes = order.map((feature) => {
     const result = results.get(feature);
     if (result) return `${feature}: ${result.text}`;

@@ -10,6 +10,7 @@ import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
 import { parsePlan, planSkeleton } from './plan.ts';
 import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
+
 import { briefFor, storePlan } from './brief.ts';
 import { waitingPlans } from './publish-brief.ts';
 
@@ -157,6 +158,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             waitingPlans.set(run, accept);
             return () => void (waitingPlans.get(run) === accept && waitingPlans.delete(run));
           },
+          brief: (feature, outline, attempt) => ask(peers.plannerUrl, `${taskId}-brief-${feature}${attempt ? `-retry${attempt}` : ''}`, `${specification}\n\nOutline:\n${outline}\n\nFeature: ${feature}`, 'brief'),
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
           store: (plan, ended) => storePlan(plans, run, plan, ended),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),

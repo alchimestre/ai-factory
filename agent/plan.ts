@@ -1,4 +1,4 @@
-const NOT_FEATURES = new Set(['assumptions', 'too large', 'shared skeleton']);
+const NOT_FEATURES = new Set(['assumptions', 'too large', 'shared skeleton', 'outline']);
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const DEPENDS_ON = /^\s*(?:[-*]\s+)?(?:\*\*)?depends on(?:\*\*)?\s*:\s*(?:\*\*)?(.*)$/i;
 
