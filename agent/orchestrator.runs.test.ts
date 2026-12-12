@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { CoderPool, codersOf, orchestratorExtension } from './orchestrator.ts';
 
 const SKELETON = '`server.js`:\n```js\nconst a = 1;\n```';
 const repo = join(mkdtempSync(join(tmpdir(), 'runs-')), 'code.git');
 execFileSync('git', ['init', '--bare', repo]);
+
+// Each setup() gets its own data directory, removed after the test.
+const dataDirs: string[] = [];
+afterEach(() => {
+  for (const dir of dataDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 // The planner answers with `plans[taskId prefix]`; a coder call is recorded. The empty repository makes every
 // delivery end at once with "no new commit", so only the request the coder received matters.
@@ -24,7 +30,9 @@ function setup(plans: Record<string, string | Error>) {
     return 'Pushed.';
   };
   const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '' };
-  const extension = orchestratorExtension(peers, () => {}, 1_000, ask) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
+  const dataDir = mkdtempSync(join(tmpdir(), 'runs-data-'));
+  dataDirs.push(dataDir);
+  const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
   const tool = (name: string) => extension.tools.find((candidate) => candidate.name === name)!;
   const call = (name: string, run: string, args: object) => tool(name).execute(args, { conversationId: run, taskId: `${run}` }, {});
   // Plans through `deliver_plan`, which also delivers once; only the later requests matter.

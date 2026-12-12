@@ -152,7 +152,7 @@ The same roles run as one process each on `localhost`, with bare git repositorie
 | Agent identity | Plain HTTP on loopback; a caller names itself in `x-factory-caller` and proves it with the factory's token, kept in `.factory/<name>/state.json` |
 | Branch ownership | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
 | Hidden scenarios | Coders' file tools stop at their working copy, and `scenarios.git` is outside it |
-| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise; the app is published on `127.0.0.1` only |
+| Untrusted builds | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise, all capabilities dropped (`--cap-drop ALL`), `--security-opt no-new-privileges` and a process limit (`--pids-limit 512`); unlike Kubernetes, local sandboxes have open egress; the app is published on `127.0.0.1` only; every Docker call has a deadline (60 s unless it has its own) and is killed when it passes |
 
 Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHosts`, `sandbox.resources.requests` and extension `manifests/` are ignored.
 

@@ -54,7 +54,7 @@ export function dependenciesOf(brief: string): string[] {
   for (const line of brief.split(/\r?\n/)) {
     const value = DEPENDS_ON.exec(line)?.[1];
     if (value === undefined) continue;
-    const names = value.split(',').map((part) => part.trim().replace(/^`+|`+$/g, '').trim());
+    const names = value.split(',').map((part) => /^[\s`*_]*([a-z0-9-]+)/i.exec(part)?.[1] ?? '');
     return names.filter((name) => name !== '' && name.toLowerCase() !== 'none');
   }
   return [];

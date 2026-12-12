@@ -66,7 +66,7 @@
 
   <path d="M270,106 L270,380" class="line"/>
   <path d="M100,380 L700,380" class="line"/>
-  <text x="280" y="372" class="edge">deliver_feature: build, judge, review, merge</text>
+  <text x="280" y="372" class="edge">deliver_feature: build, judge, merge</text>
   <path d="M100,380 L100,430" class="line" marker-end="url(#a)"/>
   <path d="M300,380 L300,430" class="line" marker-end="url(#a)"/>
   <path d="M500,380 L500,430" class="line" marker-end="url(#a)"/>
@@ -96,7 +96,8 @@
 
   <path d="M340,486 L340,520 L900,520 L900,486" class="line" marker-end="url(#a)"/>
   <path d="M540,486 L540,520" class="line"/>
-  <text x="620" y="536" class="edge">judge reads scenarios, reviewer reads the diff</text>
+  <text x="550" y="536" class="edge">judge reads scenarios, reviewer reads each delivered diff</text>
+  <text x="550" y="552" class="edge">advisory findings return with the final integration result</text>
 
   <rect x="20" y="560" width="160" height="56" rx="8" class="box"/>
   <text x="100" y="585" text-anchor="middle" font-weight="600">Sandbox</text>
@@ -108,9 +109,10 @@
   <text x="100" y="646" text-anchor="middle" font-weight="600">Local launcher</text>
   <text x="100" y="662" text-anchor="middle" class="muted">launcher/docker.ts</text>
 
-  <rect x="620" y="610" width="320" height="56" rx="8" class="box"/>
+  <rect x="620" y="610" width="320" height="68" rx="8" class="box"/>
   <text x="780" y="635" text-anchor="middle" font-weight="600">Factories view</text>
-  <text x="780" y="653" text-anchor="middle" class="muted">Kubernetes only: pods and calls in flight</text>
+  <text x="780" y="653" text-anchor="middle" class="muted">Kubernetes and local factories: pods or processes,</text>
+  <text x="780" y="668" text-anchor="middle" class="muted">calls in flight, agent and sandbox logs</text>
   <path d="M620,638 L400,638" class="call" marker-end="url(#c)"/>
   <text x="410" y="630" class="edge">reads pods, agent and sandbox logs</text>
 

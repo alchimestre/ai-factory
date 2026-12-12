@@ -28,10 +28,12 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const WORK_DIR = '/work';
 const CACHE_DIR = '/npm-cache';
 const LOOPBACK = '127.0.0.1';
+export const PIDS_LIMIT = 512;
 
 type LocalSandbox = Sandbox & { failureLog?: string; port?: number; teardown?: Promise<void> };
 type Exit = { code: number; output: string };
-type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable };
+export const DEFAULT_DOCKER_TIMEOUT_MS = 60_000;
+type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable; timeoutMs?: number };
 type Archive = { stdout: Readable | null; exit: Promise<Exit> };
 // The side effects: the docker command runner and the git archive of a commit. Functions take them as a parameter, defaulting to the real ones; tests pass fakes.
 export type Deps = { docker: (args: string[], options?: DockerOptions) => Promise<Exit>; archive: (sha: string) => Archive };
@@ -57,7 +59,7 @@ const cacheVolume = `${factory}-npm-cache`;
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
 
-export const testing = { sandboxes, start, destroy };
+export const testing = { sandboxes, start, destroy, runDocker };
 if (import.meta.main) {
   await removeLeftovers();
   const server = createServer((request, response) => handle(request, response));
@@ -283,7 +285,7 @@ async function removeLeftovers(deps: Deps = realDeps): Promise<void> {
 
 function sandboxArgs(container: string): string[] {
   const env = Object.entries(config.env).flatMap(([name, value]) => ['--env', `${name}=${value}`]);
-  return ['--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...config.limits, '--workdir', WORK_DIR, ...env];
+  return ['--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...config.limits, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(PIDS_LIMIT), '--workdir', WORK_DIR, ...env];
 }
 
 function gitArchive(sha: string): Archive {
@@ -292,13 +294,23 @@ function gitArchive(sha: string): Archive {
 }
 
 // A shell as PID 1 ignores SIGTERM, so a phase past its deadline is removed rather than signalled.
-function runDocker(args: string[], { deadlineSeconds, container, input }: DockerOptions = {}): Promise<Exit> {
-  const child = spawn('docker', args, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+// A call without its own deadline is killed after timeoutMs and rejects.
+function runDocker(args: string[], { deadlineSeconds, container, input, timeoutMs = DEFAULT_DOCKER_TIMEOUT_MS }: DockerOptions = {}, spawnFn: typeof spawn = spawn): Promise<Exit> {
+  const child = spawnFn('docker', args, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   if (input && child.stdin) input.pipe(child.stdin);
-  const deadline = deadlineSeconds && container
-    ? setTimeout(() => void runDocker(['rm', '--force', container]), deadlineSeconds * MS_PER_SECOND)
-    : undefined;
-  return exitOf(child, [child.stdout, child.stderr]).finally(() => clearTimeout(deadline));
+  const exited = exitOf(child, [child.stdout, child.stderr]);
+  if (deadlineSeconds && container) {
+    const deadline = setTimeout(() => void runDocker(['rm', '--force', container]).catch(() => undefined), deadlineSeconds * MS_PER_SECOND);
+    return exited.finally(() => clearTimeout(deadline));
+  }
+  let limit: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<Exit>((_, reject) => {
+    limit = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`docker ${args.slice(0, args[0] === 'volume' ? 2 : 1).join(' ')} timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+  });
+  return Promise.race([exited, timedOut]).finally(() => clearTimeout(limit));
 }
 
 function exitOf(child: ChildProcess, outputs: (Readable | null)[]): Promise<Exit> {

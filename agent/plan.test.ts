@@ -7,6 +7,16 @@ test('dependenciesOf ignores an Objective sentence and reads none as empty', () 
   assert.deepEqual(dependenciesOf('Objective: it depends on the cache.'), []);
 });
 
+test('dependenciesOf keeps only the leading feature name of each entry', () => {
+  assert.deepEqual(dependenciesOf('**Depends on:** bound-docker-calls (both edit launcher/docker.ts; ordered to avoid conflicts)'), ['bound-docker-calls']);
+  assert.deepEqual(dependenciesOf('Depends on: a (reason), b'), ['a', 'b']);
+  assert.deepEqual(dependenciesOf('Depends on: `a`, `b`'), ['a', 'b']);
+  assert.deepEqual(dependenciesOf('Depends on: a - reason'), ['a']);
+  assert.deepEqual(dependenciesOf('Depends on: a: reason'), ['a']);
+  assert.deepEqual(dependenciesOf('**Depends on:** **None**'), []);
+  assert.deepEqual(dependenciesOf('Depends on: a, , (x)'), ['a']);
+});
+
 test('dependenciesOf reads plain, bold and list forms', () => {
   assert.deepEqual(dependenciesOf('**Depends on:** a, b'), ['a', 'b']);
   assert.deepEqual(dependenciesOf('**Depends on**: a, b'), ['a', 'b']);

@@ -1,5 +1,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type { spawn } from 'node:child_process';
 
 Object.assign(process.env, {
   FACTORY_NAME: 't',
@@ -11,7 +13,7 @@ Object.assign(process.env, {
   BUILD_COMMAND: 'true',
   RUN_COMMAND: 'true',
 });
-const { sandboxes, start, destroy: destroyWith } = (await import('./docker.ts')).testing;
+const { sandboxes, start, destroy: destroyWith, runDocker } = (await import('./docker.ts')).testing;
 
 type Exit = { code: number; output: string };
 const ok: Exit = { code: 0, output: '' };
@@ -160,6 +162,28 @@ test('the expiry timer retries a failed destroy until it succeeds', async () => 
   }
 });
 
+function hangingSpawn() {
+  const killed: string[] = [];
+  const child = Object.assign(new EventEmitter(), { stdout: null, stderr: null, stdin: null, kill: (signal: string) => killed.push(signal) });
+  return { killed, spawnFn: (() => child) as unknown as typeof spawn };
+}
+
+test('a docker call without its own deadline is killed and rejects naming the command once its deadline passes', async () => {
+  const { killed, spawnFn } = hangingSpawn();
+  const started = Date.now();
+  await assert.rejects(runDocker(['volume', 'create', 'v'], { timeoutMs: 20 }, spawnFn), /docker volume create timed out after 20 ms/);
+  assert.ok(Date.now() - started < 1_000);
+  assert.deepEqual(killed, ['SIGKILL']);
+});
+
+test('a docker call that finishes before its deadline resolves with its exit and is not killed', async () => {
+  const { killed, spawnFn } = hangingSpawn();
+  const result = runDocker(['run', 'x'], { timeoutMs: 1_000 }, spawnFn);
+  setImmediate(() => spawnFn('docker', []).emit('close', 0));
+  assert.deepEqual(await result, { code: 0, output: '' });
+  assert.deepEqual(killed, []);
+});
+
 const cacheMount = 't-npm-cache:/npm-cache';
 const isCacheCreate = (args: string[]) => args[0] === 'volume' && args[1] === 'create' && args.at(-1) === 't-npm-cache';
 
@@ -177,6 +201,19 @@ test('fetch and build containers mount the labelled npm cache, created before ei
   assert.ok(create >= 0 && create < calls.indexOf(fetch));
   assert.deepEqual(calls[create].slice(0, 4), ['volume', 'create', '--label', 'factory.local=t']);
   assert.ok(calls.filter(isCacheCreate).length >= 2);
+});
+
+test('build and app containers drop capabilities, forbid new privileges and limit processes', async () => {
+  stub((args) => (isAppRun(args) ? never() : undefined));
+  begin('5');
+  await until(() => calls.some(isAppRun));
+  const { PIDS_LIMIT } = await import('./docker.ts');
+  for (const args of [calls.find(isBuildRun) ?? [], calls.find(isAppRun) ?? []]) {
+    const at = (flag: string) => args[args.indexOf(flag) + 1];
+    assert.equal(at('--cap-drop'), 'ALL');
+    assert.equal(at('--security-opt'), 'no-new-privileges');
+    assert.equal(at('--pids-limit'), String(PIDS_LIMIT));
+  }
 });
 
 test('a failed cache volume create fails the sandbox naming the volume and starts no container', async () => {
