@@ -111,14 +111,14 @@ export function useFactoryIdentity(caller: string, options: Agent.Options = {}):
 }
 
 // Rejects with a 413 once the body is over MAX_BODY_BYTES: at once when Content-Length says so, else when the bytes received do.
-export function readBody(request: IncomingMessage): Promise<string> {
+export function readBody(request: IncomingMessage, limit = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolve, reject) => {
-    if (Number(request.headers['content-length']) > MAX_BODY_BYTES) return reject(new BodyTooLarge());
+    if (Number(request.headers['content-length']) > limit) return reject(new BodyTooLarge());
     const chunks: Buffer[] = [];
     let received = 0;
     const onData = (chunk: Buffer) => {
       received += chunk.length;
-      if (received > MAX_BODY_BYTES) {
+      if (received > limit) {
         request.off('data', onData);
         request.pause();
         chunks.length = 0;
@@ -133,10 +133,10 @@ export function readBody(request: IncomingMessage): Promise<string> {
 }
 
 // The body as a JSON object; anything else, an empty body included, is a BadRequest.
-export async function readJson<T extends object>(request: IncomingMessage): Promise<Partial<T>> {
+export async function readJson<T extends object>(request: IncomingMessage, limit = MAX_BODY_BYTES): Promise<Partial<T>> {
   let value: unknown;
   try {
-    value = JSON.parse(await readBody(request));
+    value = JSON.parse(await readBody(request, limit));
   } catch (error) {
     if (error instanceof SyntaxError) throw new BadRequest('request body is not valid JSON');
     throw error;

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
@@ -9,6 +9,9 @@ import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
 import { parsePlan, planSkeleton } from './plan.ts';
+import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
+import { briefFor, storePlan } from './brief.ts';
+import { waitingPlans } from './publish-brief.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 1_000;
@@ -37,7 +40,7 @@ type Checked = { passed: string } | { outcome: string } | { feedback: string };
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
 type Rework = { feedback: string; startFrom: string };
 type Merged = { lines: string[]; rework: Record<string, string>; integrated: string[]; head?: string };
-type Integration = { text: string; rework: Record<string, string> };
+type Integration = { text: string; rework: Record<string, string>; integrated?: boolean };
 export type Finding = Record<string, unknown> & { blocking: boolean };
 // Set on every delivered outcome: advisory, it never decides delivery.
 export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] } | { ran: false; error: string };
@@ -72,20 +75,15 @@ export function reviewLines(outcomes: Map<string, ReviewOutcome>): string[] {
   });
 }
 
-// The stored brief for a feature, or the error text naming the feature and the ones the plan does name.
-// A line `Shared skeleton: yes` in the brief is replaced by the plan's skeleton; a plan without one refuses the brief.
-export function briefFor(briefs: Map<string, string> | undefined, feature: string, skeleton?: string): { brief: string } | { error: string } {
-  const brief = briefs?.get(feature);
-  if (brief !== undefined) {
-    const lines = brief.split('\n');
-    const at = lines.findIndex((line) => line.trim().replace(/^- /, '').trim() === 'Shared skeleton: yes');
-    if (at < 0) return { brief };
-    if (skeleton === undefined) return { error: `The brief of ${feature} relies on the shared skeleton, but the plan has no Shared skeleton section; nothing was delivered.` };
-    lines[at] = skeleton;
-    return { brief: lines.join('\n') };
-  }
-  const known = briefs && briefs.size ? [...briefs.keys()].join(', ') : 'none (call plan_features first)';
-  return { error: `The plan does not name the feature ${feature}; nothing was delivered. Features in the plan: ${known}` };
+export type FinalDeps = { factory: Pick<Factory, 'integrate'>; reviews: Map<string, Promise<ReviewOutcome>>; reviewWaitMs?: number };
+
+// Merges what is left, has the judge check every feature on the final build, and collects the reviewers' findings. Throws on a factory failure.
+export async function runFinalIntegration(features: Delivered[], deps: FinalDeps): Promise<string> {
+  const integration = await deps.factory.integrate(features);
+  const outcomes = await collectReviews(deps.reviews, deps.reviewWaitMs ?? REVIEW_WAIT_MS);
+  deps.reviews.clear();
+  const lines = reviewLines(outcomes);
+  return lines.length ? `${integration.text}\n\nReviews (advisory):\n${lines.join('\n')}` : integration.text;
 }
 
 // `ask` is the call to the planner and the coders; a parameter so tests can replace it.
@@ -103,31 +101,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     if (!mine) reviews.set(run, (mine = new Map()));
     return mine;
   };
-  const plan = defineTool({
-    name: 'plan_features',
-    description: 'Send the specification to the planner. Returns the features in delivery order, each with its brief, '
-      + 'then the planner\'s assumptions and the features it found too large. Takes minutes.',
-    parameters: obj({ specification: str({ description: 'The specification from the operator, unchanged' }) }),
-    replay: 'safe',
-    execute: async ({ specification }, api) => {
-      const run = String(api.conversationId);
-      briefs.delete(run);
-      skeletons.delete(run);
-      await rm(planFile(run), { force: true });
-      try {
-        const text = await ask(peers.plannerUrl, `${api.taskId}-plan`, specification, 'plan');
-        briefs.set(run, parsePlan(text));
-        const skeleton = planSkeleton(text);
-        if (skeleton !== undefined) skeletons.set(run, skeleton);
-        await mkdir(join(dataDir, 'plans'), { recursive: true });
-        await writeFile(planFile(run), text);
-        return outcome(text);
-      } catch (error) {
-        report('planning failed', { error: String(error) });
-        return outcome(`The planner failed: ${error}`, true);
-      }
-    },
-  });
+  const plans = { briefs, skeletons, file: planFile };
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
@@ -152,27 +126,41 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       }
       const stored = briefFor(briefs.get(run), feature, skeletons.get(run));
       if ('error' in stored) return outcome(stored.error, true);
-      const { brief } = stored;
-      const factory = new Factory(peers, `${api.taskId}-${feature}`, report, ask);
+      const result = await deliverOne(run, String(api.taskId), feature, stored.brief);
+      return outcome(result.text, result.isError);
+    },
+  });
+  const deliverAll = defineTool({
+    name: 'deliver_plan',
+    description: 'Send the specification to the planner and deliver every feature of its plan: each feature starts once its brief is '
+      + 'complete and its dependencies are delivered and integrated, and independent features run in parallel. Returns one outcome per feature, '
+      + 'the branch and commit of each delivered feature, the features blocked by a dependency, then the planner\'s assumptions and too-large features. Takes minutes.',
+    parameters: obj({ specification: str({ description: 'The specification from the operator, unchanged' }) }),
+    replay: 'safe',
+    execute: async ({ specification }, api) => {
+      const run = String(api.conversationId);
+      const taskId = String(api.taskId);
+      briefs.delete(run);
+      skeletons.delete(run);
+      await rm(planFile(run), { force: true });
       try {
-        const delivery = await factory.deliver(feature, brief);
-        if (delivery.review) reviewsOf(run).set(feature, delivery.review);
-        report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
-        const integration = await integrateDelivery(factory, feature, delivery);
-        const rework = integration?.rework[feature];
-        if (!rework || !delivery.branch) return outcome(integration ? `${delivery.text}\n\nIntegration:\n${integration.text}` : delivery.text);
-        // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
-        report('integration rework', { feature, from: delivery.branch });
-        const reworker = new Factory(peers, `${api.taskId}-${feature}-rework`, report, ask);
-        const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
-        if (redelivery.review) reviewsOf(run).set(feature, redelivery.review);
-        report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
-        const reintegration = await integrateDelivery(reworker, feature, redelivery);
-        const first = `First integration:\n${integration.text}`;
-        return outcome(`${first}\n\nReworked: ${redelivery.text}${reintegration ? `\n\nIntegration:\n${reintegration.text}` : ''}`);
+        const request = `${specification}\n\nPlan id: ${run}`;
+        const text = await deliverPlan({
+          chunks: (async function* () {
+            yield await ask(peers.plannerUrl, `${taskId}-plan`, request, 'plan');
+          })(),
+          subscribe: (accept) => {
+            waitingPlans.set(run, accept);
+            return () => void (waitingPlans.get(run) === accept && waitingPlans.delete(run));
+          },
+          deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
+          store: (plan, ended) => storePlan(plans, run, plan, ended),
+          integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
+        });
+        return outcome(text);
       } catch (error) {
-        report('delivery failed', { feature, error: String(error) });
-        return outcome(`The factory failed, not the code: ${error}`, true);
+        report('planning failed', { error: String(error) });
+        return outcome(`The planner failed: ${error}`, true);
       }
     },
   });
@@ -192,25 +180,49 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     execute: async ({ features }, api) => {
       const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
-        const integration = await factory.integrate(features);
-        const mine = reviewsOf(String(api.conversationId));
-        const outcomes = await collectReviews(mine, reviewWaitMs);
-        mine.clear();
-        const lines = reviewLines(outcomes);
-        return outcome(lines.length ? `${integration.text}\n\nReviews (advisory):\n${lines.join('\n')}` : integration.text);
+        return outcome(await runFinalIntegration(features, { factory, reviews: reviewsOf(String(api.conversationId)), reviewWaitMs }));
       } catch (error) {
         report('integration failed', { error: String(error) });
         return outcome(`The factory failed, not the code: ${error}`, true);
       }
     },
   });
-  return defineExtension({ name: 'orchestrator', tools: [plan, deliver, integrate] });
+  return defineExtension({ name: 'orchestrator', tools: [deliverAll, deliver, integrate] });
+
+  // Delivers one brief and merges it onto integration, reworking a conflict once; never throws.
+  async function deliverOne(run: string, taskId: string, feature: string, brief: string): Promise<FeatureResult> {
+    const factory = new Factory(peers, `${taskId}-${feature}`, report, ask);
+    try {
+      const delivery = await factory.deliver(feature, brief);
+      if (delivery.review) reviewsOf(run).set(feature, delivery.review);
+      report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
+      const integration = await integrateDelivery(factory, feature, delivery);
+      const rework = integration?.rework[feature];
+      if (!rework || !delivery.branch) {
+        const text = integration ? `${delivery.text}\n\nIntegration:\n${integration.text}` : delivery.text;
+        return { text, isError: false, delivered: delivery.delivered, integrated: integration?.integrated ?? false, branch: delivery.branch, sha: delivery.sha };
+      }
+      // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
+      report('integration rework', { feature, from: delivery.branch });
+      const reworker = new Factory(peers, `${taskId}-${feature}-rework`, report, ask);
+      const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
+      if (redelivery.review) reviewsOf(run).set(feature, redelivery.review);
+      report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
+      const reintegration = await integrateDelivery(reworker, feature, redelivery);
+      const first = `First integration:\n${integration.text}`;
+      const text = `${first}\n\nReworked: ${redelivery.text}${reintegration ? `\n\nIntegration:\n${reintegration.text}` : ''}`;
+      return { text, isError: false, delivered: redelivery.delivered, integrated: reintegration?.integrated ?? false, branch: redelivery.branch, sha: redelivery.sha };
+    } catch (error) {
+      report('delivery failed', { feature, error: String(error) });
+      return { text: `The factory failed, not the code: ${error}`, isError: true, delivered: false, integrated: false };
+    }
+  }
 
   // Judging waits for integrate_features: the delivered branch was judged already, and a merge that changes it is rebuilt.
   async function integrateDelivery(factory: Factory, feature: string, delivery: Delivery): Promise<Integration | undefined> {
     if (!delivery.delivered || !delivery.branch || !delivery.sha) return undefined;
-    const { lines, rework } = await factory.merge([{ feature, branch: delivery.branch, sha: delivery.sha }]);
-    return { text: lines.join('\n'), rework };
+    const { lines, rework, integrated } = await factory.merge([{ feature, branch: delivery.branch, sha: delivery.sha }]);
+    return { text: lines.join('\n'), rework, integrated: integrated.includes(feature) };
   }
 }
 

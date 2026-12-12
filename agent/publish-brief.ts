@@ -1,0 +1,28 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { BadRequest, callerName, HTTP_FORBIDDEN, HTTP_NOT_FOUND, readJson, reply } from './service.ts';
+
+const HTTP_NO_CONTENT = 204;
+const HTTP_UNAUTHORIZED = 401;
+export const MAX_BRIEF_BODY_BYTES = 256 * 1024;
+const PLANNER = /^planner-\d+$/;
+
+// Receives a published section of the plan; one per `deliver_plan` that is waiting, keyed by its plan id (the run's conversation id).
+export type AcceptSection = (heading: string, text: string) => void;
+export const waitingPlans = new Map<string, AcceptSection>();
+
+// POST /plan/brief: a planner hands over one finished section of the plan being written.
+export async function publishBrief(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const caller = callerName(request);
+  if (caller === undefined) return reply(response, HTTP_UNAUTHORIZED, { error: 'caller not authenticated' });
+  if (!PLANNER.test(caller)) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
+  const body = await readJson<{ planId: unknown; heading: unknown; text: unknown }>(request, MAX_BRIEF_BODY_BYTES);
+  const { planId, heading, text } = body;
+  for (const [name, value] of Object.entries({ planId, heading, text })) {
+    if (typeof value !== 'string' || value.trim() === '') throw new BadRequest(`${name} must be a non-empty string`);
+  }
+  if (/[\r\n]/.test(heading as string)) throw new BadRequest('heading must be one line');
+  const accept = waitingPlans.get(planId as string);
+  if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
+  accept((heading as string).trim(), text as string);
+  response.writeHead(HTTP_NO_CONTENT).end();
+}

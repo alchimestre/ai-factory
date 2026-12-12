@@ -1,8 +1,9 @@
 const NOT_FEATURES = new Set(['assumptions', 'too large', 'shared skeleton']);
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const DEPENDS_ON = /^\s*(?:[-*]\s+)?(?:\*\*)?depends on(?:\*\*)?\s*:\s*(?:\*\*)?(.*)$/i;
 
 // The `## ` sections of a plan, in order, each with its trimmed body. A section runs from its heading to the next one; headings inside fenced code blocks do not count.
-function sections(plan: string): Array<[string, string]> {
+export function sections(plan: string): Array<[string, string]> {
   const found: Array<[string, string]> = [];
   let name: string | undefined;
   let body: string[] = [];
@@ -27,12 +28,34 @@ function sections(plan: string): Array<[string, string]> {
   return found;
 }
 
+// The sections of a plan that are complete. While the reply still streams (`ended` false), the last section may still grow.
+export function completeSections(plan: string, ended = true): Array<[string, string]> {
+  const all = sections(plan);
+  return ended ? all : all.slice(0, -1);
+}
+
 // Maps each feature of a plan to its brief.
-export function parsePlan(plan: string): Map<string, string> {
-  return new Map(sections(plan).filter(([name]) => !NOT_FEATURES.has(name.toLowerCase())));
+export function parsePlan(plan: string, ended = true): Map<string, string> {
+  return new Map(completeSections(plan, ended).filter(([name]) => !NOT_FEATURES.has(name.toLowerCase())));
 }
 
 // The body of the `## Shared skeleton` section, or undefined when the plan has none.
-export function planSkeleton(plan: string): string | undefined {
-  return sections(plan).find(([name]) => name.toLowerCase() === 'shared skeleton')?.[1];
+export function planSkeleton(plan: string, ended = true): string | undefined {
+  return completeSections(plan, ended).find(([name]) => name.toLowerCase() === 'shared skeleton')?.[1];
+}
+
+// The body of the named section (lower case), or undefined.
+export function planSection(plan: string, name: string): string | undefined {
+  return sections(plan).find(([heading]) => heading.toLowerCase() === name)?.[1];
+}
+
+// The feature names on a brief's `Depends on` line; `none` and a missing line name nothing.
+export function dependenciesOf(brief: string): string[] {
+  for (const line of brief.split(/\r?\n/)) {
+    const value = DEPENDS_ON.exec(line)?.[1];
+    if (value === undefined) continue;
+    const names = value.split(',').map((part) => part.trim().replace(/^`+|`+$/g, '').trim());
+    return names.filter((name) => name !== '' && name.toLowerCase() !== 'none');
+  }
+  return [];
 }

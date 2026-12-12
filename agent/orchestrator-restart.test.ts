@@ -33,7 +33,7 @@ function instance(dir: string, plans: (string | Error)[] = []) {
 
 test('a restarted instance delivers the stored brief with the skeleton inserted', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'restart-'));
-  await instance(dir, [PLAN]).call('plan_features', 'run', { specification: 's' });
+  await instance(dir, [PLAN]).call('deliver_plan', 'run', { specification: 's' });
   const restarted = instance(dir);
   await restarted.call('deliver_feature', 'run', { feature: 'alpha' });
   assert.equal(restarted.requests.length, 1);
@@ -45,15 +45,15 @@ test('a fresh instance without a plan file refuses delivery', async () => {
   const fresh = instance(dir);
   const result = await fresh.call('deliver_feature', 'run', { feature: 'alpha' });
   assert.equal(result.isError, true);
-  assert.match(result.output[0].text, /none \(call plan_features first\)/);
+  assert.match(result.output[0].text, /none \(no plan was stored; call deliver_plan first\)/);
   assert.deepEqual(fresh.requests, []);
 });
 
 test('a failed re-planning removes the old plan file, so a restart refuses delivery', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'restart-'));
   const first = instance(dir, [PLAN, new Error('down')]);
-  await first.call('plan_features', 'run', { specification: 's' });
-  await first.call('plan_features', 'run', { specification: 's' });
+  await first.call('deliver_plan', 'run', { specification: 's' });
+  await first.call('deliver_plan', 'run', { specification: 's' });
   const restarted = instance(dir);
   const result = await restarted.call('deliver_feature', 'run', { feature: 'beta' });
   assert.equal(result.isError, true);
@@ -63,8 +63,8 @@ test('a failed re-planning removes the old plan file, so a restart refuses deliv
 test('runs are stored apart, and an id with path characters stays inside the plans directory', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'restart-'));
   const planner = instance(dir, ['## alpha\nBrief one', '## alpha\nBrief two']);
-  await planner.call('plan_features', '../../x/..', { specification: 's' });
-  await planner.call('plan_features', 'a/b', { specification: 's' });
+  await planner.call('deliver_plan', '../../x/..', { specification: 's' });
+  await planner.call('deliver_plan', 'a/b', { specification: 's' });
   assert.deepEqual(await readdir(dir), ['plans']);
   assert.equal((await readdir(join(dir, 'plans'))).length, 2);
   const restarted = instance(dir);

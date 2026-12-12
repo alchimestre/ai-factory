@@ -49,7 +49,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
       port: 'a2a',
       prompts: true,
       env: [
-        value('CALLERS', 'operator'),
+        value('CALLERS', 'operator,planner'),
         coderUrls,
         value('PLANNER_URL', at.agentUrl('planner', 0)),
         value('REVIEWER_URL', at.agentUrl('reviewer', 0)),
@@ -62,7 +62,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         ...advisor,
       ],
     },
-    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), ...modelEnv(config, roles.planner)] },
+    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), value('ORCHESTRATOR_URL', at.agentUrl('orchestrator', 0)), ...modelEnv(config, roles.planner)] },
     { role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
     {
       role: 'judge',

@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parsePlan, planSkeleton } from './plan.ts';
+import { completeSections, dependenciesOf, parsePlan, planSkeleton } from './plan.ts';
+
+test('dependenciesOf ignores an Objective sentence and reads none as empty', () => {
+  assert.deepEqual(dependenciesOf('Objective: it depends on the cache.\nDepends on: none'), []);
+  assert.deepEqual(dependenciesOf('Objective: it depends on the cache.'), []);
+});
+
+test('dependenciesOf reads plain, bold and list forms', () => {
+  assert.deepEqual(dependenciesOf('**Depends on:** a, b'), ['a', 'b']);
+  assert.deepEqual(dependenciesOf('**Depends on**: a, b'), ['a', 'b']);
+  assert.deepEqual(dependenciesOf('- Depends on: a, b'), ['a', 'b']);
+  assert.deepEqual(dependenciesOf('* **Depends on:** a, b'), ['a', 'b']);
+  assert.deepEqual(dependenciesOf('Depends on: `a`, `b`'), ['a', 'b']);
+});
+
+test('completeSections drops the last section of a partial reply only', () => {
+  const full = '## a\nx\n\n## b\ny\n\n## c\nz\n';
+  const partial = '## a\nx\n\n## b\ny\n\n## c\nz';
+  assert.deepEqual(completeSections(partial, false).map(([name]) => name), ['a', 'b']);
+  assert.deepEqual(completeSections(full).map(([name]) => name), ['a', 'b', 'c']);
+});
 
 const PLAN = [
   'Intro text that is ignored.',

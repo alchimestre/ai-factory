@@ -10,6 +10,8 @@ import { advisorExtension, shouldUseAdvisor } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
 import { coderEnv, coderExtension } from './coder.ts';
 import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
+import { plannerExtension } from './planner.ts';
+import { publishBrief } from './publish-brief.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { CoderPool, codersOf, orchestratorExtension } from './orchestrator.ts';
@@ -38,6 +40,7 @@ useFactoryIdentity(podName);
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(',')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
+if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL')));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
 if (advisorModel && shouldUseAdvisor(role, advisorModel)) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
@@ -85,6 +88,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
     response.writeHead(HTTP_OK, { 'Content-Type': 'application/json' }).end(JSON.stringify(await harness.usage(context)));
     return;
   }
+  if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/brief') return publishBrief(request, response);
   if (await a2a(request, response)) return;
   response.writeHead(HTTP_NOT_FOUND).end();
 }

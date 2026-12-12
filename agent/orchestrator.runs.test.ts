@@ -16,7 +16,7 @@ function setup(plans: Record<string, string | Error>) {
   const requests: string[] = [];
   const ask = async (url: string, id: string, text: string) => {
     if (url === 'planner') {
-      const plan = plans[id.replace(/-plan$/, '')];
+      const plan = plans[id.replace(/-plan(-whole)?$/, '')];
       if (plan instanceof Error) throw plan;
       return plan;
     }
@@ -27,37 +27,48 @@ function setup(plans: Record<string, string | Error>) {
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
   const tool = (name: string) => extension.tools.find((candidate) => candidate.name === name)!;
   const call = (name: string, run: string, args: object) => tool(name).execute(args, { conversationId: run, taskId: `${run}` }, {});
-  return { requests, call };
+  // Plans through `deliver_plan`, which also delivers once; only the later requests matter.
+  const plan = async (run: string) => {
+    const result = await call('deliver_plan', run, { specification: 's' });
+    requests.length = 0;
+    return result;
+  };
+  // The first request the coder receives while delivering one feature of the run's stored plan.
+  const firstRequest = async (run: string, feature: string) => {
+    requests.length = 0;
+    await call('deliver_feature', run, { feature });
+    return requests[0];
+  };
+  return { requests, call, plan, firstRequest, tools: extension.tools.map((candidate) => candidate.name) };
 }
 
+test('the orchestrator has no plan_features tool', () => {
+  assert.ok(!setup({}).tools.includes('plan_features'));
+});
+
 test('two runs that plan the same feature each deliver their own brief, interleaved', async () => {
-  const { requests, call } = setup({ A: '## alpha\nBrief of A', B: '## alpha\nBrief of B' });
-  await call('plan_features', 'A', { specification: 's' });
-  await call('plan_features', 'B', { specification: 's' });
-  await call('deliver_feature', 'A', { feature: 'alpha' });
-  await call('deliver_feature', 'B', { feature: 'alpha' });
-  assert.equal(requests.length, 2);
-  assert.match(requests[0], /Brief of A/);
-  assert.match(requests[1], /Brief of B/);
+  const { plan, firstRequest } = setup({ A: '## alpha\nBrief of A', B: '## alpha\nBrief of B' });
+  await plan('A');
+  await plan('B');
+  assert.match(await firstRequest('A', 'alpha'), /Brief of A/);
+  assert.match(await firstRequest('B', 'alpha'), /Brief of B/);
 });
 
 test('a run that plans after another run finished delivers its own brief', async () => {
-  const { requests, call } = setup({ A: '## alpha\nBrief of A', B: '## alpha\nBrief of B' });
-  await call('plan_features', 'A', { specification: 's' });
-  await call('deliver_feature', 'A', { feature: 'alpha' });
-  await call('plan_features', 'B', { specification: 's' });
-  await call('deliver_feature', 'B', { feature: 'alpha' });
-  assert.match(requests[0], /Brief of A/);
-  assert.match(requests[1], /Brief of B/);
+  const { plan, firstRequest } = setup({ A: '## alpha\nBrief of A', B: '## alpha\nBrief of B' });
+  await plan('A');
+  assert.match(await firstRequest('A', 'alpha'), /Brief of A/);
+  await plan('B');
+  assert.match(await firstRequest('B', 'alpha'), /Brief of B/);
 });
 
 test('a run inserts its own skeleton in place of the marker line', async () => {
-  const { requests, call } = setup({
+  const { requests, call, plan } = setup({
     A: `## alpha\nObjective.\n- Shared skeleton: yes\n\n## Shared skeleton\n${SKELETON}`,
     B: '## alpha\nObjective.\n- Shared skeleton: yes\n\n## Shared skeleton\nOther skeleton',
   });
-  await call('plan_features', 'A', { specification: 's' });
-  await call('plan_features', 'B', { specification: 's' });
+  await plan('A');
+  await plan('B');
   await call('deliver_feature', 'A', { feature: 'alpha' });
   assert.ok(requests[0].includes(`Objective.\n${SKELETON}`));
   assert.ok(!requests[0].includes('Other skeleton'));
@@ -65,17 +76,17 @@ test('a run inserts its own skeleton in place of the marker line', async () => {
 });
 
 test('a feature only another run planned is unknown: an error and no delivery', async () => {
-  const { requests, call } = setup({ A: '## alpha\nBrief of A', B: '## beta\nBrief of B' });
-  await call('plan_features', 'A', { specification: 's' });
-  await call('plan_features', 'B', { specification: 's' });
+  const { requests, call, plan } = setup({ A: '## alpha\nBrief of A', B: '## beta\nBrief of B' });
+  await plan('A');
+  await plan('B');
   const result = await call('deliver_feature', 'B', { feature: 'alpha' });
   assert.equal(result.isError, true);
   assert.deepEqual(requests, []);
 });
 
 test('a marked brief in a plan without a skeleton is refused and nothing is delivered', async () => {
-  const { requests, call } = setup({ A: '## alpha\nShared skeleton: yes' });
-  await call('plan_features', 'A', { specification: 's' });
+  const { requests, call, plan } = setup({ A: '## alpha\nShared skeleton: yes' });
+  await plan('A');
   const result = await call('deliver_feature', 'A', { feature: 'alpha' });
   assert.equal(result.isError, true);
   assert.deepEqual(requests, []);
@@ -83,10 +94,10 @@ test('a marked brief in a plan without a skeleton is refused and nothing is deli
 
 test('a planner failure leaves the run with no plan, so the earlier plan is not delivered', async () => {
   const plans: Record<string, string | Error> = { A: '## alpha\nBrief of A' };
-  const { requests, call } = setup(plans);
-  await call('plan_features', 'A', { specification: 's' });
+  const { requests, call, plan } = setup(plans);
+  await plan('A');
   plans.A = new Error('planner down');
-  const failed = await call('plan_features', 'A', { specification: 's' });
+  const failed = await plan('A');
   assert.equal(failed.isError, true);
   const result = await call('deliver_feature', 'A', { feature: 'alpha' });
   assert.equal(result.isError, true);
