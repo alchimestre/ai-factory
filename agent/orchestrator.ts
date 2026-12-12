@@ -1,7 +1,7 @@
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { defineExtension, defineTool, hook, ToolTask, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, hook, ToolTask, type HookApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 import { agentOf, DATA_DIR } from './service.ts';
@@ -509,16 +509,13 @@ export class Factory {
 }
 
 
-type Part = { type?: string; text?: string };
-type Message = { role?: string; content?: string | Part[] };
-type EntriesApi = {
-  entries: (query: object, limit: number, cursor: unknown, context: unknown) => Promise<{ items: { kind?: string; model?: Message[] }[]; next?: unknown }>;
-};
+type EntriesApi = Pick<HookApi, 'entries'>;
+type EntriesContext = Parameters<HookApi['entries']>[3];
 
 const NO_SPECIFICATION = 'No specification found: the conversation has no user message to read it from.';
 
 // beforeTool hook: fills deliver_plan's `specification` from the conversation's first user message; other calls pass untouched.
-export async function fillSpecification(call: { name: string }, api: object, context: unknown): Promise<{ arguments: { specification: string } } | { block: string } | undefined> {
+export async function fillSpecification(call: { name: string }, api: EntriesApi, context: EntriesContext): Promise<{ arguments: { specification: string } } | { block: string } | undefined> {
   if (call.name !== 'deliver_plan') return undefined;
   const specification = await specificationOf(api, context);
   return specification === undefined ? { block: NO_SPECIFICATION } : { arguments: { specification } };
@@ -527,20 +524,18 @@ export async function fillSpecification(call: { name: string }, api: object, con
 const ENTRIES_PAGE = 50;
 
 // The text of the first user message among the run's entries, read through the pi-durable entries API.
-async function specificationOf(api: object, context: unknown): Promise<string | undefined> {
-  const { entries } = api as EntriesApi;
-  let cursor: unknown;
+async function specificationOf(api: EntriesApi, context: EntriesContext): Promise<string | undefined> {
+  let cursor: Parameters<HookApi['entries']>[2];
   do {
-    const page = await entries.call(api, { order: 'ascending' }, ENTRIES_PAGE, cursor, context);
-    if (!page?.items) break;
+    const page = await api.entries({ order: 'ascending' }, ENTRIES_PAGE, cursor, context);
     for (const entry of page.items) {
-      const user = entry.model?.find((message) => message?.role === 'user');
+      const user = entry.model?.find((message) => message.role === 'user');
       if (!user) continue;
       if (typeof user.content === 'string') return user.content;
-      return (user.content ?? []).filter((part) => part.type === 'text').map((part) => part.text ?? '').join('');
+      return user.content.filter((part) => part.type === 'text').map((part) => part.text).join('');
     }
     cursor = page.next;
-  } while (cursor !== undefined && cursor !== null);
+  } while (cursor !== undefined);
   return undefined;
 }
 

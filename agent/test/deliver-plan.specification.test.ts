@@ -18,7 +18,7 @@ async function hook(pages: Entry[][], name = 'deliver_plan') {
     return { items: pages[index] ?? [], next: index + 1 < pages.length ? index + 1 : undefined };
   };
   const context = { marker: 'context' };
-  const result = await fillSpecification({ name }, { entries }, context);
+  const result = await fillSpecification({ name }, { entries } as unknown as Parameters<typeof fillSpecification>[1], context as unknown as Parameters<typeof fillSpecification>[2]);
   return { result, queries, context };
 }
 
