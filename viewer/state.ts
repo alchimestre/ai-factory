@@ -34,6 +34,7 @@ export function applyLine(factory: FactoryActivity, pod: string, text: string): 
     factory.calls = factory.calls.filter((call) => call.id !== line.id);
     return undefined;
   }
+  if (line.event === 'started') dropCallsFrom(factory, pod);
   const ownModel = line.component === 'llm' && line.role === roleOf(pod);
   factory.activity[pod] = { text: described(line), time: line.time ?? '', model: ownModel ? line.model : factory.activity[pod]?.model };
   return { pod, ...connectionOf(pod, line) };

@@ -23,6 +23,13 @@ test('a restarted pod loses its open calls, other pods keep theirs', () => {
   assert.deepEqual(factory.calls.map((call) => call.id), ['b']);
 });
 
+test('a process that logs started again loses the calls its last run left open', () => {
+  const factory = empty();
+  applyLine(factory, 'orchestrator-0', line({ event: 'calling', id: 'a', to: 'reviewer-0', what: 'reviews' }));
+  applyLine(factory, 'orchestrator-0', line({ event: 'started' }));
+  assert.deepEqual(factory.calls, []);
+});
+
 test('lines flash the connection they show', () => {
   const factory = empty();
   assert.deepEqual(applyLine(factory, 'judge-0', line({ component: 'judge', event: 'verdict', caller: 'orchestrator-0', feature: 'greet' })), { pod: 'judge-0', from: 'orchestrator-0', to: 'judge-0' });
