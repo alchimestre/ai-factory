@@ -1,8 +1,10 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
-import { agentOf } from './service.ts';
+import { agentOf, DATA_DIR } from './service.ts';
 import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
@@ -87,7 +89,9 @@ export function briefFor(briefs: Map<string, string> | undefined, feature: strin
 }
 
 // `ask` is the call to the planner and the coders; a parameter so tests can replace it.
-export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS, ask: typeof askAgent = askAgent) {
+export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS, ask: typeof askAgent = askAgent, dataDir: string = DATA_DIR) {
+  // The planner's reply of each run, kept so a restarted process can still deliver the plan's briefs.
+  const planFile = (run: string) => join(dataDir, 'plans', `${encodeURIComponent(run)}.md`);
   // All state is per run, keyed by the run's conversation id.
   // Reviews run alongside integration; the run report waits for them.
   const reviews = new Map<string, Map<string, Promise<ReviewOutcome>>>();
@@ -109,11 +113,14 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       const run = String(api.conversationId);
       briefs.delete(run);
       skeletons.delete(run);
+      await rm(planFile(run), { force: true });
       try {
         const text = await ask(peers.plannerUrl, `${api.taskId}-plan`, specification, 'plan');
         briefs.set(run, parsePlan(text));
         const skeleton = planSkeleton(text);
         if (skeleton !== undefined) skeletons.set(run, skeleton);
+        await mkdir(join(dataDir, 'plans'), { recursive: true });
+        await writeFile(planFile(run), text);
         return outcome(text);
       } catch (error) {
         report('planning failed', { error: String(error) });
@@ -134,6 +141,15 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     execute: async ({ feature }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const run = String(api.conversationId);
+      if (!briefs.has(run)) {
+        const text = await readFile(planFile(run), 'utf8').catch(() => undefined);
+        const reloaded = text === undefined ? undefined : parsePlan(text);
+        if (text !== undefined && reloaded?.size) {
+          briefs.set(run, reloaded);
+          const skeleton = planSkeleton(text);
+          if (skeleton !== undefined) skeletons.set(run, skeleton);
+        }
+      }
       const stored = briefFor(briefs.get(run), feature, skeletons.get(run));
       if ('error' in stored) return outcome(stored.error, true);
       const { brief } = stored;
