@@ -1,8 +1,8 @@
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { arr, obj, str } from '@earendil-works/pi-schema';
+import { defineExtension, defineTool, hook, ToolTask, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 import { agentOf, DATA_DIR } from './service.ts';
 import { tracked } from './telemetry.ts';
@@ -135,9 +135,13 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     description: 'Send the specification to the planner and deliver every feature of its plan: each feature starts once its brief is '
       + 'complete and its dependencies are delivered and integrated, and independent features run in parallel. Returns one outcome per feature, '
       + 'the branch and commit of each delivered feature, the features blocked by a dependency, then the planner\'s assumptions and too-large features. Takes minutes.',
-    parameters: obj({ specification: str({ description: 'The specification from the operator, unchanged' }) }),
+    parameters: obj({
+      // Optional: validation runs before beforeTool, which fills it; a required field would reject the model's empty call.
+      specification: opt(str({ description: 'Filled in by the system from the first user message; leave it out.' })),
+    }),
     replay: 'safe',
     execute: async ({ specification }, api) => {
+      if (!specification) return outcome('No specification found: the conversation has no user message to read it from.', true);
       const run = String(api.conversationId);
       const taskId = String(api.taskId);
       briefs.delete(run);
@@ -187,7 +191,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       }
     },
   });
-  return defineExtension({ name: 'orchestrator', tools: [deliverAll, deliver, integrate] });
+  return defineExtension({ name: 'orchestrator', tools: [deliverAll, deliver, integrate], hooks: [hook(ToolTask, { beforeTool: fillSpecification })] });
 
   // Delivers one brief and merges it onto integration, reworking a conflict once; never throws.
   async function deliverOne(run: string, taskId: string, feature: string, brief: string): Promise<FeatureResult> {
@@ -504,6 +508,41 @@ export class Factory {
   }
 }
 
+
+type Part = { type?: string; text?: string };
+type Message = { role?: string; content?: string | Part[] };
+type EntriesApi = {
+  entries: (query: object, limit: number, cursor: unknown, context: unknown) => Promise<{ items: { kind?: string; model?: Message[] }[]; next?: unknown }>;
+};
+
+const NO_SPECIFICATION = 'No specification found: the conversation has no user message to read it from.';
+
+// beforeTool hook: fills deliver_plan's `specification` from the conversation's first user message; other calls pass untouched.
+export async function fillSpecification(call: { name: string }, api: object, context: unknown): Promise<{ arguments: { specification: string } } | { block: string } | undefined> {
+  if (call.name !== 'deliver_plan') return undefined;
+  const specification = await specificationOf(api, context);
+  return specification === undefined ? { block: NO_SPECIFICATION } : { arguments: { specification } };
+}
+
+const ENTRIES_PAGE = 50;
+
+// The text of the first user message among the run's entries, read through the pi-durable entries API.
+async function specificationOf(api: object, context: unknown): Promise<string | undefined> {
+  const { entries } = api as EntriesApi;
+  let cursor: unknown;
+  do {
+    const page = await entries.call(api, { order: 'ascending' }, ENTRIES_PAGE, cursor, context);
+    if (!page?.items) break;
+    for (const entry of page.items) {
+      const user = entry.model?.find((message) => message?.role === 'user');
+      if (!user) continue;
+      if (typeof user.content === 'string') return user.content;
+      return (user.content ?? []).filter((part) => part.type === 'text').map((part) => part.text ?? '').join('');
+    }
+    cursor = page.next;
+  } while (cursor !== undefined && cursor !== null);
+  return undefined;
+}
 
 // The JSON body of an error reply, so a caller reads its fields instead of its text; anything else has none.
 function parsedReply(text: string | undefined): object | undefined {

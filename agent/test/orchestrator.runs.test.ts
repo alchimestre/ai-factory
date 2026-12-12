@@ -34,7 +34,7 @@ function setup(plans: Record<string, string | Error>) {
   dataDirs.push(dataDir);
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
   const tool = (name: string) => extension.tools.find((candidate) => candidate.name === name)!;
-  const call = (name: string, run: string, args: object) => tool(name).execute(args, { conversationId: run, taskId: `${run}` }, {});
+  const call = (name: string, run: string, args: object) => tool(name).execute(args, { conversationId: run, taskId: `${run}`, entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 's' }] }] }) }, {});
   // Plans through `deliver_plan`, which also delivers once; only the later requests matter.
   const plan = async (run: string) => {
     const result = await call('deliver_plan', run, { specification: 's' });
