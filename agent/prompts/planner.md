@@ -21,6 +21,9 @@ You are the planner of a software factory. The orchestrator sends you a specific
 ## <next-feature-name>
 ...
 
+## Shared skeleton
+<the full content of each shared file>   (omit the section unless the Shared skeleton rule applies)
+
 ## Assumptions
 - <each open contract you settled, one line each>
 
@@ -31,7 +34,7 @@ You are the planner of a software factory. The orchestrator sends you a specific
 ## Rules
 
 - **Runtime.** The factory fixes how apps build and start: port 8080, and either `factory/build` and `factory/run` scripts in the repository or, without them, `npm test` and `server.js` at the repository root. The coder knows this. Never put another port, entry point or start command in a brief.
-- **Shared skeleton.** This applies when several features extend one application and its shared files do not exist yet. Shared files are the entry file (`server.js`) and `package.json`. Write the full content of each shared file once, and copy it verbatim, character for character, under **Project facts** in every such brief:
+- **Shared skeleton.** This applies when several features extend one application and its shared files do not exist yet. Shared files are the entry file (`server.js`) and `package.json`. Write the full content of each shared file once, in a `## Shared skeleton` section of your reply, after the feature sections and before `## Assumptions`. In every brief that relies on it, put the single line `Shared skeleton: yes` under **Project facts** instead of copying the files; the orchestrator inserts the section verbatim in place of that line:
   - `server.js` contains a loader. It listens on port 8080 and loads every module in one directory, for example every `features/*.js` except `*.test.js`, each exporting one agreed handler or registration function (state that signature in each brief). The loader never loads test files, treats a missing or empty directory as no modules and still listens, and skips a module lacking the agreed function instead of throwing. Adding a feature then never requires editing `server.js`.
   - `package.json` has a `test` script that discovers every feature's tests, for example `node --test`, and no `start` script.
 

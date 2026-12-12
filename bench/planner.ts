@@ -6,7 +6,7 @@ import { sendMessage } from '../agent/coder.ts';
 import { A2A_CONNECTION } from '../agent/service.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
-const PLAN_SECTIONS = new Set(['Assumptions', 'Too large']);
+const PLAN_SECTIONS = new Set(['Assumptions', 'Too large', 'Shared skeleton']);
 const BRIEF_PARTS = ['Objective', 'Interface', 'Acceptance criteria', 'Boundaries'];
 
 const expected = process.argv.slice(2);

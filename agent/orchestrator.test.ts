@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, test } from 'node:test';
 import { buildFeedback, CoderPool, codersOf, coderRequest, Factory } from './orchestrator.ts';
 
@@ -419,4 +421,51 @@ test('a failing delete at expiry is logged and the timeout error is still thrown
     /still building at its expiry/,
   );
   assert.equal(logs.find(({ event }) => event === 'sandbox destroy failed')?.fields.sandbox, 'sb-9');
+});
+
+// A real HTTP integrator: every merge succeeds with an unchanged tree; promotions answer with `promotionStatuses` in turn.
+async function withIntegrator(promotionStatuses: number[], run: (factory: Factory, promotions: () => number) => Promise<void>) {
+  let promoted = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/merges') return void res.end(JSON.stringify({ status: 'merged', candidate: NEW_SHA, sameTree: true }));
+      const status = promotionStatuses[Math.min(promoted++, promotionStatuses.length - 1)];
+      res.statusCode = status;
+      res.end(JSON.stringify(status === 200 ? { integration: NEW_SHA } : { error: 'integration moved' }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  try {
+    const integratorUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await run(new Factory({ coders: new CoderPool([]), ...NO_PEERS, integratorUrl }, 'run', () => {}), () => promoted);
+  } finally {
+    server.close();
+  }
+}
+
+const DELIVERED = { feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA };
+
+test('a promotion refused with 409 is merged again and then integrates', async () => {
+  await withIntegrator([409, 200], async (factory, promotions) => {
+    const merged = await factory.merge([DELIVERED]);
+    assert.deepEqual(merged.integrated, ['greet']);
+    assert.equal(promotions(), 2);
+  });
+});
+
+test('promotions always refused with 409 exhaust the merge attempts with the usual text', async () => {
+  await withIntegrator([409], async (factory, promotions) => {
+    const merged = await factory.merge([DELIVERED]);
+    assert.deepEqual(merged.integrated, []);
+    assert.match(merged.lines[0], /integration did not move after 3 merges: integration moved/);
+    assert.equal(promotions(), 3);
+  });
+});
+
+test('a promotion answered with 500 still throws', async () => {
+  await withIntegrator([500], async (factory) => {
+    await assert.rejects(factory.merge([DELIVERED]), /replied 500/);
+  });
 });

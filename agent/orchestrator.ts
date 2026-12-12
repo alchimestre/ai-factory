@@ -6,6 +6,7 @@ import { agentOf } from './service.ts';
 import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
 import type { Review } from './reviewer.ts';
+import { parsePlan, planSkeleton } from './plan.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 1_000;
@@ -69,9 +70,35 @@ export function reviewLines(outcomes: Map<string, ReviewOutcome>): string[] {
   });
 }
 
-export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS) {
+// The stored brief for a feature, or the error text naming the feature and the ones the plan does name.
+// A line `Shared skeleton: yes` in the brief is replaced by the plan's skeleton; a plan without one refuses the brief.
+export function briefFor(briefs: Map<string, string> | undefined, feature: string, skeleton?: string): { brief: string } | { error: string } {
+  const brief = briefs?.get(feature);
+  if (brief !== undefined) {
+    const lines = brief.split('\n');
+    const at = lines.findIndex((line) => line.trim().replace(/^- /, '').trim() === 'Shared skeleton: yes');
+    if (at < 0) return { brief };
+    if (skeleton === undefined) return { error: `The brief of ${feature} relies on the shared skeleton, but the plan has no Shared skeleton section; nothing was delivered.` };
+    lines[at] = skeleton;
+    return { brief: lines.join('\n') };
+  }
+  const known = briefs && briefs.size ? [...briefs.keys()].join(', ') : 'none (call plan_features first)';
+  return { error: `The plan does not name the feature ${feature}; nothing was delivered. Features in the plan: ${known}` };
+}
+
+// `ask` is the call to the planner and the coders; a parameter so tests can replace it.
+export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS, ask: typeof askAgent = askAgent) {
+  // All state is per run, keyed by the run's conversation id.
   // Reviews run alongside integration; the run report waits for them.
-  const reviews = new Map<string, Promise<ReviewOutcome>>();
+  const reviews = new Map<string, Map<string, Promise<ReviewOutcome>>>();
+  // The briefs and skeleton of each run's latest plan.
+  const briefs = new Map<string, Map<string, string>>();
+  const skeletons = new Map<string, string>();
+  const reviewsOf = (run: string) => {
+    let mine = reviews.get(run);
+    if (!mine) reviews.set(run, (mine = new Map()));
+    return mine;
+  };
   const plan = defineTool({
     name: 'plan_features',
     description: 'Send the specification to the planner. Returns the features in delivery order, each with its brief, '
@@ -79,8 +106,15 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     parameters: obj({ specification: str({ description: 'The specification from the operator, unchanged' }) }),
     replay: 'safe',
     execute: async ({ specification }, api) => {
+      const run = String(api.conversationId);
+      briefs.delete(run);
+      skeletons.delete(run);
       try {
-        return outcome(await askAgent(peers.plannerUrl, `${api.taskId}-plan`, specification, 'plan'));
+        const text = await ask(peers.plannerUrl, `${api.taskId}-plan`, specification, 'plan');
+        briefs.set(run, parsePlan(text));
+        const skeleton = planSkeleton(text);
+        if (skeleton !== undefined) skeletons.set(run, skeleton);
+        return outcome(text);
       } catch (error) {
         report('planning failed', { error: String(error) });
         return outcome(`The planner failed: ${error}`, true);
@@ -94,25 +128,28 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       + 'never send work back. They come with the result of integrate_features. A delivered feature is merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
-      feature: str({ description: 'Feature name from the specification: lowercase letters, digits and dashes' }),
-      brief: str({ description: 'The spec the coder works from: objective, interface, acceptance criteria, boundaries, project facts' }),
+      feature: str({ description: 'Feature name from the plan: lowercase letters, digits and dashes' }),
     }),
     replay: 'safe',
-    execute: async ({ feature, brief }, api) => {
+    execute: async ({ feature }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
-      const factory = new Factory(peers, `${api.taskId}-${feature}`, report);
+      const run = String(api.conversationId);
+      const stored = briefFor(briefs.get(run), feature, skeletons.get(run));
+      if ('error' in stored) return outcome(stored.error, true);
+      const { brief } = stored;
+      const factory = new Factory(peers, `${api.taskId}-${feature}`, report, ask);
       try {
         const delivery = await factory.deliver(feature, brief);
-        if (delivery.review) reviews.set(feature, delivery.review);
+        if (delivery.review) reviewsOf(run).set(feature, delivery.review);
         report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
         const integration = await integrateDelivery(factory, feature, delivery);
         const rework = integration?.rework[feature];
         if (!rework || !delivery.branch) return outcome(integration ? `${delivery.text}\n\nIntegration:\n${integration.text}` : delivery.text);
         // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
         report('integration rework', { feature, from: delivery.branch });
-        const reworker = new Factory(peers, `${api.taskId}-${feature}-rework`, report);
+        const reworker = new Factory(peers, `${api.taskId}-${feature}-rework`, report, ask);
         const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
-        if (redelivery.review) reviews.set(feature, redelivery.review);
+        if (redelivery.review) reviewsOf(run).set(feature, redelivery.review);
         report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
         const reintegration = await integrateDelivery(reworker, feature, redelivery);
         const first = `First integration:\n${integration.text}`;
@@ -140,8 +177,9 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
         const integration = await factory.integrate(features);
-        const outcomes = await collectReviews(reviews, reviewWaitMs);
-        reviews.clear();
+        const mine = reviewsOf(String(api.conversationId));
+        const outcomes = await collectReviews(mine, reviewWaitMs);
+        mine.clear();
         const lines = reviewLines(outcomes);
         return outcome(lines.length ? `${integration.text}\n\nReviews (advisory):\n${lines.join('\n')}` : integration.text);
       } catch (error) {
@@ -167,9 +205,10 @@ export class Factory {
   private readonly runId: string;
   private readonly report: Report;
   // The call to a coder; a field so tests can replace it.
-  private ask = askAgent;
+  private ask: typeof askAgent;
 
-  constructor(peers: Peers, runId: string, report: Report) {
+  constructor(peers: Peers, runId: string, report: Report, ask: typeof askAgent = askAgent) {
+    this.ask = ask;
     this.peers = peers;
     this.runId = runId;
     this.report = report;
@@ -322,12 +361,23 @@ export class Factory {
       // A merge that leaves the delivered tree unchanged was already built, tested and judged as the feature branch.
       const broken = merge.sameTree ? undefined : await this.buildFailure(delivered.feature, merge.candidate);
       if (broken) return { text: `merged with integration, it breaks the build:\n${broken}`, rework: `Merged with integration, your branch breaks the build. Call \`git_merge\` with integration and fix it.\n${broken}` };
-      const promotion = await this.call<{ integration?: string; error?: string }>(this.peers.integratorUrl, '/promotions', { method: 'POST', body: JSON.stringify({ candidate: merge.candidate }) });
+      const promotion = await this.promote(merge.candidate);
       this.report('promotion', { feature: delivered.feature, candidate: merge.candidate, ...promotion });
       if (promotion.integration) return { text: `integrated at ${promotion.integration}.`, integration: promotion.integration };
       refusal = promotion.error ?? 'no reason given';
     }
     return { text: `integration did not move after ${MERGE_ATTEMPTS} merges: ${refusal}` };
+  }
+
+  // A 409 is the integrator refusing a candidate integration moved past: its { error } body is an answer, not a failure.
+  private async promote(candidate: string): Promise<{ integration?: string; error?: string }> {
+    try {
+      return await this.call<{ integration?: string; error?: string }>(this.peers.integratorUrl, '/promotions', { method: 'POST', body: JSON.stringify({ candidate }) });
+    } catch (error) {
+      const { status, reply } = error as { status?: number; reply?: { error?: unknown } };
+      if (status !== 409 || typeof reply?.error !== 'string') throw error;
+      return { error: reply.error };
+    }
   }
 
   private async buildFailure(feature: string, candidate: string): Promise<string | undefined> {
@@ -413,7 +463,7 @@ export class Factory {
       const text = await response.text().catch(() => undefined);
       const body = text === undefined ? '<unreadable body>' : text.slice(0, 200);
       const failure = new Error(`${base + path} replied ${response.status}: ${body}`);
-      throw Object.assign(failure, { reply: parsedReply(text) });
+      throw Object.assign(failure, { reply: parsedReply(text), status: response.status });
     }
     return (await response.json()) as T;
   }
