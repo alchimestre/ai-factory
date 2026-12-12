@@ -64,27 +64,18 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     executionMode: 'sequential',
     execute: async ({ message }) => {
       const cwd = WORK_DIR;
-      return attempt(async () => {
-        await git(cwd, ['add', '--all']);
-        await git(cwd, ['commit', '--message', message]);
-        return `Committed ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
-      });
+      return attempt(() => commitAll((args) => git(cwd, args), message));
     },
   });
   const push = defineTool({
     name: 'git_push',
-    description: 'Push the current branch to the code repository and return the commit SHA.',
-    parameters: obj({}),
+    description: 'Push the current branch to the code repository and return the commit SHA. With `message`, first commit '
+      + 'every pending change like git_commit; that final push ends your run, so make it your last call, alone in its message. '
+      + 'Without `message` it only pushes, for an intermediate push other coders may merge, and the run goes on.',
+    parameters: obj({ message: opt(str({ description: '<type>: <what and why>; commits pending changes before the push' })) }),
     replay: 'safe',
     executionMode: 'sequential',
-    execute: async () => {
-      const cwd = WORK_DIR;
-      return attempt(async () => {
-        await git(cwd, ['push', 'origin', 'HEAD']);
-        const branch = await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        return `Pushed ${branch} at ${await git(cwd, ['rev-parse', 'HEAD'])}.`;
-      });
-    },
+    execute: async ({ message }) => pushBranch((args) => git(WORK_DIR, args), message),
   });
   const merge = defineTool({
     name: 'git_merge',
@@ -180,6 +171,24 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
   return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askPeer] });
+}
+
+async function commitAll(git: (args: string[]) => Promise<string>, message: string): Promise<string> {
+  await git(['add', '--all']);
+  await git(['commit', '--message', message]);
+  return `Committed ${await git(['rev-parse', '--short', 'HEAD'])}.`;
+}
+
+// Only the final push, the one with a commit message, ends the run; a failed commit or push never does.
+export async function pushBranch(git: (args: string[]) => Promise<string>, message?: string): Promise<ToolExecutionResult> {
+  const result = await attempt(async () => {
+    // A clean tree has nothing to commit; the push still goes ahead.
+    if (message !== undefined && (await git(['status', '--porcelain']))) await commitAll(git, message);
+    await git(['push', 'origin', 'HEAD']);
+    const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    return `Pushed ${branch} at ${await git(['rev-parse', 'HEAD'])}.`;
+  });
+  return result.isError || message === undefined ? result : { ...result, control: { terminate: true } };
 }
 
 // shortcut: when two coders hold the feature's branch (a handover), the one with the newest commit wins; ties pick either.
