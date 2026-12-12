@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog,
-  workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf,
+  workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, validateTag,
 } from './sandbox.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
 import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, required, tlsOptions } from '../agent/service.ts';
@@ -31,7 +31,7 @@ const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 type Kind = 'claim' | 'job' | 'pod' | 'service' | 'policy';
 type HttpError = Error & { status: number };
 interface KubeList { items: KubeObject[] }
-interface StartRequest { sha?: string; observer?: string }
+interface StartRequest { sha?: string; observer?: string; tag?: string }
 
 const config = {
   orchestrator: required('ORCHESTRATOR'),
@@ -93,11 +93,18 @@ async function handleControl(request: IncomingMessage, response: ServerResponse)
   }
 }
 
-async function start({ sha, observer }: StartRequest) {
+async function start({ sha, observer, tag }: StartRequest) {
   if (!sha || !SHA_PATTERN.test(sha)) throw httpError(HTTP_BAD_REQUEST, 'sha must be a full 40-character commit id');
   if (!observer || !config.observers.has(observer)) throw httpError(HTTP_BAD_REQUEST, `observer ${observer} is not allowed`);
+  if (tag !== undefined) {
+    try {
+      validateTag(tag);
+    } catch (error) {
+      throw httpError(HTTP_BAD_REQUEST, (error as Error).message);
+    }
+  }
   await requireSingleReplica(roleOf(observer));
-  const id = sandboxId(sha, observer);
+  const id = sandboxId(sha, observer, tag);
   const expiresAt = Date.now() + config.ttlSeconds * MS_PER_SECOND;
   await createOrKeep('claim', workClaim(id, sha, observer, expiresAt));
   log('sandbox requested', { id, sha, observer });

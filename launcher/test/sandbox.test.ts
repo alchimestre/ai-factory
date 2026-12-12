@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits } from '../sandbox.ts';
+import type { KubeObject, Sandbox, SandboxConfig } from '../sandbox.ts';
+
+const NOW = 1_000;
+const LATER = 2_000;
+const live = (fields: Partial<Sandbox>) => ({ expiresAt: LATER, ...fields });
+const object = (status: KubeObject['status']): KubeObject => ({ metadata: { name: 'x' }, status });
+
+test('phases advance only after the previous one succeeded', () => {
+  assert.equal(nextAction(live({}), NOW), 'fetch');
+  assert.equal(nextAction(live({ fetch: 'running' }), NOW), null);
+  assert.equal(nextAction(live({ fetch: 'failed' }), NOW), null);
+  assert.equal(nextAction(live({ fetch: 'succeeded' }), NOW), 'build');
+  assert.equal(nextAction(live({ fetch: 'succeeded', build: 'failed' }), NOW), null);
+  assert.equal(nextAction(live({ fetch: 'succeeded', build: 'succeeded' }), NOW), 'run');
+  assert.equal(nextAction(live({ fetch: 'succeeded', build: 'succeeded', run: 'ready' }), NOW), null);
+});
+
+test('expired or deleting sandboxes are destroyed whatever their phase', () => {
+  assert.equal(nextAction({ expiresAt: NOW, fetch: 'running' }, NOW), 'destroy');
+  assert.equal(nextAction(live({ deleting: true }), NOW), 'destroy');
+});
+
+test('status reports failure from any phase and readiness from the run pod', () => {
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'failed' }), 'failed');
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'succeeded', run: 'failed' }), 'failed');
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'succeeded', run: 'starting' }), 'starting');
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'succeeded', run: 'ready' }), 'ready');
+  assert.equal(sandboxStatus({ fetch: 'running' }), 'fetching');
+});
+
+test('job and pod states read Kubernetes conditions', () => {
+  assert.equal(jobState(object({ conditions: [{ type: 'Complete', status: 'True' }] })), 'succeeded');
+  assert.equal(jobState(object({ conditions: [{ type: 'Failed', status: 'True' }] })), 'failed');
+  assert.equal(jobState(object({})), 'running');
+  assert.equal(podState(object({ phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] })), 'ready');
+});
+
+test('a run phase that exits cleanly means the repository builds but serves nothing', () => {
+  assert.equal(podState(object({ phase: 'Succeeded' })), 'none');
+  assert.equal(podState(object({ phase: 'Failed' })), 'failed');
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'succeeded', run: 'none' }), 'built');
+});
+
+test('a failed phase is reported with its log', () => {
+  assert.equal(sandboxStatus({ fetch: 'succeeded', build: 'failed' }), 'failed');
+  const terminated = (message: string) => ({ state: { terminated: { message } } });
+  const build: KubeObject = { metadata: { name: 'b', labels: { phase: 'build' } }, status: { containerStatuses: [terminated('not ok 1 - greet')] } };
+  const run: KubeObject = { metadata: { name: 'r', labels: { phase: 'run' } }, status: { containerStatuses: [terminated('Error: Cannot find module')] } };
+  assert.equal(failureLog([build, run], { build: 'failed' }), 'not ok 1 - greet');
+  assert.equal(failureLog([build, run], { build: 'succeeded', run: 'failed' }), 'Error: Cannot find module');
+  assert.equal(failureLog([build, run], { build: 'succeeded', run: 'ready' }), undefined);
+});
+
+const SANDBOX_CONFIG: SandboxConfig = {
+  fetchImage: 'alpine:3.22',
+  buildImage: 'example.invalid/build:1',
+  buildCommand: 'make',
+  runCommand: 'exec ./app',
+  npmRegistry: 'https://registry.example.invalid/',
+};
+type PodManifest = { spec: { securityContext?: { runAsUser?: number }; template?: { spec: { securityContext?: { runAsUser?: number } } } } };
+
+test('fetch, build and run pods share one uid, so files fetch extracts stay writable by the build', () => {
+  const manifests = [fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG), buildJob('sb', SANDBOX_CONFIG), runPod('sb', SANDBOX_CONFIG)] as PodManifest[];
+  for (const manifest of manifests) assert.equal((manifest.spec.template?.spec ?? manifest.spec).securityContext?.runAsUser, SANDBOX_UID);
+});
+
+type Container = { image: string; env: { name: string; value: string }[]; resources: object };
+const containerOf = (manifest: object) => {
+  const { spec } = manifest as { spec: { containers?: Container[]; template?: { spec: { containers: Container[] } } } };
+  return (spec.template?.spec ?? spec).containers?.[0] as Container;
+};
+
+test('an extension\'s env, run image and resources reach the sandbox, and cannot replace the factory\'s own variables', () => {
+  const resources = { limits: { memory: '4Gi' } };
+  const config = { ...SANDBOX_CONFIG, runImage: 'example.invalid/run:1', resources, env: { GOFLAGS: '-mod=mod', PORT: '1' } };
+  const build = containerOf(buildJob('sb', config));
+  const run = containerOf(runPod('sb', config));
+  assert.equal(run.image, 'example.invalid/run:1');
+  assert.equal(build.image, 'example.invalid/build:1');
+  assert.deepEqual(run.resources, resources);
+  assert.equal(build.env.find((entry) => entry.name === 'GOFLAGS')?.value, '-mod=mod');
+  assert.equal(run.env.findLast((entry) => entry.name === 'PORT')?.value, '8080');
+  assert.equal(containerOf(runPod('sb', SANDBOX_CONFIG)).image, 'example.invalid/build:1');
+});
+
+test('local sandboxes take the pod limits in Docker units, and the pod defaults when unset', () => {
+  assert.deepEqual(dockerLimits({ limits: { cpu: '500m', memory: '512Mi' } }), ['--cpus', '0.5', '--memory', '512m']);
+  assert.deepEqual(dockerLimits({ limits: { cpu: '4', memory: '8Gi' } }), ['--cpus', '4', '--memory', '8g']);
+  assert.deepEqual(dockerLimits({}), ['--cpus', '2', '--memory', '2g']);
+});

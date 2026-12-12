@@ -9,7 +9,7 @@ import {
   callerName, createServer, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus,
+  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, validateTag,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { createTail } from './tail.ts';
@@ -73,8 +73,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   const [, collection, id] = new URL(request.url ?? '/', 'http://launcher').pathname.split('/');
   if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
   if (request.method === 'POST' && !id) {
-    const { sha, observer } = await readJson<{ sha: string; observer: string }>(request);
-    const [status, body] = start(sha, observer);
+    const { sha, observer, tag } = await readJson<{ sha: string; observer: string; tag?: string }>(request);
+    const [status, body] = start(sha, observer, realDeps, tag);
     return reply(response, status, body);
   }
   const sandbox = id ? sandboxes.get(id) : undefined;
@@ -91,10 +91,17 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   reply(response, HTTP_METHOD_NOT_ALLOWED, { error: 'method not allowed' });
 }
 
-function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps): [number, object] {
+function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps, tag?: string): [number, object] {
   if (!sha || !SHA_PATTERN.test(sha)) return [HTTP_BAD_REQUEST, { error: 'sha must be a full 40-character commit id' }];
   if (!observer || !config.observers.has(observer)) return [HTTP_BAD_REQUEST, { error: `observer ${observer} is not allowed` }];
-  const id = sandboxId(sha, observer);
+  if (tag !== undefined) {
+    try {
+      validateTag(tag);
+    } catch (error) {
+      return [HTTP_BAD_REQUEST, { error: (error as Error).message }];
+    }
+  }
+  const id = sandboxId(sha, observer, tag);
   const existing = sandboxes.get(id);
   if (existing) return [HTTP_CREATED, describe(existing)];
   const ttlMs = config.ttlSeconds * MS_PER_SECOND;

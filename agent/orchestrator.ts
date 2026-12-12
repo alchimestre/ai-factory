@@ -421,33 +421,40 @@ export class Factory {
   }
 
   // A judged app keeps the state its scenarios created, so each feature is judged on its own fresh sandbox.
+  // Each feature runs concurrently on its own tagged sandbox, so the sandboxes of one commit do not collide.
   private async judgeIntegration(features: string[], head: string): Promise<string[]> {
-    const lines = [`Integration at ${head}, judged:`];
-    for (const feature of features) {
-      const sandbox = await this.runSandbox(head);
-      this.report('sandbox', { feature: INTEGRATION, sha: head, status: sandbox.status, phases: sandbox.phases });
-      try {
-        if (sandbox.status === 'failed') return [`Integration at ${head} fails its build: ${buildFeedback(sandbox)}`];
-        if (sandbox.status === 'built') return [`Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.`];
-        if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
-        const verdict = await this.askJudge(feature, sandbox.address);
-        this.report('judged', { feature, sha: head, ...verdict });
-        lines.push(`- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.join('; ')}` : ''}`}`);
-      } finally {
-        await this.destroy(sandbox);
-      }
+    const settled = await Promise.allSettled(features.map((feature, index) => this.judgeOne(feature, head, integrationTag(index, feature))));
+    const failure = settled.find((result) => result.status === 'rejected');
+    if (failure) throw (failure as PromiseRejectedResult).reason;
+    const outcomes = settled.map((result) => (result as PromiseFulfilledResult<{ line?: string; stop?: string }>).value);
+    const stopped = outcomes.find((outcome) => outcome.stop);
+    if (stopped) return [stopped.stop as string];
+    return [`Integration at ${head}, judged:`, ...outcomes.map((outcome) => outcome.line as string)];
+  }
+
+  private async judgeOne(feature: string, head: string, tag: string): Promise<{ line?: string; stop?: string }> {
+    const sandbox = await this.runSandbox(head, tag);
+    this.report('sandbox', { feature: INTEGRATION, sha: head, status: sandbox.status, phases: sandbox.phases });
+    try {
+      if (sandbox.status === 'failed') return { stop: `Integration at ${head} fails its build: ${buildFeedback(sandbox)}` };
+      if (sandbox.status === 'built') return { stop: `Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.` };
+      if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
+      const verdict = await this.askJudge(feature, sandbox.address);
+      this.report('judged', { feature, sha: head, ...verdict });
+      return { line: `- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.join('; ')}` : ''}`}` };
+    } finally {
+      await this.destroy(sandbox);
     }
-    return lines;
   }
 
   // One tracked call for the whole wait: the polls beneath it would log a line each second.
-  private runSandbox(sha: string): Promise<Sandbox> {
-    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha));
+  private runSandbox(sha: string, tag?: string): Promise<Sandbox> {
+    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha, tag));
   }
 
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
-  private async polledSandbox(sha: string): Promise<Sandbox> {
-    const body = JSON.stringify({ sha, observer: this.peers.observer });
+  private async polledSandbox(sha: string, tag?: string): Promise<Sandbox> {
+    const body = JSON.stringify({ sha, observer: this.peers.observer, ...(tag && { tag }) });
     let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
       if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);
@@ -506,6 +513,17 @@ function parsedReply(text: string | undefined): object | undefined {
   } catch {
     return undefined;
   }
+}
+
+const MAX_TAG_LENGTH = 20;
+
+// A sandbox tag unique within one integration: the feature's index, then as much of its name as fits.
+export function integrationTag(index: number, feature: string): string {
+  const prefix = `f${index}`;
+  const slug = feature.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const room = MAX_TAG_LENGTH - prefix.length - 1;
+  const kept = slug.slice(0, Math.max(room, 0)).replace(/-+$/, '');
+  return kept ? `${prefix}-${kept}` : prefix;
 }
 
 export type Coder = { name: string; url: string };

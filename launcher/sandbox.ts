@@ -53,8 +53,18 @@ export interface KubeObject {
   status?: { phase?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
 }
 
-export function sandboxId(sha: string, observer: string): string {
-  return `sb-${sha.slice(0, SHA_PREFIX_LENGTH)}-${observer}`;
+const TAG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const MAX_TAG_LENGTH = 20;
+
+export function validateTag(tag: string): void {
+  if (typeof tag !== 'string' || tag.length < 1 || tag.length > MAX_TAG_LENGTH || !TAG_PATTERN.test(tag)) {
+    throw new Error(`invalid sandbox tag ${JSON.stringify(tag)}: use 1-${MAX_TAG_LENGTH} lowercase letters, digits and single dashes`);
+  }
+}
+
+export function sandboxId(sha: string, observer: string, tag?: string): string {
+  const base = `sb-${sha.slice(0, SHA_PREFIX_LENGTH)}-${observer}`;
+  return tag === undefined ? base : `${base}-${tag}`;
 }
 
 export function address(id: string, namespace: string): string {
