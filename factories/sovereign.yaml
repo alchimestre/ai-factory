@@ -9,15 +9,15 @@ providers:
   qwen:
     baseUrl: http://llama-proxy.default.svc:8090/v1
     models:
-      - {id: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", contextWindow: 131072, maxTokens: 32768, reasoning: true}
+      - {id: "qwen4-35b-a3b-custom-qwen4-35b-a3b-compact", contextWindow: 131072, maxTokens: 32768, reasoning: true}
 
 # No advisor: with one model it would only repeat the author's blind spots.
 roles:
-  orchestrator: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
-  planner: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
-  coder: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low", replicas: 3}
-  reviewer: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:medium"}
-  judge: {model: "qwen/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL:low"}
+  orchestrator: {model: "qwen/qwen4-35b-a3b-custom-qwen4-35b-a3b-compact:low"}
+  planner: {model: "qwen/qwen4-35b-a3b-custom-qwen4-35b-a3b-compact:low"}
+  coder: {model: "qwen/qwen4-35b-a3b-custom-qwen4-35b-a3b-compact:low", replicas: 3}
+  reviewer: {model: "qwen/qwen4-35b-a3b-custom-qwen4-35b-a3b-compact:medium"}
+  judge: {model: "qwen/qwen4-35b-a3b-custom-qwen4-35b-a3b-compact:low"}
 
 sandbox:
   egress: open
