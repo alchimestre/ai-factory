@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 925" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
+  <title>ai-factory: agents, services and the calls between them</title>
   <style>
     text { fill: #1f2328; }
     .muted { fill: #59636e; font-size: 11px; }

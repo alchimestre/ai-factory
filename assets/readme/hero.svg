@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="title">ai-factory</title>
+  <desc id="desc">A written specification goes to a planner; three coders build feature branches; each branch is built and tested in a sandbox, checked by a judge against hidden scenarios, and merged onto an always-green integration branch. Failed builds go back to the coder, up to 3 rounds.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/>
+    </marker>
+    <marker id="retry" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#a371f7"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="499" rx="24" fill="#0d1117" stroke="#30363d"/>
+
+  <g id="title-block">
+    <text x="56" y="70" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#9198a1">LLM software factory · Kubernetes or local Docker</text>
+    <text x="56" y="138" font-size="68" font-weight="700" fill="#f0f6fc">ai-factory</text>
+    <text x="56" y="184" font-size="26" fill="#c9d1d9">Written spec in. Planned, coded, tested and merged features out.</text>
+    <line x1="56" y1="218" x2="1144" y2="218" stroke="#30363d" stroke-width="1.5"/>
+  </g>
+
+  <g id="stage-labels" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" fill="#9198a1" text-anchor="middle">
+    <text x="100" y="258">spec</text>
+    <text x="270" y="258">planner</text>
+    <text x="470" y="258">coders</text>
+    <text x="670" y="258">sandbox</text>
+    <text x="860" y="258">judge</text>
+    <text x="1060" y="258">integration</text>
+  </g>
+
+  <g id="branches" fill="none" stroke-width="3">
+    <path d="M292,340 C340,340 350,296 400,296 L940,296 C990,296 1000,340 1034,340" stroke="#4493f8"/>
+    <path d="M292,340 L1034,340" stroke="#4493f8"/>
+    <path d="M292,340 C340,340 350,384 400,384 L940,384 C990,384 1000,340 1034,340" stroke="#4493f8"/>
+  </g>
+
+  <g id="spec">
+    <path d="M78,312 H112 L124,324 V368 H78 Z" fill="#151b23" stroke="#9198a1" stroke-width="2"/>
+    <path d="M112,312 V324 H124" fill="none" stroke="#9198a1" stroke-width="2"/>
+    <path d="M88,334 H114 M88,344 H114 M88,354 H106" stroke="#9198a1" stroke-width="2"/>
+    <line x1="130" y1="340" x2="240" y2="340" stroke="#9198a1" stroke-width="2" marker-end="url(#arrow)"/>
+  </g>
+
+  <circle id="planner" cx="270" cy="340" r="24" fill="#0c2d6b" stroke="#4493f8" stroke-width="3"/>
+
+  <g id="coders" fill="#0c2d6b" stroke="#4493f8" stroke-width="3">
+    <circle cx="470" cy="296" r="14"/>
+    <circle cx="470" cy="340" r="14"/>
+    <circle cx="470" cy="384" r="14"/>
+  </g>
+
+  <g id="sandboxes" fill="#151b23" stroke="#9198a1" stroke-width="2">
+    <rect x="648" y="281" width="44" height="30" rx="6"/>
+    <rect x="648" y="325" width="44" height="30" rx="6"/>
+    <rect x="648" y="369" width="44" height="30" rx="6"/>
+  </g>
+
+  <g id="retry-loop">
+    <path d="M660,401 C640,438 500,438 478,402" fill="none" stroke="#a371f7" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#retry)"/>
+    <text x="570" y="452" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#a371f7" text-anchor="middle">fail → coder, ≤ 3 rounds</text>
+  </g>
+
+  <g id="judge">
+    <g fill="#0f2d1a" stroke="#3fb950" stroke-width="3">
+      <circle cx="860" cy="296" r="14"/>
+      <circle cx="860" cy="340" r="14"/>
+      <circle cx="860" cy="384" r="14"/>
+    </g>
+    <path d="M853,296 L858,301 L867,291 M853,340 L858,345 L867,335 M853,384 L858,389 L867,379" fill="none" stroke="#3fb950" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="860" y="452" font-size="18" fill="#9198a1" text-anchor="middle">hidden scenarios</text>
+  </g>
+
+  <g id="integration">
+    <circle cx="1060" cy="340" r="26" fill="#3fb950"/>
+    <path d="M1048,340 L1056,348 L1072,331" fill="none" stroke="#0d1117" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1060" y="452" font-size="18" fill="#9198a1" text-anchor="middle">always green</text>
+  </g>
+</svg>
