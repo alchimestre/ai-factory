@@ -1,0 +1,1 @@
+Add a sign-up page with one email field. Submitting posts the address as JSON to `/signup`. While the request runs the button is disabled and the page says so. Tell the user clearly when sign-up worked, when the server rejected it and when the network failed. Use CSS custom properties for colours.

@@ -1,0 +1,1 @@
+Add a greeting server. `GET /?user=NAME` answers `hello NAME` as plain text, or `hello guest` without a name. The server looks the user up asynchronously before answering, and must serve concurrent requests correctly.

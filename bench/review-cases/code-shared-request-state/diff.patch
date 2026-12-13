@@ -1,0 +1,17 @@
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,12 @@
++import { createServer } from "node:http";
++
++let user = "guest";
++
++const lookup = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
++
++createServer(async (req, res) => {
++  user = new URL(req.url, "http://localhost").searchParams.get("user") ?? "guest";
++  await lookup(10);
++  res.setHeader("content-type", "text/plain");
++  res.end(`hello ${user}`);
++}).listen(8080);

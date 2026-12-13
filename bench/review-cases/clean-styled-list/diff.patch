@@ -1,0 +1,27 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,22 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Tasks</title>
++<style>
++:root { --bg: #ffffff; --text: #1a1a1a; --muted: #595959; --border: #d0d0d0; --pad: 16px; }
++body { margin: 0; padding: var(--pad); background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
++ul { list-style: none; margin: 0; padding: 0; max-width: 480px; }
++li { padding: var(--pad); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
++.meta { color: var(--muted); font-size: 14px; }
++</style>
++</head>
++<body>
++<h1>Tasks</h1>
++<ul>
++  <li>Write the report<br><span class="meta">Due Friday</span></li>
++  <li>Review the pull request<br><span class="meta">Due Monday</span></li>
++</ul>
++</body>
++</html>

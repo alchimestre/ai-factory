@@ -1,0 +1,1 @@
+{"type": "code", "file": "server.js", "line": 8, "defect": "The per-request user is stored in a module-level variable that is read after an await, so concurrent requests overwrite each other's value."}

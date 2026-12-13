@@ -1,0 +1,1 @@
+Protect the server with a bearer token read from the `API_KEY` environment variable. Requests without the right `Authorization: Bearer <key>` header get a 401 and the rejection is logged for operators.

@@ -1,0 +1,25 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,20 @@
++<!doctype html>
++<html lang="en">
++<head><meta charset="utf-8"><title>Delete</title></head>
++<body>
++<button id="open" type="button">Delete account</button>
++<div id="box" role="dialog" aria-modal="true" aria-labelledby="t" hidden>
++  <h2 id="t">Delete account?</h2>
++  <button id="close" type="button">Cancel</button>
++</div>
++<script>
++const box = document.getElementById("box");
++const open = document.getElementById("open");
++open.addEventListener("click", () => { box.hidden = false; });
++document.getElementById("close").addEventListener("click", () => {
++  box.hidden = true;
++  open.focus();
++});
++</script>
++</body>
++</html>

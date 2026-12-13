@@ -1,0 +1,21 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,16 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Order</title>
++<style>
++:root { --bg: #ffffff; --text: #1a1a1a; --border: #d0d0d0; --pad: 16px; }
++body { margin: 0; padding: var(--pad); background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
++.card { width: 480px; border: 1px solid var(--border); padding: var(--pad); }
++</style>
++</head>
++<body>
++<div class="card">Order summary: 3 items, total 42.00</div>
++</body>
++</html>

@@ -1,0 +1,22 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,17 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Status</title>
++<style>
++:root { --bg: #ffffff; --text: #1a1a1a; --muted: #c8c8c8; --pad: 16px; }
++body { margin: 0; padding: var(--pad); background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
++.hint { color: var(--muted); }
++</style>
++</head>
++<body>
++<h1>Status</h1>
++<p class="hint">Last checked two minutes ago.</p>
++</body>
++</html>

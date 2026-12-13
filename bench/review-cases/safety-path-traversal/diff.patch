@@ -1,0 +1,21 @@
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,16 @@
++import { createServer } from "node:http";
++import { readFile } from "node:fs/promises";
++import { join } from "node:path";
++
++const ROOT = join(import.meta.dirname, "public");
++
++createServer(async (req, res) => {
++  const name = decodeURIComponent(new URL(req.url, "http://localhost").pathname.slice(1));
++  try {
++    const data = await readFile(join(ROOT, name));
++    res.end(data);
++  } catch {
++    res.statusCode = 404;
++    res.end("not found");
++  }
++}).listen(8080);

@@ -1,0 +1,1 @@
+Add a "Delete account" button that opens a confirmation dialog with a Cancel button. The dialog must be usable with the keyboard alone: focus moves into it when it opens, Escape closes it, and focus returns to the button when it closes.

@@ -281,6 +281,8 @@ In Orca, `viewer/` is a plugin that adds Factory Viewer to the tab bar's + menu;
 | `FACTORY=<name> bench/planner.sh <results> <reps> <spec>...` | The deployed planner model on specs: time, cost, feature names and brief parts |
 | `bench/tool-calls.ts` | Tool-call accuracy on `bench/tool-cases.ts` |
 | `bench/score.ts`, `bench/score-orchestrator.ts` | Pass rate, rounds, time and cost from a results file |
+| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost) |
+| `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model |
 
 ## Develop
 

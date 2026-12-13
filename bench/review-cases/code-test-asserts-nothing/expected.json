@@ -1,0 +1,1 @@
+{"type": "code", "file": "slug.test.js", "line": 6, "defect": "The test calls slugify but never asserts on the result, so it passes whatever the function returns."}

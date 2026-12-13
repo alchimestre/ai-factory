@@ -1,0 +1,50 @@
+diff --git a/pages.js b/pages.js
+new file mode 100644
+--- /dev/null
++++ b/pages.js
+@@ -0,0 +1,6 @@
++export const PAGE_SIZE = 10;
++
++export function page(items, n) {
++  const start = (n - 1) * PAGE_SIZE;
++  return items.slice(start, start + PAGE_SIZE);
++}
+diff --git a/pages.test.js b/pages.test.js
+new file mode 100644
+--- /dev/null
++++ b/pages.test.js
+@@ -0,0 +1,13 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { page } from "./pages.js";
++
++const items = Array.from({ length: 25 }, (_, i) => i + 1);
++
++test("page 1 starts at the first item", () => {
++  assert.deepEqual(page(items, 1), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
++});
++
++test("last page holds the remainder", () => {
++  assert.deepEqual(page(items, 3), [21, 22, 23, 24, 25]);
++});
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,16 @@
++import { createServer } from "node:http";
++import { page } from "./pages.js";
++
++const items = Array.from({ length: 45 }, (_, i) => ({ id: i + 1 }));
++
++createServer((req, res) => {
++  const url = new URL(req.url, "http://localhost");
++  const n = Number(url.searchParams.get("page") ?? "1");
++  if (url.pathname !== "/api/items" || !Number.isInteger(n) || n < 1) {
++    res.statusCode = url.pathname === "/api/items" ? 400 : 404;
++    res.end();
++    return;
++  }
++  res.setHeader("content-type", "application/json");
++  res.end(JSON.stringify(page(items, n)));
++}).listen(8080);

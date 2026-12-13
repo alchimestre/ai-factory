@@ -1,0 +1,24 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,19 @@
++<!doctype html>
++<html lang="en">
++<head><meta charset="utf-8"><title>Notes</title></head>
++<body>
++<form id="f">
++  <label for="note">Note</label>
++  <input id="note" name="note" required>
++  <button type="submit">Save</button>
++  <p id="status" role="status"></p>
++</form>
++<script>
++document.getElementById("f").addEventListener("submit", async (e) => {
++  e.preventDefault();
++  const res = await fetch("/notes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: e.target.note.value }) });
++  if (!res.ok) document.getElementById("status").textContent = "Could not save the note.";
++});
++</script>
++</body>
++</html>

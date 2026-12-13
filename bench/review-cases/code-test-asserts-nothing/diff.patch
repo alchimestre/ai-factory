@@ -1,0 +1,24 @@
+diff --git a/slug.js b/slug.js
+new file mode 100644
+--- /dev/null
++++ b/slug.js
+@@ -0,0 +1,3 @@
++export function slugify(text) {
++  return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
++}
+diff --git a/slug.test.js b/slug.test.js
+new file mode 100644
+--- /dev/null
++++ b/slug.test.js
+@@ -0,0 +1,11 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { slugify } from "./slug.js";
++
++test("slugify lowercases and joins words with dashes", () => {
++  slugify("Hello World");
++});
++
++test("slugify trims dashes at the edges", () => {
++  assert.equal(slugify("  Hi! "), "hi");
++});

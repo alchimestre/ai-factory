@@ -1,0 +1,1 @@
+{"type": "safety", "file": "server.js", "line": 9, "defect": "The rejection log line prints the configured API_KEY and the client's credentials, leaking the secret into the logs."}

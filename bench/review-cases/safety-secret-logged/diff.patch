@@ -1,0 +1,20 @@
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,15 @@
++import { createServer } from "node:http";
++
++const API_KEY = process.env.API_KEY;
++if (!API_KEY) throw new Error("API_KEY is required");
++
++createServer((req, res) => {
++  const auth = req.headers.authorization ?? "";
++  if (auth !== `Bearer ${API_KEY}`) {
++    console.log(`rejected request, got "${auth}", expected "Bearer ${API_KEY}"`);
++    res.statusCode = 401;
++    res.end("unauthorized");
++    return;
++  }
++  res.end("ok");
++}).listen(8080);

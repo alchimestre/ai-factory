@@ -1,0 +1,47 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,42 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Sign up</title>
++<style>
++:root { --bg: #ffffff; --text: #1a1a1a; --error: #8a0020; --pad: 16px; }
++body { margin: 0; padding: var(--pad); background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
++input { max-width: 100%; }
++#out.error { color: var(--error); }
++</style>
++</head>
++<body>
++<form id="f">
++  <label for="email">Email</label>
++  <input id="email" name="email" type="email" required>
++  <button id="go" type="submit">Sign up</button>
++  <p id="out" role="status"></p>
++</form>
++<script>
++const out = document.getElementById("out");
++document.getElementById("f").addEventListener("submit", async (e) => {
++  e.preventDefault();
++  const go = document.getElementById("go");
++  go.disabled = true;
++  out.className = "";
++  out.textContent = "Signing up...";
++  try {
++    const res = await fetch("/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: e.target.email.value }) });
++    out.textContent = res.ok ? "Thanks, you are signed up." : "Sign up failed. Check the address and try again.";
++    if (!res.ok) out.className = "error";
++  } catch {
++    out.className = "error";
++    out.textContent = "Network error. Try again.";
++  } finally {
++    go.disabled = false;
++  }
++});
++</script>
++</body>
++</html>

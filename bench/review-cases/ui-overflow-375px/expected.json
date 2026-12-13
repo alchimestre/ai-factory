@@ -1,0 +1,1 @@
+{"type": "ui", "file": "index.html", "line": 10, "defect": "The .card has a fixed width of 480px with no max-width, so it overflows a 375px viewport and forces horizontal scrolling."}

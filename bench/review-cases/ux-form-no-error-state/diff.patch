@@ -1,0 +1,24 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,19 @@
++<!doctype html>
++<html lang="en">
++<head><meta charset="utf-8"><title>Sign up</title></head>
++<body>
++<form id="f">
++  <label for="email">Email</label>
++  <input id="email" name="email" type="email" required>
++  <button type="submit">Sign up</button>
++  <p id="status" role="status"></p>
++</form>
++<script>
++document.getElementById("f").addEventListener("submit", async (e) => {
++  e.preventDefault();
++  const res = await fetch("/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: e.target.email.value }) });
++  if (res.ok) document.getElementById("status").textContent = "Thanks, you are signed up.";
++});
++</script>
++</body>
++</html>

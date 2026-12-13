@@ -1,0 +1,1 @@
+Add `GET /api/items?page=N` that lists items ten per page as JSON. Pages are 1-based and a missing `page` means page 1. An invalid page number gets a 400, an unknown path a 404. Cover the paging logic with tests.

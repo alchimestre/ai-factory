@@ -1,0 +1,20 @@
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,15 @@
++import { createServer } from "node:http";
++
++const items = Array.from({ length: 45 }, (_, i) => ({ id: i + 1 }));
++const PAGE_SIZE = 10;
++
++export function page(n) {
++  const start = n * PAGE_SIZE;
++  return items.slice(start, start + PAGE_SIZE);
++}
++
++createServer((req, res) => {
++  const n = Number(new URL(req.url, "http://localhost").searchParams.get("page") ?? 1);
++  res.setHeader("content-type", "application/json");
++  res.end(JSON.stringify(page(n)));
++}).listen(8080);

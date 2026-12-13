@@ -1,0 +1,24 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,19 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Status</title>
++<style>
++:root { --bg: #ffffff; --text: #1a1a1a; --accent: #0b5cad; --danger: #b00020; --pad: 16px; }
++body { margin: 0; padding: var(--pad); background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
++a { color: var(--accent); }
++.alert { color: #b00020; }
++</style>
++</head>
++<body>
++<h1>Status</h1>
++<p class="alert">Service is degraded.</p>
++<a href="/log">View log</a>
++</body>
++</html>
