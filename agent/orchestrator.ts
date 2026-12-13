@@ -8,13 +8,13 @@ import { agentOf, DATA_DIR, MAX_BODY_BYTES } from './service.ts';
 import { type Evidence, fitEvidence } from './evidence.ts';
 import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
-import { isBlocking, type Review, type ReviewMerge } from './reviewer.ts';
+import { type Review, type ReviewMerge } from './reviewer.ts';
 import { parsePlan, planDesign, planSkeleton } from './plan.ts';
 import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
 
 import { briefFor, parsePages, parseReviews, storePlan } from './brief.ts';
 import { waitingPlans } from './publish-brief.ts';
-import { askPerson, humanTimeoutMs, type PersonAnswer } from './questions.ts';
+import { askPerson, humanTimeoutMs, type About, type PersonAnswer } from './questions.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 1_000;
@@ -44,8 +44,9 @@ type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: st
 type Report = (event: string, fields: object) => void;
 type Checked = { passed: string; evidence?: object } | { outcome: string } | { feedback: string } | { undecided: string[]; passedCount: number };
 // What the person is asked when the judge is unsure.
-export type PendingQuestion = { feature: string; commit: string; scenarios: string[] };
+export type PendingQuestion = About;
 function stopText(question: PendingQuestion): string {
+  if ('findings' in question) return `Stopped at ${question.commit} for a person: the reviews dispute: ${question.findings.join('; ')}.`;
   return `Stopped at ${question.commit} for a person: the judge could not decide on: ${question.scenarios.join('; ')}.`;
 }
 type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: string };
@@ -53,9 +54,9 @@ type Rework = { feedback: string; startFrom: string; round?: number };
 type Merged = { lines: string[]; rework: Record<string, string>; integrated: string[]; head?: string };
 type Integration = { text: string; rework: Record<string, string>; integrated?: boolean };
 export type Finding = Record<string, unknown> & { blocking: boolean };
-// Set on every delivered outcome; only in rule and judge mode did it decide delivery.
+// Set on every delivered outcome; only in judge mode did it decide delivery.
 export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] } | { ran: false; error: string };
-// `review` is the review of the delivered commit; it always resolves, and only in rule and judge mode was it waited on.
+// `review` is the review of the delivered commit; it always resolves, and only in judge mode was it waited on.
 type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome> };
 const MAX_REVIEW_ERROR_CHARS = 500;
 export const REVIEW_WAIT_MS = 600_000;
@@ -117,8 +118,8 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer reads the diff of the delivered commit. By default its findings are advisory: the outcome does not wait for them and they `
-      + 'never send work back. With review.merge rule or judge the outcome waits, and a review that does not approve sends the work back to the coder. Findings come with the result of integrate_features. A delivered feature is merged onto integration. Deliveries run in parallel on separate coders, which can ask '
+      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer reads the diff of the delivered commit. By default (review.merge judge) the outcome waits for it, and a review that does not `
+      + 'approve sends the work back to the coder; with review.merge advisory the outcome does not wait and findings never send work back. Findings come with the result of integrate_features. A delivered feature is merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the plan: lowercase letters, digits and dashes' }),
@@ -308,11 +309,20 @@ export class Factory {
         checked = { passed: `Delivered ${commit}: ${checked.passedCount} acceptance scenarios pass.` };
       }
       // Advisory: started, not awaited, so a review that rejects, throws or never settles cannot change the delivery.
-      const reviewing = new Promise<{ review?: ReviewOutcome; rework?: string }>((resolve) => resolve(this.review(work, sha, checked.passed, checked.evidence)));
+      const reviewing = new Promise<{ review?: ReviewOutcome; rework?: string; disputed?: string[] }>((resolve) => resolve(this.review(work, sha, checked.passed, checked.evidence)));
       const review = reviewing.then((reviewed) => reviewed.review ?? failedReview('the review returned no outcome'), failedReview);
       if ((this.peers.reviewMerge ?? 'advisory') !== 'advisory') {
-        const rework = (await reviewing.catch(() => ({ rework: undefined }))).rework;
-        if (rework !== undefined) {
+        const { rework, disputed } = await reviewing.catch(() => ({ rework: undefined, disputed: undefined }));
+        if (disputed) {
+          const question = { feature, commit: `${branch} at ${sha}`, findings: disputed };
+          const answer = await this.askPerson?.(question);
+          if (!answer) return { delivered: false, rounds: round, text: stopText(question), branch, sha };
+          this.report('person answered', { feature, round, sha, verdict: answer.verdict, kind: 'review' });
+          if (answer.verdict === 'fail') {
+            feedback = `${answer.note?.trim() || 'The person rejected the commit.'}\n\nDisputed findings:\n${disputed.map((finding) => `- ${finding}`).join('\n')}`;
+            continue;
+          }
+        } else if (rework !== undefined) {
           this.report('review sent back', { feature, round, sha });
           feedback = rework;
           continue;
@@ -412,8 +422,8 @@ export class Factory {
     }
   }
 
-  // Runs once the build and checks pass. A review that fails to run never blocks; `rework` is set only when rule or judge mode does not approve.
-  private async review(work: Work, sha: string, passed: string, evidence?: object): Promise<{ outcome: string; review: ReviewOutcome; rework?: string }> {
+  // Runs once the build and checks pass. A review that fails to run never blocks; `rework` is set only when judge mode does not approve.
+  private async review(work: Work, sha: string, passed: string, evidence?: object): Promise<{ outcome: string; review: ReviewOutcome; rework?: string; disputed?: string[] }> {
     try {
       return await this.askReview(work, sha, passed, evidence);
     } catch (error) {
@@ -423,7 +433,7 @@ export class Factory {
     }
   }
 
-  private async askReview(work: Work, sha: string, passed: string, evidence?: object): Promise<{ outcome: string; review: ReviewOutcome; rework?: string }> {
+  private async askReview(work: Work, sha: string, passed: string, evidence?: object): Promise<{ outcome: string; review: ReviewOutcome; rework?: string; disputed?: string[] }> {
     const request = { feature: work.feature, brief: work.brief, sha, types: parseReviews(work.brief) };
     const fitted = evidence && fitEvidence(evidence as Evidence, Buffer.byteLength(JSON.stringify(request)), MAX_BODY_BYTES);
     const body = JSON.stringify({ ...request, ...(fitted && { evidence: fitted }) });
@@ -437,11 +447,11 @@ export class Factory {
     const raw: unknown = review.findings;
     const items: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n').filter((line) => line.trim()).map((text) => ({ text })) : [];
     const mode = this.peers.reviewMerge ?? 'advisory';
-    const lines = items.map((item) => (item !== null && typeof item === 'object' && 'text' in item ? String(item.text) : typeof item === 'object' ? JSON.stringify(item) : String(item)));
-    const approved = mode === 'rule' ? !lines.some((line) => isBlocking(line, ['CRITICAL'])) : mode === 'judge' ? review.judged?.approved === true : review.approved;
+    const approved = mode === 'judge' ? review.judged?.approved === true : review.approved;
     let rework: string | undefined;
-    if (!approved && mode === 'rule') rework = lines.filter((line) => isBlocking(line)).join('\n') || lines.join('\n') || 'The review blocked and gave no findings.';
-    if (!approved && mode === 'judge') rework = typeof review.judged?.findings === 'string' && review.judged.findings.trim() ? review.judged.findings : 'The review judge did not approve and gave no findings.';
+    const judged = review.judged;
+    const disputed = mode === 'judge' && judged?.unsure === true && Array.isArray(judged.disputed) && judged.disputed.length > 0 && judged.disputed.every((line) => typeof line === 'string') ? judged.disputed : undefined;
+    if (!approved && mode === 'judge' && !disputed) rework = typeof review.judged?.findings === 'string' && review.judged.findings.trim() ? review.judged.findings : 'The review judge did not approve and gave no findings.';
     const marker = items.some((item) => item !== null && typeof item === 'object' && 'blocking' in item) ? 'advisoryBlocking' : 'blocking';
     const findings = items.map((item) => ({ ...(item !== null && typeof item === 'object' ? item : { text: String(item) }), [marker]: !approved })) as Finding[];
     const shown = typeof raw === 'string' ? raw : JSON.stringify(raw ?? []);
@@ -452,7 +462,7 @@ export class Factory {
     });
     const detail = perType.length ? `\nBy type:\n${perType.join('\n')}` : '';
     const outcome = `${passed}\nCode review (${mode}) ${verdict}. Its findings:\n${shown}${detail}`;
-    return { outcome, review: { ran: true, approved, findings }, ...(rework !== undefined && { rework }) };
+    return { outcome, review: { ran: true, approved, findings }, ...(rework !== undefined && { rework }), ...(disputed && { disputed }) };
   }
 
   async integrate(features: Delivered[]): Promise<Integration> {

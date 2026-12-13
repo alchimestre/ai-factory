@@ -5,7 +5,7 @@ export const MAX_NOTE_CHARS = 2000;
 export const MAX_ATTEMPTS = 3;
 export const POLL_MS = 2000;
 
-export type Question = { id: string; feature: string; commit: string; scenarios: string[]; asked: string };
+export type Question = { id: string; kind?: 'judge' | 'review'; feature: string; commit: string; scenarios?: string[]; findings?: string[]; asked: string };
 export type Answer = { verdict: 'pass' | 'fail'; note?: string };
 
 // `pass`, `fail` or `fail <note>`, in any case; null for anything else, a note over 2000 characters included.
@@ -61,8 +61,13 @@ export async function answerQuestions(options: PollOptions): Promise<void> {
   }
 
   async function prompt(question: Question): Promise<Answer | undefined> {
-    print(`\nThe judge is unsure about ${question.feature} at ${question.commit}. Scenarios:`);
-    for (const scenario of question.scenarios) print(`  - ${scenario}`);
+    if (question.kind === 'review') {
+      print(`\nThe reviews dispute ${question.feature} at ${question.commit} (review question). Disputed findings:`);
+      for (const finding of question.findings ?? []) print(`  - ${finding}`);
+    } else {
+      print(`\nThe judge is unsure about ${question.feature} at ${question.commit} (judge question). Scenarios:`);
+      for (const scenario of question.scenarios ?? []) print(`  - ${scenario}`);
+    }
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       const line = await ask('Verdict (pass | fail [note]): ', signal).catch(() => undefined);
       if (line === undefined) return undefined;

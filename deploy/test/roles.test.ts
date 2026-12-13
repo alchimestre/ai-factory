@@ -62,8 +62,17 @@ const addresses = { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandbox
 
 const envOf = (configured: FactoryConfig, role: string) => agentSpecs(configured, addresses).find((spec) => spec.role === role)?.env ?? [];
 
-test('without review.merge no review env is set, so reviews stay advisory', () => {
-  for (const role of ['orchestrator', 'reviewer']) assert.ok(!envNames(role).some((name) => name.startsWith('REVIEW_M') || name === 'REVIEW_JUDGE_MODEL'));
+test('without review.merge the orchestrator and reviewer get REVIEW_MERGE judge', () => {
+  for (const role of ['orchestrator', 'reviewer']) assert.deepEqual(envOf(config, role).filter((entry) => entry.name === 'REVIEW_MERGE'), [{ name: 'REVIEW_MERGE', value: 'judge' }]);
+  assert.ok(!envNames('reviewer').includes('REVIEW_JUDGE_MODEL'));
+});
+
+test('review.merge advisory is kept', () => {
+  assert.deepEqual(envOf({ ...config, review: { merge: 'advisory' } }, 'orchestrator').filter((entry) => entry.name === 'REVIEW_MERGE'), [{ name: 'REVIEW_MERGE', value: 'advisory' }]);
+});
+
+test('review.merge rule is refused naming the value', () => {
+  assert.throws(() => agentSpecs({ ...config, review: { merge: 'rule' } }, addresses), /unsupported value "rule"/);
 });
 
 test('review.merge and review.judgeModel reach the reviewer, and the merge mode the orchestrator', () => {
@@ -81,7 +90,7 @@ test('humanTimeoutSeconds reaches the orchestrator as HUMAN_TIMEOUT_SECONDS, and
 });
 
 test('an unknown review.merge is rejected naming the value', () => {
-  assert.throws(() => agentSpecs({ ...config, review: { merge: 'strict' } }, addresses), /strict/);
+  assert.throws(() => agentSpecs({ ...config, review: { merge: 'foo' } }, addresses), /foo/);
 });
 
 test('a factory without roles.designer has no designer role', () => {

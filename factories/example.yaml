@@ -22,8 +22,8 @@ roles:
   #   model: "typesafe/jev-latest"
   #   confidenceFloor: 0.7
 
-# review: # how reviews affect delivery; without it they are advisory
-#   merge: advisory # advisory: findings never block; rule: a CRITICAL finding sends the feature back; judge: a review judge model decides
+# review: # how reviews affect delivery; without it a review judge decides
+#   merge: judge # judge (default): a review judge model decides; advisory: findings never block
 #   judgeModel: "anthropic/claude-opus-5-5:low" # for merge: judge; defaults to the reviewer's model
 
 sandbox:

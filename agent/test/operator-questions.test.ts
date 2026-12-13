@@ -51,6 +51,14 @@ test('a question is printed with its feature, commit and scenarios, and the answ
   for (const part of ['cart', 'abc123', 'adds an item', 'removes it']) assert.match(text, new RegExp(part));
 });
 
+test('a review question is printed with its kind and each finding', async () => {
+  const review: Question = { id: 'd'.repeat(16), kind: 'review', feature: 'cart', commit: 'abc123', findings: ['CRITICAL: a.ts:1 x', 'CRITICAL: b.ts:2 y'], asked: '2024-01-01T00:00:00.000Z' };
+  const { run, printed } = setup([review], ['pass']);
+  await run();
+  const text = printed.join('\n');
+  for (const part of ['review', 'CRITICAL: a.ts:1 x', 'CRITICAL: b.ts:2 y']) assert.ok(text.includes(part), part);
+});
+
 test('three invalid lines skip the question without posting', async () => {
   const { run, posts, printed } = setup([question('b'.repeat(16))], ['', 'maybe', 'x', 'pass']);
   await run();

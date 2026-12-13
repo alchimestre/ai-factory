@@ -11,7 +11,10 @@ const DEFAULT_HUMAN_TIMEOUT_SECONDS = 600;
 // The largest delay setTimeout honours; a larger one fires at once.
 const MAX_TIMER_MS = 2_147_483_647;
 
-export type Question = { id: string; feature: string; commit: string; scenarios: string[]; asked: string };
+// A judge question lists the scenarios the judge could not decide; a review question lists the disputed CRITICAL findings.
+export type Question = { id: string; asked: string; feature: string; commit: string }
+  & ({ kind: 'judge'; scenarios: string[] } | { kind: 'review'; findings: string[] });
+export type About = { feature: string; commit: string } & ({ scenarios: string[] } | { findings: string[] });
 export type PersonAnswer = { verdict: 'pass' | 'fail'; note?: string };
 type Open = { question: Question; settle: (answer: PersonAnswer | undefined) => void };
 
@@ -26,7 +29,7 @@ export function humanTimeoutMs(value: string | undefined = process.env.HUMAN_TIM
 
 // Opens a question and waits for the person's answer. Resolves undefined at once when the timeout is 0 or 50 questions are
 // open, and when the timeout passes unanswered, closing the question.
-export function askPerson(about: { feature: string; commit: string; scenarios: string[] }, timeoutMs: number): Promise<PersonAnswer | undefined> {
+export function askPerson(about: About, timeoutMs: number): Promise<PersonAnswer | undefined> {
   if (timeoutMs <= 0 || open.size >= MAX_OPEN_QUESTIONS) return Promise.resolve(undefined);
   const id = randomBytes(8).toString('hex');
   return new Promise((resolve) => {
@@ -36,7 +39,12 @@ export function askPerson(about: { feature: string; commit: string; scenarios: s
       open.delete(id);
       resolve(answer);
     };
-    open.set(id, { question: { id, ...about, scenarios: [...about.scenarios], asked: new Date().toISOString() }, settle });
+    const { feature, commit } = about;
+    const asked = new Date().toISOString();
+    const question: Question = 'findings' in about
+      ? { id, kind: 'review', feature, commit, findings: [...about.findings], asked }
+      : { id, kind: 'judge', feature, commit, scenarios: [...about.scenarios], asked };
+    open.set(id, { question, settle });
   });
 }
 

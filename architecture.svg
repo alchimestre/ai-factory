@@ -98,7 +98,7 @@
   <text x="500" y="461" text-anchor="middle" class="muted">Sonnet · medium · 4 types</text>
   <rect x="440" y="466" width="120" height="16" rx="4" class="llm"/>
   <text x="500" y="478" text-anchor="middle" class="muted">review-judge</text>
-  <path d="M460,430 L460,322" class="call" marker-end="url(#c)"/><text x="468" y="350" class="edge">rule | judge</text>
+  <path d="M460,430 L460,322" class="call" marker-end="url(#c)"/><text x="468" y="350" class="edge">judge</text>
 
   <rect x="620" y="430" width="160" height="56" rx="8" class="box"/>
   <text x="700" y="455" text-anchor="middle" font-weight="600">Integrator</text>
@@ -108,7 +108,7 @@
   <path d="M340,486 L340,520 L900,520 L900,486" class="line" marker-end="url(#a)"/>
   <path d="M540,486 L540,520" class="line"/>
   <text x="550" y="536" class="edge">judge reads scenarios, reviewer reads each delivered diff</text>
-  <text x="550" y="552" class="edge">advisory findings return with the final integration result; rule and judge send the feature back</text>
+  <text x="550" y="552" class="edge">advisory findings return with the final integration result; judge sends the feature back</text>
 
   <rect x="20" y="560" width="160" height="56" rx="8" class="box"/>
   <text x="100" y="585" text-anchor="middle" font-weight="600">Sandbox</text>

@@ -13,7 +13,7 @@ export type FactoryConfig = {
   providers?: Record<string, { baseUrl: string; models: CustomModel[] }>;
   // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
   extensions?: string[];
-  // `merge`: how reviews affect delivery: advisory (default), rule or judge. `judgeModel`: the review judge's model; defaults to the reviewer's.
+  // `merge`: how reviews affect delivery: advisory or judge (default). `judgeModel`: the review judge's model; defaults to the reviewer's.
   review?: { merge?: string; judgeModel?: string };
   humanTimeoutSeconds?: number;
   sandbox: Partial<SandboxSettings>;
@@ -49,7 +49,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const coderUrls = value('CODER_URLS', Array.from({ length: replicasOf(roles.coder) }, (_, index) => at.agentUrl('coder', index)).join(','));
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
   const merge = reviewMergeOf(config);
-  const mergeEnv = merge ? [value('REVIEW_MERGE', merge)] : [];
+  const mergeEnv = [value('REVIEW_MERGE', merge)];
   const judgeModel = config.review?.judgeModel;
   const judgeEnv = judgeModel ? [value('REVIEW_JUDGE_MODEL', judgeModel), ...keyEnv(config, { model: judgeModel })] : [];
   const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(config, roles.advisor)] : [];
@@ -122,13 +122,13 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
   return env;
 }
 
-const REVIEW_MERGE_NAMES = ['advisory', 'rule', 'judge'];
+const REVIEW_MERGE_NAMES = ['advisory', 'judge'];
 
-// review.merge as written, or undefined when the factory leaves it out; an unknown value is refused.
-export function reviewMergeOf(config: FactoryConfig): string | undefined {
+// review.merge, judge when the factory leaves it out; any other value is refused.
+export function reviewMergeOf(config: FactoryConfig): string {
   const merge = config.review?.merge;
-  if (merge === undefined) return undefined;
-  if (!REVIEW_MERGE_NAMES.includes(merge)) throw new Error(`review.merge has unknown value ${JSON.stringify(merge)}; expected one of: ${REVIEW_MERGE_NAMES.join(', ')}`);
+  if (merge === undefined) return 'judge';
+  if (!REVIEW_MERGE_NAMES.includes(merge)) throw new Error(`review.merge: unsupported value ${JSON.stringify(merge)} (expected advisory or judge)`);
   return merge;
 }
 

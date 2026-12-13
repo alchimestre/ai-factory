@@ -22,9 +22,8 @@ const REPO_ROOT = new URL('..', import.meta.url);
 const PROMPT_DIR = new URL('agent/prompts/', REPO_ROOT);
 const MAX_IN_FLIGHT = 8;
 const LINE_TOLERANCE = 3;
-const USAGE = 'usage: node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge rule|judge] [--judge-model <provider/model[:thinking]>]';
-const MERGES = ['rule', 'judge'] as const;
-export type Merge = typeof MERGES[number];
+const USAGE = 'usage: node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge judge] [--judge-model <provider/model[:thinking]>]';
+export type Merge = 'judge';
 
 // A finding line that blocks: it starts (after list or emphasis marks) with CRITICAL or REQUIRED.
 const BLOCKING_LINE = /^[\s*\-\d.)#`]*(CRITICAL|REQUIRED)\b/;
@@ -40,13 +39,10 @@ export function findingNames(findings: string[], file: string, line: number, blo
     && [...finding.matchAll(location)].some((match) => Math.abs(Number(match[1]) - line) <= LINE_TOLERANCE));
 }
 
-// The lines a merge mode treats as blocking: rule has CRITICAL lines of the type reviews, judge has CRITICAL and REQUIRED lines of the judge.
-const CRITICAL_LINE = /^[\s*\-\d.)#`]*CRITICAL\b/;
-
 // A defect case is caught when the merged verdict blocks and a blocking line names the expected file within 3 lines of the expected line.
-export function isMergeCaught(expected: Expected, merge: Merge, blocked: boolean, lines: string[]): boolean {
+export function isMergeCaught(expected: Expected, blocked: boolean, lines: string[]): boolean {
   if (expected.type === null || !blocked) return false;
-  return findingNames(lines, expected.file, expected.line, merge === 'rule' ? CRITICAL_LINE : BLOCKING_LINE);
+  return findingNames(lines, expected.file, expected.line);
 }
 
 export function isCaught(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
@@ -73,7 +69,7 @@ export function parseOptions(argv: string[]): Options {
   const [label, repsText, ...extra] = parsed.positionals;
   const { model, types, cases, merge } = parsed.values;
   const judgeModel = parsed.values['judge-model'] ?? model;
-  if (merge !== undefined && !(MERGES as readonly string[]).includes(merge)) throw new UsageError(`--merge must be rule or judge, got ${merge}`);
+  if (merge !== undefined && merge !== 'judge') throw new UsageError(`--merge must be judge, got ${merge}`);
   if (!label || !repsText || !model || extra.length > 0) throw new UsageError('needs <label>, <reps> and --model');
   if (!/^[1-9]\d*$/.test(repsText)) throw new UsageError(`reps must be a positive integer, got ${repsText}`);
   try {
@@ -123,25 +119,17 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
       return;
     }
     if (merge) {
-      const merged = { ...review, merge };
-      let lines: string[];
-      let blocked: boolean;
-      if (merged.merge === 'judge') {
-        const judged = await judgeReviews(async (judgeContent) => {
-          const answer = await deps.complete(judgeSpec, judgePrompt, judgeContent);
-          cost += answer.cost;
-          return 'error' in answer ? { error: answer.error } : { text: answer.text };
-        }, content, merged.reviews);
-        lines = judged.findings.split('\n');
-        blocked = !judged.approved;
-      } else {
-        lines = merged.reviews.flatMap((entry) => entry.findings);
-        blocked = merged.findings.some((line) => line.includes('CRITICAL'));
-      }
+      const judged = await judgeReviews(async (judgeContent) => {
+        const answer = await deps.complete(judgeSpec, judgePrompt, judgeContent);
+        cost += answer.cost;
+        return 'error' in answer ? { error: answer.error } : { text: answer.text };
+      }, content, review.reviews);
+      const lines = judged.findings.split('\n');
+      const blocked = !judged.approved;
       out(JSON.stringify({
         label, case: name, rep, merge, model, judgeModel,
         blocked,
-        caught: isMergeCaught(expected, merge, blocked, lines),
+        caught: isMergeCaught(expected, blocked, lines),
         cleanBlock: expected.type === null && blocked,
         seconds: (Date.now() - started) / 1000,
         cost,

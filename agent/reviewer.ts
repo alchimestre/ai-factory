@@ -17,17 +17,11 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 // Models add bullets, numbers or bold around the label; missing one would approve a blocking finding.
 const BLOCKING = /^[\s*\-\d.)#]*(CRITICAL|REQUIRED)\**:/im;
 
-// True when a finding line starts (after bullet, number or bold marks, and the "[type] " tag the merge adds) with one of the labels and a colon.
-export function isBlocking(line: string, labels: readonly ('CRITICAL' | 'REQUIRED')[] = ['CRITICAL', 'REQUIRED']): boolean {
-  const match = BLOCKING.exec(line.replace(/^\s*\[\w+\]\s*/, ''));
-  return match !== null && (labels as readonly string[]).includes(match[1].toUpperCase());
-}
-
 type ReviewRequest = { feature: string; brief: string; sha: string; types: unknown; evidence?: unknown };
 type TypeReview = { type: ReviewType; approved: boolean; findings: string[] };
-export const REVIEW_MERGES = ['advisory', 'rule', 'judge'] as const;
+export const REVIEW_MERGES = ['advisory', 'judge'] as const;
 export type ReviewMerge = typeof REVIEW_MERGES[number];
-export type Judged = { approved: boolean; findings: string };
+export type Judged = { approved: boolean; findings: string; unsure?: true; disputed?: string[] };
 export type Review = { approved: boolean; findings: string[]; reviews: TypeReview[]; merge?: ReviewMerge; judged?: Judged } | { error: string; merge?: ReviewMerge; judged?: Judged };
 type AskJudge = (content: string) => Promise<{ text: string } | { error: string }>;
 // One model call: the spec of the model, the types it answers together, and the content to review; evidence only for ui and ux.
@@ -54,9 +48,9 @@ function main(): void {
     () => log('started', { port: PORT, model: defaultSpec, overrides, merge, judgeSpec }));
 }
 
-// REVIEW_MERGE: how reviews affect delivery; absent means advisory.
+// REVIEW_MERGE: how reviews affect delivery; absent means judge.
 export function parseReviewMerge(raw: string | undefined): ReviewMerge {
-  if (raw === undefined || raw === '') return 'advisory';
+  if (raw === undefined || raw === '') return 'judge';
   if (!(REVIEW_MERGES as readonly string[]).includes(raw)) throw new Error(`REVIEW_MERGE has unknown value ${raw}; expected one of: ${REVIEW_MERGES.join(', ')}`);
   return raw as ReviewMerge;
 }
@@ -78,8 +72,24 @@ export async function judgeReviews(askJudge: AskJudge, content: string, reviews:
   const verdict = text.split('\n').at(-1)?.replace(/[*_`#\s]/g, '').toUpperCase();
   if (verdict === 'APPROVE') return { approved: true, findings: text };
   if (verdict === 'REQUESTCHANGES') return { approved: false, findings: text };
+  if (verdict === 'UNSURE') {
+    const disputed = disputedLines(text);
+    if (disputed.length) return { approved: false, unsure: true, disputed, findings: text };
+    const missing = 'the review judge answered UNSURE without findings under "## Disputed"';
+    return { approved: false, findings: `${text}\n\nREQUEST CHANGES: ${missing}`, error: missing };
+  }
   const error = 'the review judge answer ends with neither APPROVE nor REQUEST CHANGES';
   return { approved: false, findings: `${text}\n\nREQUEST CHANGES: ${error}`, error };
+}
+
+// The non-empty lines under the `## Disputed` heading, up to the next heading or the closing verdict line.
+function disputedLines(text: string): string[] {
+  const lines = text.split('\n').slice(0, -1);
+  const start = lines.findIndex((line) => /^\s*#{1,6}\s*\**\s*disputed\s*\**\s*:?\s*$/i.test(line));
+  if (start < 0) return [];
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => /^\s*#{1,6}\s/.test(line));
+  return (end < 0 ? rest : rest.slice(0, end)).map((line) => line.trim()).filter(Boolean);
 }
 
 // REVIEW_MODELS: a JSON object of model specs by review type; absent means every type uses the default model.

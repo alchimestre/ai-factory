@@ -54,7 +54,9 @@ Models are set per factory; the column shows `factories/example.yaml`.
 
 The judge's verdicts are `pass`, `fail` and `unsure`. On `unsure`, the orchestrator opens a question and waits for a person to answer it over HTTP, on the same server and with the same operator auth as `/plan/brief`.
 
-A question is `{"id": string, "feature": string, "commit": string, "scenarios": string[], "asked": string}`: `id` is 16 random lowercase hex characters and `asked` is ISO 8601.
+A question is `{"id": string, "kind": "judge"|"review", "feature": string, "commit": string, "scenarios": string[], "asked": string}`: `id` is 16 random lowercase hex characters and `asked` is ISO 8601. A `judge` question carries `scenarios`.
+
+A `review` question is opened when the review judge (`review.merge` `judge`) ends its reply `UNSURE`: at least one CRITICAL review finding could be neither confirmed nor dismissed from the brief and diff. It carries `findings: string[]`, the lines under the reply's `## Disputed` heading, instead of `scenarios`. `pass` delivers the commit; `fail` sends the feature back to its coder with the note and the disputed findings as feedback, counting one round. With no answer in time, or the cap reached, the feature stops with `Stopped at <commit> for a person: the reviews dispute: <findings joined by "; ">.`
 
 - `GET /questions` returns 200 `{"questions": Question[]}`: open questions only, oldest first.
 - `POST /questions/<id>` takes `{"verdict": "pass"|"fail", "note"?: string}` with a note of at most 2000 characters, and returns 200 `{"ok": true}`.
@@ -76,7 +78,7 @@ flowchart LR
   judge -->|check fails| push
   judge -->|pass| merge[Integrator merges a<br/>candidate ref]
   judge -.->|pass| review[Reviewer reads<br/>the diff]
-  review -->|rule or judge:<br/>does not approve| push
+  review -->|judge:<br/>does not approve| push
   merge --> test[Candidate built<br/>and tested]
   test -->|conflict or red:<br/>coder merges integration| push
   test -->|green| integ[Fast-forward<br/>integration]
@@ -89,7 +91,7 @@ flowchart LR
 | Start | `node server.js` on port 8080, or the repository's `factory/run` |
 | Retries | Build and check failures go back to the coder, up to 3 rounds in total |
 | Candidates | Merged under `refs/candidates/`; only a green candidate is fast-forwarded onto `integration` |
-| Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `advisory` (default) reports findings and never blocks; `rule` waits for the review and sends the feature back when any finding line holds `CRITICAL`, with only the CRITICAL and REQUIRED lines; `judge` waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
+| Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `judge` (default) waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings; `advisory` reports findings and never blocks. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
 
 ### Planning
 
@@ -181,7 +183,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `image` | Agent image |
 | `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `designer` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
 | `roles.judge.confidenceFloor` / `CONFIDENCE_FLOOR` | Optional number above 0.5 and below 1: the judge passes a scenario at or above this confidence and fails it at or below 1 minus it. Default `0.7`; any other value stops the judge at start-up |
-| `review.merge` | Optional: `advisory` (default; findings never block), `rule` (a `CRITICAL` finding sends the feature back) or `judge` (a review-judge model decides). Any other value is refused when the factory file is loaded |
+| `review.merge` | Optional: `judge` (default; a review-judge model decides) or `advisory` (findings never block). Any other value is refused when the factory file is loaded |
 | `review.judgeModel` | Optional `provider/model[:thinking]` of the review judge in `judge` mode; defaults to `roles.reviewer.model` |
 | `roles.reviewer.types` | Optional map `{<type>: {model: string}}` giving a review type (`code`, `ux`, `ui`, `safety`) its own model, e.g. `types: {safety: {model: "anthropic/claude-opus-5-5:low"}}`. A type without an entry uses `roles.reviewer.model` |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
@@ -302,7 +304,7 @@ In Orca, `viewer/` is a plugin that adds Factory Viewer to the tab bar's + menu;
 | `FACTORY=<name> bench/planner.sh <results> <reps> <spec>...` | The deployed planner model on specs: time, cost, feature names and brief parts |
 | `bench/tool-calls.ts` | Tool-call accuracy on `bench/tool-cases.ts` |
 | `bench/score.ts`, `bench/score-orchestrator.ts` | Pass rate, rounds, time and cost from a results file |
-| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge rule|judge] [--judge-model <provider/model[:thinking]>]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost); with `--merge rule\|judge` one line per case and rep after merging as the reviewer service does (blocked, caught, clean block, seconds, cost) |
+| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge judge] [--judge-model <provider/model[:thinking]>]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost); with `--merge judge` one line per case and rep after merging as the reviewer service does (blocked, caught, clean block, seconds, cost) |
 | `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model; a second table per merge mode, model and judge model for `--merge` lines |
 
 ## Develop
