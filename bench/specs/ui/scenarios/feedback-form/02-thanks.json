@@ -1,0 +1,1 @@
+{"behaviour": "thanks the visitor", "request": {"path": "/feedback", "method": "POST", "headers": {"content-type": "application/x-www-form-urlencoded"}, "body": "name=Ada&message=Nice"}, "expect": "Status 200 and the page says Thanks, Ada!"}

@@ -233,6 +233,7 @@ FACTORY=factory bench/orchestrator.sh app results.jsonl 1
 | `bench/specs/app` | greet, counter, todos in one `server.js`; exercises merge conflicts |
 | `bench/specs/hard` | calc, csv, inventory as separate apps |
 | `bench/specs/toolbox` | slugify, celsius, wordcount as separate apps |
+| `bench/specs/ui` | a feedback form page; exercises the designer and the ui and ux reviews' browser evidence (set `roles.designer`) |
 
 Before a new run, delete `integration` in the `code` repository: coders start from it when it exists. To compare models, deploy one factory per model set and run the same spec on each.
 
