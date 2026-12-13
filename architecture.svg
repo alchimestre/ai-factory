@@ -89,7 +89,7 @@
 
   <rect x="420" y="430" width="160" height="56" rx="8" class="llm"/>
   <text x="500" y="455" text-anchor="middle" font-weight="600">Reviewer</text>
-  <text x="500" y="473" text-anchor="middle" class="muted">Claude Sonnet · medium</text>
+  <text x="500" y="473" text-anchor="middle" class="muted">Sonnet · medium · 4 types</text>
 
   <rect x="620" y="430" width="160" height="56" rx="8" class="box"/>
   <text x="700" y="455" text-anchor="middle" font-weight="600">Integrator</text>

@@ -15,7 +15,8 @@ export type FactoryConfig = {
   sandbox: Partial<SandboxSettings>;
   // Without `advisor`, the orchestrator gets no consult_advisor.
   // Only the orchestrator ever gets it.
-  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role };
+  // `reviewer.types` runs a review type on its own model, by type name; other types use the reviewer's model.
+  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role; reviewer: { types?: Record<string, { model: string }> } };
 };
 // `secret`: the value is the provider credential of that name, which the binding supplies.
 export type Env = { name: string; value: string; secret?: false } | { name: string; secret: true };
@@ -70,7 +71,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
       script: 'agent/judge.ts',
       env: [value('CALLERS', 'orchestrator'), value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge)],
     },
-    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer)] },
+    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), ...reviewModelsEnv(config, roles.reviewer.types)] },
     {
       role: 'integrator',
       port: 'https',
@@ -109,7 +110,25 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
   return env;
 }
 
-function keyEnv(config: FactoryConfig, { model }: Role): Env[] {
+const REVIEW_TYPE_NAMES = ['code', 'ux', 'ui', 'safety'];
+
+// REVIEW_MODELS and the provider keys of the models it lists, only when the factory sets `types`.
+export function reviewModelsEnv(config: FactoryConfig, types: Record<string, { model: string }> | undefined): Env[] {
+  if (types === undefined) return [];
+  const models: Record<string, string> = {};
+  const keys = new Map<string, Env>();
+  for (const [type, entry] of Object.entries(types)) {
+    if (!REVIEW_TYPE_NAMES.includes(type)) throw new Error(`roles.reviewer.types has unknown review type ${type}; expected one of: ${REVIEW_TYPE_NAMES.join(', ')}`);
+    if (typeof entry?.model !== 'string' || !entry.model) throw new Error(`roles.reviewer.types.${type} needs a string model`);
+    models[type] = entry.model;
+    for (const key of keyEnv(config, entry)) keys.set(key.name, key);
+  }
+  // The reviewer's own key is already in its env.
+  for (const key of keyEnv(config, config.roles.reviewer)) keys.delete(key.name);
+  return [value('REVIEW_MODELS', JSON.stringify(models)), ...keys.values()];
+}
+
+function keyEnv(config: FactoryConfig, { model }: { model: string }): Env[] {
   const provider = model.split('/')[0];
   const key = config.providerKeys[provider];
   if (!key) throw new Error(`providerKeys has no entry for provider ${provider} of model ${model}`);

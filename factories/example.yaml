@@ -13,6 +13,9 @@ roles:
   advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
+  # reviewer: # a review type on its own model; types without an entry use the reviewer's model
+  #   model: "anthropic/claude-sonnet-5-5:medium"
+  #   types: {safety: {model: "anthropic/claude-opus-5-5:low"}}
   judge: {model: "typesafe/jev-latest"}
 
 sandbox:

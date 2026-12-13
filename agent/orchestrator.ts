@@ -347,9 +347,10 @@ export class Factory {
   }
 
   private async askReview(work: Work, sha: string, passed: string): Promise<{ outcome: string; review: ReviewOutcome }> {
-    const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha });
+    const body = JSON.stringify({ feature: work.feature, brief: work.brief, sha, types: ['code', 'safety'] });
     const review = await this.call<Review>(this.peers.reviewerUrl, '/reviews', { method: 'POST', body });
-    this.report('reviewed', { feature: work.feature, sha, ...review });
+    const typed = review !== null && typeof review === 'object' && !('error' in review) ? { reviews: Array.isArray(review.reviews) ? review.reviews : [] } : {};
+    this.report('reviewed', { feature: work.feature, sha, ...review, ...typed });
     if (review === null || typeof review !== 'object') throw new Error('the reviewer returned no review');
     if ('error' in review) throw new Error(String(review.error));
     if (typeof review.approved !== 'boolean') throw new Error('the reviewer returned a review without a verdict');
@@ -360,7 +361,12 @@ export class Factory {
     const findings = items.map((item) => ({ ...(item !== null && typeof item === 'object' ? item : { text: String(item) }), [marker]: !review.approved })) as Finding[];
     const shown = typeof raw === 'string' ? raw : JSON.stringify(raw ?? []);
     const verdict = review.approved ? 'approved' : 'did not approve';
-    return { outcome: `${passed}\nCode review (advisory) ${verdict}. Its findings:\n${shown}`, review: { ran: true, approved: review.approved, findings } };
+    const perType = (Array.isArray(review.reviews) ? review.reviews : []).map((entry) => {
+      const list = Array.isArray(entry.findings) ? entry.findings : [];
+      return `${entry.type}: ${entry.approved ? 'APPROVE' : 'REQUEST CHANGES'}\n${list.length ? list.join('\n') : 'no findings'}`;
+    });
+    const detail = perType.length ? `\nBy type:\n${perType.join('\n')}` : '';
+    return { outcome: `${passed}\nCode review (advisory) ${verdict}. Its findings:\n${shown}${detail}`, review: { ran: true, approved: review.approved, findings } };
   }
 
   async integrate(features: Delivered[]): Promise<Integration> {

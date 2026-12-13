@@ -45,7 +45,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Planner | Splits the spec into ordered features and writes one brief per feature; see [Planning](#planning) | Claude Opus, low | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Asks another coder over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a failed delivery; only the orchestrator consults it. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
-| Reviewer | Reads a feature's diff against its brief after the judge passes it; advisory: findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
+| Reviewer | Reads a feature's diff against its brief after the judge passes it, once per review type (`code`, `ux`, `ui`, `safety`; each with its own prompt); advisory: findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches and promotes green candidates onto `integration` | none | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
@@ -164,6 +164,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
 | `image` | Agent image |
 | `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
+| `roles.reviewer.types` | Optional map `{<type>: {model: string}}` giving a review type (`code`, `ux`, `ui`, `safety`) its own model, e.g. `types: {safety: {model: "anthropic/claude-opus-5-5:low"}}`. A type without an entry uses `roles.reviewer.model` |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
 | `providerKeys` | Secret key name holding each provider's credential |
@@ -186,7 +187,7 @@ An extension adds a project's stack to a factory without changing this repositor
 | Path | Effect |
 |---|---|
 | `extension.yaml` | `name` (lowercase letters, digits, dashes) and an optional `sandbox` block with any `sandbox.*` key; the factory file's own `sandbox` keys win, `env` and `allowedHosts` add up |
-| `prompts/<role>.md` | Appended to that role's prompt, e.g. `coder.md`, `planner.md`, `reviewer.md` |
+| `prompts/<role>.md` | Appended to that role's prompt, e.g. `coder.md`, `planner.md`, `reviewer-code.md` |
 | `manifests/*.yaml` | Applied with the factory; `${AGENTS_NAMESPACE}` and `${SANDBOX_NAMESPACE}` are replaced |
 | `tools/*.ts` | Agent tools: a default export `(context) => Extension` from `@earendil-works/pi-durable`, plus an optional `export const roles = ['coder']`; `context` holds `role` and `podName`. A tool imports only packages the agent image has |
 
