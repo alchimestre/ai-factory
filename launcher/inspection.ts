@@ -67,10 +67,11 @@ export function readCapped(stream: Readable, max = MAX_OUTPUT_BYTES): Promise<st
 const SCRIPT = `
 const { chromium } = require('playwright');
 const { readFileSync } = require('node:fs');
+// Unref'd: a referenced timer keeps node alive after the output, so every inspection would end as over budget.
 setTimeout(() => {
   console.error('${BUDGET_MESSAGE}');
   process.exit(${BUDGET_EXIT_CODE});
-}, ${INSPECTION_DEADLINE_MS});
+}, ${INSPECTION_DEADLINE_MS}).unref();
 const axeSource = readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
 (async () => {
   const browser = await chromium.launch({ args: ['--no-sandbox'] });

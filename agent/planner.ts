@@ -1,9 +1,13 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import type { ConversationId } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import { capDesign } from './designer.ts';
 import { logger } from './service.ts';
 
-type EntriesApi = { entries: (query: object, limit: number, cursor: unknown, context: unknown) => Promise<{ items: { model?: { role: string; content: unknown }[] }[]; next?: unknown }> };
+// The part of a pi-durable Conversation the planner reads.
+type EntriesApi = { entries(query: object, limit: number, cursor: unknown, context: unknown): Promise<{ readonly items: readonly { readonly model?: readonly { role: string; content: unknown }[] }[]; readonly next?: unknown }> };
+// `conversationOf`: the planner conversation a tool call runs in, looked up by its id (the harness's `conversation`).
+export type DesignerAccess = { url: string; conversationOf(id: ConversationId, context: unknown): Promise<EntriesApi | undefined> };
 const ENTRIES_PAGE = 50;
 
 // The plan id of the run this planner conversation serves: the last `Plan id: <id>` line of its first user message,
@@ -35,7 +39,7 @@ export function plannerInstructions(prompt: string, hasDesigner: boolean): strin
 
 // The planner hands each finished section of its plan to the orchestrator, which starts the feature without waiting for the reply.
 // With a designer address it can also ask for a design system, which it publishes as the `Design system` section when it arrives.
-export function plannerExtension(orchestratorUrl: string, designerUrl?: string) {
+export function plannerExtension(orchestratorUrl: string, designer?: DesignerAccess) {
   const send = (planId: string, heading: string, text: string) => fetch(`${orchestratorUrl}/plan/brief`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -62,14 +66,14 @@ export function plannerExtension(orchestratorUrl: string, designerUrl?: string) 
       }
     },
   });
-  if (!designerUrl) return defineExtension({ name: 'planner', tools: [publish] });
+  if (!designer) return defineExtension({ name: 'planner', tools: [publish] });
 
   // The runs that already asked for a design: one design system per run.
   const requested = new Set<string>();
   // Asks the designer and publishes its answer; every failure is only logged with the plan id.
   const design = async (planId: string, specification: string) => {
     try {
-      const response = await fetch(`${designerUrl}/designs`, {
+      const response = await fetch(`${designer.url}/designs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ specification }),
@@ -78,7 +82,8 @@ export function plannerExtension(orchestratorUrl: string, designerUrl?: string) 
       if (!response.ok) return log('design failed', { planId, status: response.status });
       const { design: text } = (await response.json()) as { design?: unknown };
       if (typeof text !== 'string' || !text.trim()) return log('design failed', { planId, error: 'the designer sent no design' });
-      const published = await send(planId, 'Design system', capDesign(text));
+      // A `## ` line inside the section would read as a new plan section, i.e. a feature to deliver.
+      const published = await send(planId, 'Design system', capDesign(text).replace(/^## /gm, '### '));
       if (!published.ok) log('design not published', { planId, status: published.status });
     } catch (error) {
       log('design failed', { planId, error: String(error) });
@@ -93,7 +98,8 @@ export function plannerExtension(orchestratorUrl: string, designerUrl?: string) 
     }),
     replay: 'safe',
     execute: async ({ specification }, api, context) => {
-      const planId = await planIdOf(api as unknown as EntriesApi, context);
+      const conversation = await designer.conversationOf(api.conversationId, context);
+      const planId = conversation && await planIdOf(conversation, context);
       if (planId === undefined) return { output: [{ type: 'text', text: 'no plan id in the request: no design requested' }], isError: true };
       if (requested.has(planId)) return { output: [{ type: 'text', text: 'already requested' }], isError: false };
       requested.add(planId);

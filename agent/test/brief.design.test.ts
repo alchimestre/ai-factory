@@ -64,7 +64,25 @@ test('a brief with the Design system line waits for the section, even one publis
   await done;
 });
 
-test('a run that ends without a Design system section refuses the briefs that rely on it', async () => {
+test('a design system published after the reply ended is still used', async () => {
+  const planner = publishing();
+  const delivered: Record<string, string> = {};
+  const done = deliverPlan({
+    chunks: planner.chunks,
+    subscribe: planner.subscribe,
+    deliver: async (feature, brief) => ((delivered[feature] = brief), ok(feature)),
+    store: async () => {},
+  });
+  planner.publish('alpha', 'Objective.\nDesign system: yes');
+  planner.release();
+  await sleep(10);
+  assert.deepEqual(delivered, {});
+  planner.publish('Design system', 'DESIGN');
+  await done;
+  assert.match(delivered.alpha, /^DESIGN$/m);
+});
+
+test('a run whose design system never comes refuses the briefs that rely on it once the wait ends', async () => {
   const planner = publishing();
   const delivered: string[] = [];
   const done = deliverPlan({
@@ -72,6 +90,7 @@ test('a run that ends without a Design system section refuses the briefs that re
     subscribe: planner.subscribe,
     deliver: async (feature) => (delivered.push(feature), ok(feature)),
     store: async () => {},
+    designWaitMs: 10,
   });
   planner.publish('alpha', 'Objective.\nDesign system: yes');
   planner.publish('beta', 'Objective B.');

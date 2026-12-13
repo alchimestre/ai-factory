@@ -4,13 +4,16 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { plannerExtension, plannerInstructions } from '../planner.ts';
+import { plannerExtension, plannerInstructions, type DesignerAccess } from '../planner.ts';
 
 type Tool = { name: string; parameters?: unknown; execute: (args: object, api?: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> };
 const toolsOf = (extension: unknown) => (extension as { tools: Tool[] }).tools;
 
-// The api of a planner conversation whose first user message is the request of run `run`.
-const apiOf = (run: string) => ({ entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: `Build a todo app\n\nPlan id: ${run}` }] }] }) });
+const NO_PLAN_ID = 'no-plan-id';
+const conversationWith = (content: string) => ({ entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content }] }] }) });
+// Conversation `run` holds the request of run `run`, except NO_PLAN_ID, whose request has no plan id.
+const history: DesignerAccess['conversationOf'] = async (id) => conversationWith(String(id) === NO_PLAN_ID ? 'no id here' : `Build a todo app\n\nPlan id: ${id}`);
+const apiOf = (run: string) => ({ conversationId: run });
 
 const servers: Server[] = [];
 test.after(() => servers.forEach((server) => (server.closeAllConnections(), server.close())));
@@ -34,7 +37,7 @@ async function serve(handler: (body: string) => Promise<{ status: number; body: 
 const prompt = readFileSync(new URL('../prompts/planner.md', import.meta.url), 'utf8');
 
 test('with a designer the planner has request_design and its prompt carries the design rules', () => {
-  const names = toolsOf(plannerExtension('http://orchestrator', 'http://designer')).map((tool) => tool.name);
+  const names = toolsOf(plannerExtension('http://orchestrator', { url: 'http://designer', conversationOf: history })).map((tool) => tool.name);
   assert.deepEqual(names, ['publish_brief', 'request_design']);
   const text = plannerInstructions(prompt, true);
   assert.match(text, /request_design/);
@@ -52,7 +55,7 @@ test('without a designer there is no request_design tool and the prompt names ne
 
 test('the request_design schema has a specification and no plan or run id', () => {
   // Functions drop out of the JSON; what stays is the name, description and schema.
-  const schema = JSON.stringify(toolsOf(plannerExtension('http://orchestrator', 'http://designer'))[1]);
+  const schema = JSON.stringify(toolsOf(plannerExtension('http://orchestrator', { url: 'http://designer', conversationOf: history }))[1]);
   assert.match(schema, /specification/);
   assert.doesNotMatch(schema, /plan.?id|run.?id/i);
 });
@@ -61,9 +64,9 @@ test('request_design returns before the designer answers, then publishes one Des
   const orchestrator = await serve(async () => ({ status: 204, body: '' }));
   const designer = await serve(async () => {
     await sleep(100);
-    return { status: 200, body: JSON.stringify({ design: '# Tokens' }) };
+    return { status: 200, body: JSON.stringify({ design: '# Tokens\n## Colours' }) };
   });
-  const tool = toolsOf(plannerExtension(orchestrator.url, designer.url))[1];
+  const tool = toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1];
   // A run id the model passes is ignored: the schema does not know it.
   const result = await tool.execute({ specification: 'A todo app', planId: 'other' }, apiOf('run'), {});
   assert.equal(result.output[0].text, 'requested');
@@ -71,13 +74,13 @@ test('request_design returns before the designer answers, then publishes one Des
   await sleep(30);
   assert.deepEqual(designer.received.map((body) => JSON.parse(body)), [{ specification: 'A todo app' }]);
   await sleep(300);
-  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body)), [{ planId: 'run', heading: 'Design system', text: '# Tokens' }]);
+  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body)), [{ planId: 'run', heading: 'Design system', text: '# Tokens\n### Colours' }]);
 });
 
 test('a second request_design in the same run returns at once and does not call the designer again', async () => {
   const orchestrator = await serve(async () => ({ status: 204, body: '' }));
   const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
-  const tool = toolsOf(plannerExtension(orchestrator.url, designer.url))[1];
+  const tool = toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1];
   assert.equal((await tool.execute({ specification: 'a' }, apiOf('run'), {})).output[0].text, 'requested');
   const second = await tool.execute({ specification: 'b' }, apiOf('run'), {});
   assert.equal(second.output[0].text, 'already requested');
@@ -90,7 +93,7 @@ test('a second request_design in the same run returns at once and does not call 
 test('another run may ask for its own design', async () => {
   const orchestrator = await serve(async () => ({ status: 204, body: '' }));
   const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
-  const tool = toolsOf(plannerExtension(orchestrator.url, designer.url))[1];
+  const tool = toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1];
   await tool.execute({ specification: 'a' }, apiOf('one'), {});
   await tool.execute({ specification: 'a' }, apiOf('two'), {});
   await sleep(200);
@@ -99,9 +102,8 @@ test('another run may ask for its own design', async () => {
 
 test('a conversation without a plan id requests no design', async () => {
   const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
-  const tool = toolsOf(plannerExtension('http://orchestrator', designer.url))[1];
-  const none = { entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 'no id here' }] }] }) };
-  const result = await tool.execute({ specification: 'a' }, none, {});
+  const tool = toolsOf(plannerExtension('http://orchestrator', { url: designer.url, conversationOf: history }))[1];
+  const result = await tool.execute({ specification: 'a' }, apiOf(NO_PLAN_ID), {});
   assert.equal(result.isError, true);
   await sleep(50);
   assert.deepEqual(designer.received, []);
@@ -113,7 +115,7 @@ test('a design over 20,000 characters is published cut with a note; one of exact
   const exact = 'y'.repeat(20_000);
   for (const [run, design] of [['long', long], ['exact', exact]]) {
     const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design }) }));
-    await toolsOf(plannerExtension(orchestrator.url, designer.url))[1].execute({ specification: 'a' }, apiOf(run), {});
+    await toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1].execute({ specification: 'a' }, apiOf(run), {});
   }
   await sleep(300);
   const published = Object.fromEntries(orchestrator.received.map((body) => JSON.parse(body) as { planId: string; text: string }).map(({ planId, text }) => [planId, text]));
@@ -128,7 +130,7 @@ test('a designer that answers 400 or 502, or is unreachable, publishes nothing a
   const args = { specification: 'x' };
   for (const [index, status] of [400, 502].entries()) {
     const designer = await serve(async () => ({ status, body: '{"error":"no"}' }));
-    const result = await toolsOf(plannerExtension(orchestrator.url, designer.url))[1].execute(args, apiOf(`failing-${index}`), {});
+    const result = await toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1].execute(args, apiOf(`failing-${index}`), {});
     assert.equal(result.isError, false);
     await sleep(100);
     assert.equal(designer.received.length, 1, 'the designer was called');
@@ -144,7 +146,7 @@ test('a designer that answers 400 or 502, or is unreachable, publishes nothing a
     return original(input, init);
   }) as typeof fetch;
   try {
-    const result = await toolsOf(plannerExtension(orchestrator.url, url))[1].execute(args, apiOf('unreachable'), {});
+    const result = await toolsOf(plannerExtension(orchestrator.url, { url: url, conversationOf: history }))[1].execute(args, apiOf('unreachable'), {});
     assert.equal(result.isError, false);
     await sleep(200);
   } finally {

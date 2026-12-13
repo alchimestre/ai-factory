@@ -16,8 +16,13 @@ export type PlanDeps = {
   // Asks the planner, in its own conversation, for one feature's brief given the published outline. `attempt` is 0, then 1 for the retry.
   // Without it a published outline is only kept.
   brief?: (feature: string, outline: string, attempt: number) => Promise<string>;
+  // How long a finished reply waits for a design system its briefs rely on; DESIGN_WAIT_MS by default.
+  designWaitMs?: number;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
+// The planner gives the designer this long (its DESIGNER_TIMEOUT_MS).
+const DESIGN_WAIT_MS = 600_000;
+const DESIGN_LINE = /^\s*(?:- )?Design system: yes\s*$/m;
 
 const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on\s*:\s*(.*)$/i;
 
@@ -86,6 +91,8 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     return [...own, ...rest].join('\n\n');
   };
   const growing = () => !published.size && !ended;
+  let designArrived = () => {};
+  const designPublished = new Promise<void>((resolve) => (designArrived = resolve));
 
   // Starts every feature whose brief is complete and not yet started.
   const launch = () => {
@@ -155,6 +162,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     if (ended || published.has(key)) return;
     published.set(key, body);
     if (key === 'outline') startBriefs(body);
+    if (key === 'design system') designArrived();
     launch();
   });
   try {
@@ -171,7 +179,13 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     throw error;
   }
   await Promise.all(briefRequests);
-  // Kept until the briefs are in, so a design system the designer answers late still counts.
+  // Kept until the briefs are in, and the design system they rely on, so a design the designer answers late still counts.
+  const waitingPlan = assemble(true);
+  if (planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some((brief) => DESIGN_LINE.test(brief))) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([designPublished, new Promise<void>((resolve) => (timer = setTimeout(resolve, io.designWaitMs ?? DESIGN_WAIT_MS)))]);
+    clearTimeout(timer);
+  }
   unsubscribe?.();
   ended = true;
   launch();
