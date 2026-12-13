@@ -30,6 +30,7 @@ async function planIdOf(api: EntriesApi, context: unknown): Promise<string | und
 
 const log = logger('planner');
 const DESIGNER_TIMEOUT_MS = 600_000;
+const NO_DESIGN = 'No design system: the designer failed. Use plain, accessible, consistent styling of your own.';
 
 // The planner prompt without the designer rules, or with them (their marker lines dropped) when the factory has a designer.
 export function plannerInstructions(prompt: string, hasDesigner: boolean): string {
@@ -70,8 +71,18 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
 
   // The runs that already asked for a design: one design system per run.
   const requested = new Set<string>();
-  // Asks the designer and publishes its answer; every failure is only logged with the plan id.
+  // Asks the designer, then publishes its answer, or NO_DESIGN when it fails, so briefs waiting on the section go on.
   const design = async (planId: string, specification: string) => {
+    const text = await designOf(planId, specification);
+    try {
+      const published = await send(planId, 'Design system', text ?? NO_DESIGN);
+      if (!published.ok) log('design not published', { planId, status: published.status });
+    } catch (error) {
+      log('design not published', { planId, error: String(error) });
+    }
+  };
+  // The designer's design system ready to publish, or undefined after logging the failure.
+  const designOf = async (planId: string, specification: string): Promise<string | undefined> => {
     try {
       const response = await fetch(`${designer.url}/designs`, {
         method: 'POST',
@@ -79,14 +90,14 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
         body: JSON.stringify({ specification }),
         signal: AbortSignal.timeout(DESIGNER_TIMEOUT_MS),
       });
-      if (!response.ok) return log('design failed', { planId, status: response.status });
+      if (!response.ok) return void log('design failed', { planId, status: response.status });
       const { design: text } = (await response.json()) as { design?: unknown };
-      if (typeof text !== 'string' || !text.trim()) return log('design failed', { planId, error: 'the designer sent no design' });
+      if (typeof text !== 'string' || !text.trim()) return void log('design failed', { planId, error: 'the designer sent no design' });
       // A `## ` line inside the section would read as a new plan section, i.e. a feature to deliver.
-      const published = await send(planId, 'Design system', capDesign(text).replace(/^## /gm, '### '));
-      if (!published.ok) log('design not published', { planId, status: published.status });
+      return capDesign(text).replace(/^## /gm, '### ');
     } catch (error) {
       log('design failed', { planId, error: String(error) });
+      return undefined;
     }
   };
   const requestDesign = defineTool({

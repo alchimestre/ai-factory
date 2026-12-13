@@ -125,7 +125,7 @@ test('a design over 20,000 characters is published cut with a note; one of exact
   assert.equal(published.exact, exact);
 });
 
-test('a designer that answers 400 or 502, or is unreachable, publishes nothing and the call still returns', async () => {
+test('a designer that answers 400 or 502, or is unreachable, publishes the no-design note and the call still returns', async () => {
   const orchestrator = await serve(async () => ({ status: 204, body: '' }));
   const args = { specification: 'x' };
   for (const [index, status] of [400, 502].entries()) {
@@ -153,5 +153,7 @@ test('a designer that answers 400 or 502, or is unreachable, publishes nothing a
     globalThis.fetch = original;
   }
   assert.equal(attempts, 1);
-  assert.deepEqual(orchestrator.received, []);
+  const published = orchestrator.received.map((body) => JSON.parse(body) as { planId: string; heading: string; text: string });
+  assert.deepEqual(published.map(({ planId, heading }) => [planId, heading]).sort(), [['failing-0', 'Design system'], ['failing-1', 'Design system'], ['unreachable', 'Design system']]);
+  assert.ok(published.every(({ text }) => text.startsWith('No design system')));
 });
