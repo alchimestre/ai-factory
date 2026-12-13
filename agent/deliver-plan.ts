@@ -1,5 +1,5 @@
 import { briefFor } from './brief.ts';
-import { completeSections, dependenciesOf, parsePlan, planSection, planSkeleton } from './plan.ts';
+import { completeSections, dependenciesOf, parsePlan, planDesign, planSection, planSkeleton } from './plan.ts';
 
 // The outcome of delivering and integrating one feature, as `deliver_feature` words it.
 export type FeatureResult = { text: string; isError: boolean; delivered: boolean; integrated: boolean; branch?: string; sha?: string };
@@ -92,9 +92,10 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     const plan = assemble(ended);
     const briefs = parsePlan(plan, !growing());
     const skeleton = planSkeleton(plan, !growing());
+    const design = planDesign(plan, !growing());
     for (const [feature, raw] of briefs) {
       if (started.has(feature)) continue;
-      const stored = briefFor(briefs, feature, skeleton);
+      const stored = briefFor(briefs, feature, skeleton, design);
       // The skeleton section follows the features: until the reply ends, a brief that relies on it waits.
       if ('error' in stored && !ended) continue;
       started.add(feature);
@@ -169,8 +170,9 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     await Promise.all(runs);
     throw error;
   }
-  unsubscribe?.();
   await Promise.all(briefRequests);
+  // Kept until the briefs are in, so a design system the designer answers late still counts.
+  unsubscribe?.();
   ended = true;
   launch();
   settleRest();

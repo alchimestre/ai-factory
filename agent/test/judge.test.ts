@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { ClassifierError, MAX_LOGGED_BODY_LENGTH, captureCookies, decide, decideOutcome, errorReply, fillRequest, fittedResponse, judgeScenarios, keysInExpectedOrder, outcomeOf, parseScenario, requestBody, retryClassifier, send, summarise } from '../judge.ts';
+import { ClassifierError, MAX_LOGGED_BODY_LENGTH, captureCookies, decide, decideOutcome, errorReply, fillRequest, fittedResponse, judgeScenarios, keysInExpectedOrder, outcomeOf, parseConfidenceFloor, parseScenario, requestBody, retryClassifier, send, summarise } from '../judge.ts';
 
 const HTTP_FOUND = 302;
 
@@ -19,6 +19,24 @@ test('only a confident answer passes or fails a scenario', () => {
   assert.equal(outcomeOf(0.98), 'pass');
   assert.equal(outcomeOf(0.5), 'unsure');
   assert.equal(outcomeOf(0.02), 'fail');
+});
+
+test('the confidence floor defaults to 0.7 when absent or empty', () => {
+  assert.equal(parseConfidenceFloor(undefined), 0.7);
+  assert.equal(parseConfidenceFloor(''), 0.7);
+});
+
+test('a floor strictly between 0.5 and 1 is accepted', () => {
+  assert.equal(parseConfidenceFloor('0.85'), 0.85);
+});
+
+test('any other floor throws an error naming CONFIDENCE_FLOOR and the value', () => {
+  for (const raw of ['0.5', '1', '0', '1.5', '-1', 'abc', 'NaN']) assert.throws(() => parseConfidenceFloor(raw), new RegExp(`CONFIDENCE_FLOOR.*"${raw}"`));
+});
+
+test('a floor of 0.85 counts 0.8 as unsure and 0.9 as pass', () => {
+  assert.equal(outcomeOf(0.8, 0.85), 'unsure');
+  assert.equal(outcomeOf(0.9, 0.85), 'pass');
 });
 
 test('a scenario needs a behaviour, an expectation and an absolute path', () => {

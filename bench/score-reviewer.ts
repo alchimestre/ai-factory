@@ -5,6 +5,8 @@ import { type Expected, readExpected } from './reviewer.ts';
 
 export type Run = { case: string; type: string; model: string; caught: boolean; falseBlock: boolean; seconds: number; cost: number };
 
+export type MergeRun = { case: string; merge: string; model: string; judgeModel: string; blocked: boolean; caught: boolean; cleanBlock: boolean; seconds: number; cost: number };
+
 const PERCENT = 100;
 const COST_DECIMALS = 3;
 const SECONDS_DECIMALS = 1;
@@ -22,6 +24,43 @@ export function scoreTable(runs: Run[], expectedOf: (name: string) => Expected =
       group.length,
       rate(defect.filter((run) => run.caught).length, defect.length),
       rate(other.filter((run) => run.falseBlock).length, other.length),
+      median(group.map((run) => run.seconds)).toFixed(SECONDS_DECIMALS),
+      mean(group.map((run) => run.cost)).toFixed(COST_DECIMALS),
+    ];
+    rows.push(`| ${cells.join(' | ')} |`);
+  }
+  return rows.join('\n');
+}
+
+// Splits JSONL text into per-type runs and merge runs (lines with a `merge` field); malformed lines are skipped.
+export function parseRuns(text: string): { runs: Run[]; merges: MergeRun[] } {
+  const runs: Run[] = [];
+  const merges: MergeRun[] = [];
+  for (const line of text.split('\n').filter(Boolean)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue;
+    if ('merge' in parsed) merges.push(parsed as MergeRun);
+    else runs.push(parsed as Run);
+  }
+  return { runs, merges };
+}
+
+export function mergeTable(runs: MergeRun[], expectedOf: (name: string) => Expected = readExpected): string {
+  const rows = ['| Merge | Model | Judge model | Runs | Recall | Clean-block rate | Median s | Mean cost $ |', '|---|---|---|---|---|---|---|---|'];
+  const groups = [...Map.groupBy(runs, (run) => `${run.merge}\t${run.model}\t${run.judgeModel}`)].sort(([left], [right]) => left.localeCompare(right));
+  for (const [key, group] of groups) {
+    const defect = group.filter((run) => expectedOf(run.case).type !== null);
+    const clean = group.filter((run) => expectedOf(run.case).type === null);
+    const cells = [
+      ...key.split('\t'),
+      group.length,
+      rate(defect.filter((run) => run.caught).length, defect.length),
+      rate(clean.filter((run) => run.cleanBlock).length, clean.length),
       median(group.map((run) => run.seconds)).toFixed(SECONDS_DECIMALS),
       mean(group.map((run) => run.cost)).toFixed(COST_DECIMALS),
     ];
@@ -51,8 +90,10 @@ if (import.meta.main) {
     process.exit(1);
   }
   try {
-    const runs = files.flatMap((file) => readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Run));
-    console.log(scoreTable(runs));
+    const parsed = files.map((file) => parseRuns(readFileSync(file, 'utf8')));
+    console.log(scoreTable(parsed.flatMap((entry) => entry.runs)));
+    const merges = parsed.flatMap((entry) => entry.merges);
+    if (merges.length > 0) console.log(`\n${mergeTable(merges)}`);
   } catch (error) {
     console.error(`cannot score: ${error instanceof Error ? error.message : error}`);
     process.exit(1);

@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { briefFor } from '../brief.ts';
+import { deliverPlan, type FeatureResult } from '../deliver-plan.ts';
+
+const briefs = (text: string) => new Map([['alpha', text]]);
+const ok = (feature: string): FeatureResult => ({ text: `Delivered ${feature}`, isError: false, delivered: true, integrated: true, branch: `b/${feature}`, sha: 'a'.repeat(40) });
+
+test('the Design system line is replaced by the section body verbatim', () => {
+  const result = briefFor(briefs('Objective.\nDesign system: yes\nScope: S'), 'alpha', undefined, '# Tokens\n- a');
+  assert.deepEqual(result, { brief: 'Objective.\n# Tokens\n- a\nScope: S' });
+});
+
+test('the Shared skeleton line still works alone and together with the Design system line', () => {
+  assert.deepEqual(briefFor(briefs('A\nShared skeleton: yes'), 'alpha', 'SKEL'), { brief: 'A\nSKEL' });
+  assert.deepEqual(briefFor(briefs('A\n- Shared skeleton: yes\n- Design system: yes'), 'alpha', 'SKEL', 'DESIGN'), { brief: 'A\nSKEL\nDESIGN' });
+});
+
+test('a brief relying on a missing design system is refused with the feature named; others are not', () => {
+  const refused = briefFor(briefs('A\nDesign system: yes'), 'alpha', 'SKEL');
+  assert.ok('error' in refused && refused.error.includes('alpha') && /Design system/.test(refused.error));
+  assert.deepEqual(briefFor(briefs('A'), 'alpha'), { brief: 'A' });
+});
+
+function publishing() {
+  let accept: (heading: string, text: string) => void = () => {};
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  return {
+    publish: (heading: string, text: string) => accept(heading, text),
+    release,
+    subscribe: (callback: typeof accept) => {
+      accept = callback;
+      return () => {};
+    },
+    chunks: (async function* () {
+      await held;
+      yield '## Assumptions\n- one\n';
+    })(),
+  };
+}
+
+test('a brief with the Design system line waits for the section, even one published after the brief', async () => {
+  const planner = publishing();
+  const delivered: Record<string, string> = {};
+  const done = deliverPlan({
+    chunks: planner.chunks,
+    subscribe: planner.subscribe,
+    deliver: async (feature, brief) => {
+      delivered[feature] = brief;
+      return ok(feature);
+    },
+    store: async () => {},
+  });
+  planner.publish('alpha', 'Objective.\nDesign system: yes');
+  planner.publish('beta', 'Objective B.');
+  await sleep(10);
+  assert.deepEqual(Object.keys(delivered), ['beta']);
+  planner.publish('Design system', 'DESIGN');
+  await sleep(10);
+  assert.match(delivered.alpha, /^DESIGN$/m);
+  planner.release();
+  await done;
+});
+
+test('a run that ends without a Design system section refuses the briefs that rely on it', async () => {
+  const planner = publishing();
+  const delivered: string[] = [];
+  const done = deliverPlan({
+    chunks: planner.chunks,
+    subscribe: planner.subscribe,
+    deliver: async (feature) => (delivered.push(feature), ok(feature)),
+    store: async () => {},
+  });
+  planner.publish('alpha', 'Objective.\nDesign system: yes');
+  planner.publish('beta', 'Objective B.');
+  planner.release();
+  const text = await done;
+  assert.deepEqual(delivered, ['beta']);
+  assert.match(text, /alpha: The brief of alpha relies on the design system/);
+});

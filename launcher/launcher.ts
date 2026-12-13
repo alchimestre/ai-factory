@@ -8,8 +8,11 @@ import {
   SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, validateTag,
 } from './sandbox.ts';
+import { DEFAULT_BROWSER_IMAGE, readCapped } from './inspection.ts';
+import { inspectSandbox } from './browser-job.ts';
+import type { BrowserKube } from './browser-job.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
-import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, required, tlsOptions } from '../agent/service.ts';
+import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson as readObject, required, tlsOptions } from '../agent/service.ts';
 
 const CONTROL_PORT = 8443;
 const ARCHIVE_PORT = 8080;
@@ -25,6 +28,7 @@ const HTTP_METHOD_NOT_ALLOWED = 405;
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR = 500;
 const HTTP_BAD_GATEWAY = 502;
+const ERROR_CHARS = 1_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
@@ -47,6 +51,7 @@ const config = {
   buildImage: required('BUILD_IMAGE'),
   buildCommand: required('BUILD_COMMAND'),
   runCommand: required('RUN_COMMAND'),
+  browserImage: process.env.BROWSER_IMAGE || DEFAULT_BROWSER_IMAGE,
   npmRegistry: required('NPM_REGISTRY'),
   runImage: process.env.RUN_IMAGE || undefined,
   env: JSON.parse(process.env.SANDBOX_ENV ?? '{}') as Record<string, string>,
@@ -81,8 +86,9 @@ async function handleControl(request: IncomingMessage, response: ServerResponse)
   const caller = (request.socket as TLSSocket).getPeerCertificate().subject?.CN;
   if (caller !== config.orchestrator) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} is not the orchestrator` });
   try {
-    const [, collection, id] = new URL(request.url ?? '/', 'https://launcher').pathname.split('/');
+    const [, collection, id, action] = new URL(request.url ?? '/', 'https://launcher').pathname.split('/');
     if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
+    if (request.method === 'POST' && id && action === 'inspections') return reply(response, HTTP_OK, await inspect(id, await readInspectionBody(request)));
     if (request.method === 'POST' && !id) return reply(response, HTTP_CREATED, await start(await readJson(request)));
     if (request.method === 'GET' && id) return reply(response, HTTP_OK, await describe(id));
     if (request.method === 'DELETE' && id) return reply(response, HTTP_ACCEPTED, await destroy(id));
@@ -128,6 +134,26 @@ async function describe(id: string) {
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
   return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: failureLog(pods.items, phases), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+}
+
+async function readInspectionBody(request: IncomingMessage): Promise<{ paths?: unknown }> {
+  try {
+    return await readObject<{ paths?: unknown }>(request);
+  } catch (error) {
+    throw httpError(HTTP_BAD_REQUEST, (error as Error).message);
+  }
+}
+
+const browserKube: BrowserKube = {
+  kube,
+  logs: kubeText,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: Date.now,
+  log,
+};
+
+function inspect(id: string, body: { paths?: unknown }) {
+  return inspectSandbox(id, body, browserKube, config);
 }
 
 async function destroy(id: string) {
@@ -209,8 +235,8 @@ async function createOrKeep(kind: Kind, body: object): Promise<void> {
   });
 }
 
-function kube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
-  const options = {
+function kubeOptions(method: string, path: string) {
+  return {
     method,
     host: process.env.KUBERNETES_SERVICE_HOST,
     port: process.env.KUBERNETES_SERVICE_PORT,
@@ -218,6 +244,24 @@ function kube<T = unknown>(method: string, path: string, body?: object): Promise
     ca: readFileSync(`${SERVICE_ACCOUNT_DIR}/ca.crt`),
     headers: { Authorization: `Bearer ${readFileSync(`${SERVICE_ACCOUNT_DIR}/token`, 'utf8')}`, 'Content-Type': 'application/json' },
   };
+}
+
+// A pod's log is plain text, not the JSON the other calls read; reading stops at the output cap.
+function kubeText(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = https.request(kubeOptions('GET', path), (response) => {
+      readCapped(response).then((text) => {
+        if ((response.statusCode ?? HTTP_OK) < HTTP_REDIRECT_START) return resolve(text);
+        reject(httpError(response.statusCode ?? HTTP_SERVER_ERROR, text.slice(0, ERROR_CHARS)));
+      }, reject);
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+function kube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
+  const options = kubeOptions(method, path);
   return new Promise((resolve, reject) => {
     const request = https.request(options, (response) => collectJson(response, resolve, reject));
     request.on('error', reject);

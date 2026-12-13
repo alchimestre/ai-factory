@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parseArgs, parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { instructionsFor, REVIEW_TYPES, reviewAll, type ReviewType } from '../agent/reviewer.ts';
+import { instructionsFor, judgeReviews, REVIEW_TYPES, reviewAll, type ReviewType } from '../agent/reviewer.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from '../agent/model.ts';
 import { usageOf } from '../agent/telemetry.ts';
 import type { Models } from '@earendil-works/pi-ai';
@@ -22,7 +22,9 @@ const REPO_ROOT = new URL('..', import.meta.url);
 const PROMPT_DIR = new URL('agent/prompts/', REPO_ROOT);
 const MAX_IN_FLIGHT = 8;
 const LINE_TOLERANCE = 3;
-const USAGE = 'usage: node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b]';
+const USAGE = 'usage: node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge rule|judge] [--judge-model <provider/model[:thinking]>]';
+const MERGES = ['rule', 'judge'] as const;
+export type Merge = typeof MERGES[number];
 
 // A finding line that blocks: it starts (after list or emphasis marks) with CRITICAL or REQUIRED.
 const BLOCKING_LINE = /^[\s*\-\d.)#`]*(CRITICAL|REQUIRED)\b/;
@@ -30,12 +32,21 @@ const BLOCKING_LINE = /^[\s*\-\d.)#`]*(CRITICAL|REQUIRED)\b/;
 export class UsageError extends Error {}
 
 // True when a CRITICAL or REQUIRED finding line names `file` at a line within ±3 of `line`.
-export function findingNames(findings: string[], file: string, line: number): boolean {
+export function findingNames(findings: string[], file: string, line: number, blocking: RegExp = BLOCKING_LINE): boolean {
   if (!file) return false;
   const escaped = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const location = new RegExp(`(?:^|[^\\w./-])${escaped}:(\\d+)`, 'g');
-  return findings.some((finding) => BLOCKING_LINE.test(finding)
+  return findings.some((finding) => blocking.test(finding)
     && [...finding.matchAll(location)].some((match) => Math.abs(Number(match[1]) - line) <= LINE_TOLERANCE));
+}
+
+// The lines a merge mode treats as blocking: rule has CRITICAL lines of the type reviews, judge has CRITICAL and REQUIRED lines of the judge.
+const CRITICAL_LINE = /^[\s*\-\d.)#`]*CRITICAL\b/;
+
+// A defect case is caught when the merged verdict blocks and a blocking line names the expected file within 3 lines of the expected line.
+export function isMergeCaught(expected: Expected, merge: Merge, blocked: boolean, lines: string[]): boolean {
+  if (expected.type === null || !blocked) return false;
+  return findingNames(lines, expected.file, expected.line, merge === 'rule' ? CRITICAL_LINE : BLOCKING_LINE);
 }
 
 export function isCaught(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
@@ -50,21 +61,24 @@ export function readExpected(caseName: string): Expected {
   return JSON.parse(readFileSync(`${CASE_DIR}${caseName}/expected.json`, 'utf8')) as Expected;
 }
 
-type Options = { label: string; reps: number; model: string; types: ReviewType[]; cases: string[] };
+type Options = { label: string; reps: number; model: string; types: ReviewType[]; cases: string[]; merge?: Merge; judgeModel: string };
 
 export function parseOptions(argv: string[]): Options {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, options: { model: { type: 'string' }, types: { type: 'string' }, cases: { type: 'string' } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: { model: { type: 'string' }, types: { type: 'string' }, cases: { type: 'string' }, merge: { type: 'string' }, 'judge-model': { type: 'string' } } });
   } catch (error) {
     throw new UsageError(String(error instanceof Error ? error.message : error));
   }
   const [label, repsText, ...extra] = parsed.positionals;
-  const { model, types, cases } = parsed.values;
+  const { model, types, cases, merge } = parsed.values;
+  const judgeModel = parsed.values['judge-model'] ?? model;
+  if (merge !== undefined && !(MERGES as readonly string[]).includes(merge)) throw new UsageError(`--merge must be rule or judge, got ${merge}`);
   if (!label || !repsText || !model || extra.length > 0) throw new UsageError('needs <label>, <reps> and --model');
   if (!/^[1-9]\d*$/.test(repsText)) throw new UsageError(`reps must be a positive integer, got ${repsText}`);
   try {
     parseModelSpec(model);
+    parseModelSpec(judgeModel as string);
   } catch (error) {
     throw new UsageError(String(error instanceof Error ? error.message : error));
   }
@@ -77,12 +91,14 @@ export function parseOptions(argv: string[]): Options {
   const wanted = cases === undefined ? available : cases.split(',');
   const unknownCase = wanted.find((name) => !available.includes(name));
   if (unknownCase !== undefined || wanted.length === 0) throw new UsageError(`unknown case ${unknownCase ?? ''}`);
-  return { label, reps: Number(repsText), model, types: chosen as ReviewType[], cases: wanted };
+  return { label, reps: Number(repsText), model, types: chosen as ReviewType[], cases: wanted, merge: merge as Merge | undefined, judgeModel: judgeModel as string };
 }
 
 export async function runBench(argv: string[], deps: Deps, out: (line: string) => void = console.log): Promise<void> {
-  const { label, reps, model, types, cases } = parseOptions(argv);
+  const { label, reps, model, types, cases, merge, judgeModel } = parseOptions(argv);
   const spec = parseModelSpec(model);
+  const judgeSpec = parseModelSpec(judgeModel);
+  const judgePrompt = merge === 'judge' ? readFileSync(new URL('review-judge.md', PROMPT_DIR), 'utf8') : '';
   const prompts = Object.fromEntries(REVIEW_TYPES.map((type) => [type, readFileSync(new URL(`reviewer-${type}.md`, PROMPT_DIR), 'utf8')])) as Record<ReviewType, string>;
   const contents = new Map(cases.map((name) => {
     const brief = readFileSync(`${CASE_DIR}${name}/brief.md`, 'utf8');
@@ -104,6 +120,32 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
     if ('error' in review) {
       console.error(`${name} rep ${rep}: ${review.error}`);
       process.exitCode = 1;
+      return;
+    }
+    if (merge) {
+      const merged = { ...review, merge };
+      let lines: string[];
+      let blocked: boolean;
+      if (merged.merge === 'judge') {
+        const judged = await judgeReviews(async (judgeContent) => {
+          const answer = await deps.complete(judgeSpec, judgePrompt, judgeContent);
+          cost += answer.cost;
+          return 'error' in answer ? { error: answer.error } : { text: answer.text };
+        }, content, merged.reviews);
+        lines = judged.findings.split('\n');
+        blocked = !judged.approved;
+      } else {
+        lines = merged.reviews.flatMap((entry) => entry.findings);
+        blocked = merged.findings.some((line) => line.includes('CRITICAL'));
+      }
+      out(JSON.stringify({
+        label, case: name, rep, merge, model, judgeModel,
+        blocked,
+        caught: isMergeCaught(expected, merge, blocked, lines),
+        cleanBlock: expected.type === null && blocked,
+        seconds: (Date.now() - started) / 1000,
+        cost,
+      }));
       return;
     }
     for (const type of types) {

@@ -1,4 +1,4 @@
-const NOT_FEATURES = new Set(['assumptions', 'too large', 'shared skeleton', 'outline']);
+const NOT_FEATURES = new Set(['assumptions', 'too large', 'shared skeleton', 'design system', 'outline']);
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const DEPENDS_ON = /^\s*(?:[-*]\s+)?(?:\*\*)?depends on(?:\*\*)?\s*:\s*(?:\*\*)?(.*)$/i;
 
@@ -42,6 +42,11 @@ export function parsePlan(plan: string, ended = true): Map<string, string> {
 // The body of the `## Shared skeleton` section, or undefined when the plan has none.
 export function planSkeleton(plan: string, ended = true): string | undefined {
   return completeSections(plan, ended).find(([name]) => name.toLowerCase() === 'shared skeleton')?.[1];
+}
+
+// The body of the `## Design system` section, or undefined when the plan has none.
+export function planDesign(plan: string, ended = true): string | undefined {
+  return completeSections(plan, ended).find(([name]) => name.toLowerCase() === 'design system')?.[1];
 }
 
 // The body of the named section (lower case), or undefined.

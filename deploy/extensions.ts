@@ -8,6 +8,7 @@ export type SandboxSettings = {
   fetchImage: string;
   buildImage: string;
   runImage?: string;
+  browserImage?: string;
   buildCommand: string;
   runCommand: string;
   ttlSeconds: number;

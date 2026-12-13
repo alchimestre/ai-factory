@@ -30,12 +30,12 @@ export function advisorExtension(models: Models, spec: ModelSpec, instructions: 
 }
 
 // One fresh-context completion: no history, no tools.
-export async function askModel(models: Models, spec: ModelSpec, instructions: string, content: string, role: string, feature?: string): Promise<{ text: string } | { error: string }> {
+export async function askModel(models: Models, spec: ModelSpec, instructions: string, content: string, role: string, feature?: string, images: string[] = []): Promise<{ text: string } | { error: string }> {
   const model = models.getModel(spec.provider, spec.modelId);
   if (!model) throw new Error(`no model ${spec.provider}/${spec.modelId}`);
   const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
   const started = Date.now();
-  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: started }] }, { reasoning });
+  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content: images.length ? [{ type: 'text' as const, text: content }, ...images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' }))] : content, timestamp: started }] }, { reasoning });
   const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('');
   const call = { role, provider: spec.provider, model: spec.modelId, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) };
   recordLlm(call, feature);

@@ -5,7 +5,7 @@ import { CoderPool, codersOf, Factory } from '../orchestrator.ts';
 const SHA = 'b'.repeat(40);
 const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
 
-function setup(reply: unknown) {
+function setup(reply: unknown, brief = 'B') {
   const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const bodies: Array<Record<string, unknown>> = [];
   const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:1'])), ...NO_PEERS }, 'run', (event, fields) => events.push({ event, fields: fields as Record<string, unknown> }));
@@ -15,7 +15,7 @@ function setup(reply: unknown) {
       return reply;
     },
   });
-  const review = (): Promise<{ outcome: string }> => (factory as unknown as { review(w: object, s: string, p: string): Promise<{ outcome: string }> }).review({ feature: 'greet', brief: 'B', scenarioSet: '' }, SHA, 'Passed.');
+  const review = (): Promise<{ outcome: string }> => (factory as unknown as { review(w: object, s: string, p: string): Promise<{ outcome: string }> }).review({ feature: 'greet', brief, scenarioSet: '' }, SHA, 'Passed.');
   return { events, bodies, review };
 }
 
@@ -25,10 +25,16 @@ const REVIEWS = [
 ];
 const REPLY = { approved: false, findings: ['[safety] CRITICAL: x'], reviews: REVIEWS };
 
-test('the review request asks for code and safety', async () => {
+test('the review request asks for the types on the brief\'s Reviews line', async () => {
+  const { bodies, review } = setup(REPLY, 'B\nReviews: code, ui');
+  await review();
+  assert.deepEqual(bodies[0].types, ['code', 'ui']);
+});
+
+test('the review request asks for code alone when the brief has no Reviews line', async () => {
   const { bodies, review } = setup(REPLY);
   await review();
-  assert.deepEqual(bodies[0].types, ['code', 'safety']);
+  assert.deepEqual(bodies[0].types, ['code']);
 });
 
 test('the outcome text shows each type, its verdict and findings in order', async () => {

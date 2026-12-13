@@ -45,11 +45,26 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Planner | Splits the spec into ordered features and writes one brief per feature; see [Planning](#planning) | Claude Opus, low | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Asks another coder over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a failed delivery; only the orchestrator consults it. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
+| Designer | One fresh-context call that writes a markdown design system (tokens, layout, component states, feedback, WCAG 2.2 AA) for a specification; only the planner may call it (`POST /designs`). Optional: omit `roles.designer` | Claude Sonnet, medium | `agent/designer.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it, once per review type (`code`, `ux`, `ui`, `safety`; each with its own prompt); advisory: findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches and promotes green candidates onto `integration` | none | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
 | Local launcher | Builds and starts a SHA in a Docker container on 127.0.0.1 | none | `launcher/docker.ts` |
+
+The judge's verdicts are `pass`, `fail` and `unsure`. On `unsure`, the orchestrator opens a question and waits for a person to answer it over HTTP, on the same server and with the same operator auth as `/plan/brief`.
+
+A question is `{"id": string, "feature": string, "commit": string, "scenarios": string[], "asked": string}`: `id` is 16 random lowercase hex characters and `asked` is ISO 8601.
+
+- `GET /questions` returns 200 `{"questions": Question[]}`: open questions only, oldest first.
+- `POST /questions/<id>` takes `{"verdict": "pass"|"fail", "note"?: string}` with a note of at most 2000 characters, and returns 200 `{"ok": true}`.
+- Errors: 400 `{"error": string}` for a bad body; 404 `{"error": string}` for an unknown or already-answered id; 403 for a caller that is not the operator (on both routes).
+
+`pass` delivers the commit as if the judge had passed it. `fail` sends the feature back to its coder with the note as feedback, counting one round toward the round limit; if that rework fails to start, the question is reported as failed.
+
+The orchestrator waits `humanTimeoutSeconds` (`HUMAN_TIMEOUT_SECONDS`, default 600; see [Configure a factory](#configure-a-factory)), and at most 50 questions are open at once. When a question times out, the cap is reached or the wait is 0, the feature stops as before: `Stopped at <commit> for a person: the judge could not decide on: ...`.
+
+The operator CLI (`agent/operator.ts`) polls `GET /questions` every 2 s while it waits for its task, and reads `pass` or `fail <note>` from stdin. When stdin is not a TTY it answers nothing. Bench runs (`bench/orchestrator.ts`) answer nothing, and `deploy/local.ts run` sets `HUMAN_TIMEOUT_SECONDS=0`, so bench and local runs never wait.
 
 ### How a feature lands
 
@@ -60,7 +75,8 @@ flowchart LR
   build -->|build fails| push
   judge -->|check fails| push
   judge -->|pass| merge[Integrator merges a<br/>candidate ref]
-  judge -.->|pass| review[Reviewer reads<br/>the diff, advisory]
+  judge -.->|pass| review[Reviewer reads<br/>the diff]
+  review -->|rule or judge:<br/>does not approve| push
   merge --> test[Candidate built<br/>and tested]
   test -->|conflict or red:<br/>coder merges integration| push
   test -->|green| integ[Fast-forward<br/>integration]
@@ -73,7 +89,7 @@ flowchart LR
 | Start | `node server.js` on port 8080, or the repository's `factory/run` |
 | Retries | Build and check failures go back to the coder, up to 3 rounds in total |
 | Candidates | Merged under `refs/candidates/`; only a green candidate is fast-forwarded onto `integration` |
-| Review | Reads the delivered commit's diff, never before delivery; the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
+| Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `advisory` (default) reports findings and never blocks; `rule` waits for the review and sends the feature back when any finding line holds `CRITICAL`, with only the CRITICAL and REQUIRED lines; `judge` waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
 
 ### Planning
 
@@ -163,7 +179,10 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 |---|---|
 | `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
 | `image` | Agent image |
-| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
+| `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `designer` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
+| `roles.judge.confidenceFloor` / `CONFIDENCE_FLOOR` | Optional number above 0.5 and below 1: the judge passes a scenario at or above this confidence and fails it at or below 1 minus it. Default `0.7`; any other value stops the judge at start-up |
+| `review.merge` | Optional: `advisory` (default; findings never block), `rule` (a `CRITICAL` finding sends the feature back) or `judge` (a review-judge model decides). Any other value is refused when the factory file is loaded |
+| `review.judgeModel` | Optional `provider/model[:thinking]` of the review judge in `judge` mode; defaults to `roles.reviewer.model` |
 | `roles.reviewer.types` | Optional map `{<type>: {model: string}}` giving a review type (`code`, `ux`, `ui`, `safety`) its own model, e.g. `types: {safety: {model: "anthropic/claude-opus-5-5:low"}}`. A type without an entry uses `roles.reviewer.model` |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
@@ -174,10 +193,12 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
 | `sandbox.allowedHosts` | Extra HTTPS hosts build pods may reach under `cilium`, e.g. a language's package registry; `open` already allows any HTTPS host |
 | `sandbox.buildImage`, `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
+| `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks the `ui` and `ux` reviewers see (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
 | `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
+| `humanTimeoutSeconds` / `HUMAN_TIMEOUT_SECONDS` | Optional seconds the orchestrator waits for a person to answer an `unsure` verdict; default `600`, `0` means do not wait |
 | `extensions` | Extension directories, relative to the factory file (its symlink target when `factories/<name>.yaml` links into a project repo), applied in order; see [Extensions](#extensions) |
 
 ## Extensions
@@ -281,8 +302,8 @@ In Orca, `viewer/` is a plugin that adds Factory Viewer to the tab bar's + menu;
 | `FACTORY=<name> bench/planner.sh <results> <reps> <spec>...` | The deployed planner model on specs: time, cost, feature names and brief parts |
 | `bench/tool-calls.ts` | Tool-call accuracy on `bench/tool-cases.ts` |
 | `bench/score.ts`, `bench/score-orchestrator.ts` | Pass rate, rounds, time and cost from a results file |
-| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost) |
-| `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model |
+| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge rule|judge] [--judge-model <provider/model[:thinking]>]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost); with `--merge rule\|judge` one line per case and rep after merging as the reviewer service does (blocked, caught, clean block, seconds, cost) |
+| `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model; a second table per merge mode, model and judge model for `--merge` lines |
 
 ## Develop
 

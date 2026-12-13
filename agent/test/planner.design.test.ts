@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { plannerExtension, plannerInstructions } from '../planner.ts';
+
+type Tool = { name: string; parameters?: unknown; execute: (args: object, api?: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> };
+const toolsOf = (extension: unknown) => (extension as { tools: Tool[] }).tools;
+
+// The api of a planner conversation whose first user message is the request of run `run`.
+const apiOf = (run: string) => ({ entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: `Build a todo app\n\nPlan id: ${run}` }] }] }) });
+
+const servers: Server[] = [];
+test.after(() => servers.forEach((server) => (server.closeAllConnections(), server.close())));
+
+async function serve(handler: (body: string) => Promise<{ status: number; body: string }>): Promise<{ url: string; received: string[] }> {
+  const received: string[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      received.push(body);
+      void handler(body).then(({ status, body: text }) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(text));
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, received };
+}
+
+const prompt = readFileSync(new URL('../prompts/planner.md', import.meta.url), 'utf8');
+
+test('with a designer the planner has request_design and its prompt carries the design rules', () => {
+  const names = toolsOf(plannerExtension('http://orchestrator', 'http://designer')).map((tool) => tool.name);
+  assert.deepEqual(names, ['publish_brief', 'request_design']);
+  const text = plannerInstructions(prompt, true);
+  assert.match(text, /request_design/);
+  assert.match(text, /Design system: yes/);
+  assert.doesNotMatch(text, /<!--/);
+});
+
+test('without a designer there is no request_design tool and the prompt names neither it nor the design system', () => {
+  assert.deepEqual(toolsOf(plannerExtension('http://orchestrator')).map((tool) => tool.name), ['publish_brief']);
+  const text = plannerInstructions(prompt, false);
+  assert.doesNotMatch(text, /request_design/);
+  assert.doesNotMatch(text, /Design system/);
+  assert.doesNotMatch(text, /<!--/);
+});
+
+test('the request_design schema has a specification and no plan or run id', () => {
+  // Functions drop out of the JSON; what stays is the name, description and schema.
+  const schema = JSON.stringify(toolsOf(plannerExtension('http://orchestrator', 'http://designer'))[1]);
+  assert.match(schema, /specification/);
+  assert.doesNotMatch(schema, /plan.?id|run.?id/i);
+});
+
+test('request_design returns before the designer answers, then publishes one Design system section to the planner\'s own run', async () => {
+  const orchestrator = await serve(async () => ({ status: 204, body: '' }));
+  const designer = await serve(async () => {
+    await sleep(100);
+    return { status: 200, body: JSON.stringify({ design: '# Tokens' }) };
+  });
+  const tool = toolsOf(plannerExtension(orchestrator.url, designer.url))[1];
+  // A run id the model passes is ignored: the schema does not know it.
+  const result = await tool.execute({ specification: 'A todo app', planId: 'other' }, apiOf('run'), {});
+  assert.equal(result.output[0].text, 'requested');
+  assert.deepEqual(orchestrator.received, []);
+  await sleep(30);
+  assert.deepEqual(designer.received.map((body) => JSON.parse(body)), [{ specification: 'A todo app' }]);
+  await sleep(300);
+  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body)), [{ planId: 'run', heading: 'Design system', text: '# Tokens' }]);
+});
+
+test('a second request_design in the same run returns at once and does not call the designer again', async () => {
+  const orchestrator = await serve(async () => ({ status: 204, body: '' }));
+  const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
+  const tool = toolsOf(plannerExtension(orchestrator.url, designer.url))[1];
+  assert.equal((await tool.execute({ specification: 'a' }, apiOf('run'), {})).output[0].text, 'requested');
+  const second = await tool.execute({ specification: 'b' }, apiOf('run'), {});
+  assert.equal(second.output[0].text, 'already requested');
+  assert.equal(second.isError, false);
+  await sleep(200);
+  assert.equal(designer.received.length, 1);
+  assert.equal(orchestrator.received.length, 1);
+});
+
+test('another run may ask for its own design', async () => {
+  const orchestrator = await serve(async () => ({ status: 204, body: '' }));
+  const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
+  const tool = toolsOf(plannerExtension(orchestrator.url, designer.url))[1];
+  await tool.execute({ specification: 'a' }, apiOf('one'), {});
+  await tool.execute({ specification: 'a' }, apiOf('two'), {});
+  await sleep(200);
+  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body).planId).sort(), ['one', 'two']);
+});
+
+test('a conversation without a plan id requests no design', async () => {
+  const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
+  const tool = toolsOf(plannerExtension('http://orchestrator', designer.url))[1];
+  const none = { entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 'no id here' }] }] }) };
+  const result = await tool.execute({ specification: 'a' }, none, {});
+  assert.equal(result.isError, true);
+  await sleep(50);
+  assert.deepEqual(designer.received, []);
+});
+
+test('a design over 20,000 characters is published cut with a note; one of exactly 20,000 is published unchanged', async () => {
+  const orchestrator = await serve(async () => ({ status: 204, body: '' }));
+  const long = 'x'.repeat(20_001);
+  const exact = 'y'.repeat(20_000);
+  for (const [run, design] of [['long', long], ['exact', exact]]) {
+    const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design }) }));
+    await toolsOf(plannerExtension(orchestrator.url, designer.url))[1].execute({ specification: 'a' }, apiOf(run), {});
+  }
+  await sleep(300);
+  const published = Object.fromEntries(orchestrator.received.map((body) => JSON.parse(body) as { planId: string; text: string }).map(({ planId, text }) => [planId, text]));
+  assert.ok(published.long.startsWith(long.slice(0, 20_000)));
+  assert.ok(published.long.length > 20_000 && published.long.length < 20_300);
+  assert.match(published.long.slice(20_000), /cut/);
+  assert.equal(published.exact, exact);
+});
+
+test('a designer that answers 400 or 502, or is unreachable, publishes nothing and the call still returns', async () => {
+  const orchestrator = await serve(async () => ({ status: 204, body: '' }));
+  const args = { specification: 'x' };
+  for (const [index, status] of [400, 502].entries()) {
+    const designer = await serve(async () => ({ status, body: '{"error":"no"}' }));
+    const result = await toolsOf(plannerExtension(orchestrator.url, designer.url))[1].execute(args, apiOf(`failing-${index}`), {});
+    assert.equal(result.isError, false);
+    await sleep(100);
+    assert.equal(designer.received.length, 1, 'the designer was called');
+  }
+  const closed = await serve(async () => ({ status: 200, body: '{}' }));
+  const url = closed.url;
+  servers.pop()?.close();
+  // The designer is unreachable: the call must still have tried it, so a designer that is never called fails here.
+  let attempts = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (String(input).startsWith(url)) attempts++;
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const result = await toolsOf(plannerExtension(orchestrator.url, url))[1].execute(args, apiOf('unreachable'), {});
+    assert.equal(result.isError, false);
+    await sleep(200);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(attempts, 1);
+  assert.deepEqual(orchestrator.received, []);
+});

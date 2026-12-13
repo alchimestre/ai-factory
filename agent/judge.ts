@@ -17,7 +17,7 @@ const REACHABLE_POLL_MS = 1_000;
 const MAX_BODY_CHARS = 8_000;
 const CLASSIFIER_TEXT_BYTES = 8_192;
 const CLASSIFIER_FRAMING_BYTES = 512;
-const CONFIDENCE_FLOOR = 0.7;
+const DEFAULT_CONFIDENCE_FLOOR = 0.7;
 const HTTP_UNPROCESSABLE = 422;
 export const MAX_LOGGED_BODY_LENGTH = 500;
 
@@ -33,6 +33,15 @@ type Cookies = Map<string, string>;
 // A chat model stands in where the server cannot read label log-probabilities, such as a self-hosted model.
 type Classifier = ClassifierModel<ClassifierApi> | { chat: Model<Api>; reasoning?: ThinkingLevel };
 
+// The floor is read once, at start-up; an invalid CONFIDENCE_FLOOR stops the judge instead of falling back.
+export function parseConfidenceFloor(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_CONFIDENCE_FLOOR;
+  const floor = Number(raw);
+  if (!Number.isFinite(floor) || floor <= 0.5 || floor >= 1) throw new Error(`CONFIDENCE_FLOOR must be a number above 0.5 and below 1, got "${raw}"`);
+  return floor;
+}
+
+const CONFIDENCE_FLOOR = parseConfidenceFloor(process.env.CONFIDENCE_FLOOR);
 const podName = process.env.POD_NAME ?? '';
 const log = logger(podName.replace(/-\d+$/, ''));
 const models = factoryModels();
@@ -88,9 +97,11 @@ export function errorReply(error: unknown): { error: string; kind?: 'classifier'
 export async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier, emit: typeof log = log, judge: typeof decideOutcome = decideOutcome) {
   const results: { behaviour: string; outcome: Outcome }[] = [];
   const cookies: Cookies = new Map();
+  let answered = 0;
   for (const scenario of scenarios) {
     const filled = { ...scenario, request: fillRequest(scenario.request, cookies) };
     const observed = await send(address, filled.request);
+    if ('status' in observed) answered += 1;
     if ('setCookie' in observed) captureCookies(observed.setCookie, cookies);
     const { outcome, probability } = await judge(filled, observed, classifier);
     if (outcome !== 'pass') {
@@ -99,7 +110,8 @@ export async function judgeScenarios(feature: string, scenarios: Scenario[], add
     }
     results.push({ behaviour: scenario.behaviour, outcome });
   }
-  return summarise(results);
+  // `answered` counts the requests the app replied to at all, whatever the status; the orchestrator inspects only an app that served.
+  return { ...summarise(results), answered };
 }
 
 // A sandbox reports ready before every CNI has opened its network policy to the judge; a scenario sent then fails
@@ -276,9 +288,9 @@ function classifierFromEnv(): Classifier {
   return { chat, reasoning: thinkingLevel === 'off' ? undefined : thinkingLevel };
 }
 
-export function outcomeOf(probability: number): Outcome {
-  if (probability >= CONFIDENCE_FLOOR) return 'pass';
-  if (probability <= 1 - CONFIDENCE_FLOOR) return 'fail';
+export function outcomeOf(probability: number, floor: number = CONFIDENCE_FLOOR): Outcome {
+  if (probability >= floor) return 'pass';
+  if (probability <= 1 - floor) return 'fail';
   return 'unsure';
 }
 

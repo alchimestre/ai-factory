@@ -10,8 +10,10 @@ import { advisorExtension, shouldUseAdvisor } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
 import { coderEnv, coderExtension } from './coder.ts';
 import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
-import { plannerExtension } from './planner.ts';
+import { plannerExtension, plannerInstructions } from './planner.ts';
+import { parseReviewMerge } from './reviewer.ts';
 import { publishBrief } from './publish-brief.ts';
+import { questionsRoute } from './questions.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { CoderPool, codersOf, orchestratorExtension } from './orchestrator.ts';
@@ -40,7 +42,7 @@ useFactoryIdentity(podName);
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(',')));
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
-if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL')));
+if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL'), process.env.DESIGNER_URL));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
 if (advisorModel && shouldUseAdvisor(role, advisorModel)) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
@@ -62,7 +64,7 @@ const agent = {
   model: { provider: model.provider, modelId: model.modelId },
   thinkingLevel: model.thinkingLevel,
   compaction: { reserveTokens: Math.max(catalogModel.contextWindow - contextTokens, catalogModel.maxTokens) },
-  instructions: readFileSync(`${PROMPT_DIR}/${isCoder ? 'coder' : role}.md`, 'utf8'),
+  instructions: instructionsFor(readFileSync(`${PROMPT_DIR}/${isCoder ? 'coder' : role}.md`, 'utf8')),
   maxTurns: MAX_TOOL_ROUNDS,
 };
 // Another coder's question runs beside this coder's own work, on the same working copy, so it gets read-only tools.
@@ -74,8 +76,9 @@ const peerAgent = {
   maxTurns: PEER_MAX_TOOL_ROUNDS,
 };
 const root = await harness.root(context, { agent });
+const durableOptions = { harness, card: agentCard(), conversation: conversationFor, documents: true };
 const a2a = a2aHttpHandler(
-  createDurableA2A({ harness, card: agentCard(), conversation: conversationFor, documents: true }),
+  createDurableA2A(durableOptions),
   { authenticate: callerOf, maxBodyBytes: A2A_DOCUMENT_MAX_BODY_BYTES },
 );
 const server = createServer(serve);
@@ -89,8 +92,13 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/brief') return publishBrief(request, response);
+  if (role === 'orchestrator' && await questionsRoute(request, response)) return;
   if (await a2a(request, response)) return;
   response.writeHead(HTTP_NOT_FOUND).end();
+}
+
+function instructionsFor(prompt: string): string {
+  return role === 'planner' ? plannerInstructions(prompt, Boolean(process.env.DESIGNER_URL)) : prompt;
 }
 
 function callerOf(request: IncomingMessage): string | undefined {
@@ -153,6 +161,7 @@ function peersFromEnv() {
     launcherUrl: required('LAUNCHER_URL'),
     codeRepo: required('CODE_REPO_URL'),
     observer: required('SANDBOX_OBSERVER'),
+    reviewMerge: parseReviewMerge(process.env.REVIEW_MERGE),
   };
 }
 

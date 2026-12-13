@@ -4,6 +4,7 @@ import type { CustomModel, CustomProvider } from '../agent/model.ts';
 import type { SandboxSettings } from './extensions.ts';
 
 export type Role = { model: string; replicas?: number; contextTokens?: number };
+export type JudgeRole = Role & { confidenceFloor?: number };
 export type FactoryConfig = {
   name: string;
   image: string;
@@ -12,11 +13,15 @@ export type FactoryConfig = {
   providers?: Record<string, { baseUrl: string; models: CustomModel[] }>;
   // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
   extensions?: string[];
+  // `merge`: how reviews affect delivery: advisory (default), rule or judge. `judgeModel`: the review judge's model; defaults to the reviewer's.
+  review?: { merge?: string; judgeModel?: string };
+  humanTimeoutSeconds?: number;
   sandbox: Partial<SandboxSettings>;
   // Without `advisor`, the orchestrator gets no consult_advisor.
   // Only the orchestrator ever gets it.
+  // Without `designer`, no designer service runs; only the planner may call it.
   // `reviewer.types` runs a review type on its own model, by type name; other types use the reviewer's model.
-  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer' | 'judge', Role> & { advisor?: Role; reviewer: { types?: Record<string, { model: string }> } };
+  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer', Role> & { judge: JudgeRole } & { advisor?: Role; designer?: Role; reviewer: { types?: Record<string, { model: string }> } };
 };
 // `secret`: the value is the provider credential of that name, which the binding supplies.
 export type Env = { name: string; value: string; secret?: false } | { name: string; secret: true };
@@ -43,6 +48,10 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const codeRepo = value('CODE_REPO_URL', at.codeRepo);
   const coderUrls = value('CODER_URLS', Array.from({ length: replicasOf(roles.coder) }, (_, index) => at.agentUrl('coder', index)).join(','));
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
+  const merge = reviewMergeOf(config);
+  const mergeEnv = merge ? [value('REVIEW_MERGE', merge)] : [];
+  const judgeModel = config.review?.judgeModel;
+  const judgeEnv = judgeModel ? [value('REVIEW_JUDGE_MODEL', judgeModel), ...keyEnv(config, { model: judgeModel })] : [];
   const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(config, roles.advisor)] : [];
   return [
     {
@@ -61,17 +70,20 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         value('SANDBOX_OBSERVER', SANDBOX_OBSERVER),
         ...modelEnv(config, roles.orchestrator),
         ...advisor,
+        ...mergeEnv,
+        ...(config.humanTimeoutSeconds === undefined ? [] : [value('HUMAN_TIMEOUT_SECONDS', String(config.humanTimeoutSeconds))]),
       ],
     },
-    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), value('ORCHESTRATOR_URL', at.agentUrl('orchestrator', 0)), ...modelEnv(config, roles.planner)] },
+    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), value('ORCHESTRATOR_URL', at.agentUrl('orchestrator', 0)), ...(roles.designer ? [value('DESIGNER_URL', at.agentUrl('designer', 0))] : []), ...modelEnv(config, roles.planner)] },
     { role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
     {
       role: 'judge',
       port: 'https',
       script: 'agent/judge.ts',
-      env: [value('CALLERS', 'orchestrator'), value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge)],
+      env: [value('CALLERS', 'orchestrator'), value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge), ...(roles.judge.confidenceFloor === undefined ? [] : [value('CONFIDENCE_FLOOR', String(roles.judge.confidenceFloor))])],
     },
-    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), ...reviewModelsEnv(config, roles.reviewer.types)] },
+    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: uniqueEnv([value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), ...reviewModelsEnv(config, roles.reviewer.types), ...mergeEnv, ...judgeEnv]) },
+    ...(roles.designer ? [{ role: 'designer', port: 'https' as const, prompts: true, script: 'agent/designer.ts', env: [value('CALLERS', 'planner'), ...modelEnv(config, roles.designer)] }] : []),
     {
       role: 'integrator',
       port: 'https',
@@ -108,6 +120,21 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
   const env = [value('MODEL', role.model), ...keyEnv(config, role)];
   if (role.contextTokens) env.push(value('CONTEXT_TOKENS', String(role.contextTokens)));
   return env;
+}
+
+const REVIEW_MERGE_NAMES = ['advisory', 'rule', 'judge'];
+
+// review.merge as written, or undefined when the factory leaves it out; an unknown value is refused.
+export function reviewMergeOf(config: FactoryConfig): string | undefined {
+  const merge = config.review?.merge;
+  if (merge === undefined) return undefined;
+  if (!REVIEW_MERGE_NAMES.includes(merge)) throw new Error(`review.merge has unknown value ${JSON.stringify(merge)}; expected one of: ${REVIEW_MERGE_NAMES.join(', ')}`);
+  return merge;
+}
+
+// A provider key shared by several models is listed once.
+function uniqueEnv(env: Env[]): Env[] {
+  return env.filter((entry, index) => !entry.secret || env.findIndex((other) => other.secret && other.name === entry.name) === index);
 }
 
 const REVIEW_TYPE_NAMES = ['code', 'ux', 'ui', 'safety'];

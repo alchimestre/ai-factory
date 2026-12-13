@@ -46,11 +46,11 @@ export interface SandboxConfig {
   buildDeadlineSeconds?: number;
 }
 
-interface Condition { type: string; status: string }
+interface Condition { type: string; status: string; reason?: string }
 interface ContainerStatus { state?: { terminated?: { message?: string } } }
 export interface KubeObject {
   metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string>; deletionTimestamp?: string };
-  status?: { phase?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
+  status?: { phase?: string; podIP?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
 }
 
 const TAG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -116,6 +116,11 @@ export function jobState(job: KubeObject | undefined): PhaseState | undefined {
   if (holds('Complete')) return 'succeeded';
   if (holds('Failed')) return 'failed';
   return 'running';
+}
+
+// A job the cluster stopped for reaching its activeDeadlineSeconds.
+export function deadlineExceeded(job: KubeObject): boolean {
+  return (job.status?.conditions ?? []).some((c) => c.type === 'Failed' && c.status === 'True' && c.reason === 'DeadlineExceeded');
 }
 
 export function podState(pod: KubeObject | undefined): RunState | undefined {
@@ -198,6 +203,64 @@ export function runPod(id: string, config: SandboxConfig) {
     kind: 'Pod',
     metadata: { name: `${id}-run`, labels: labels(id, 'run') },
     spec: sandboxPodSpec(container, volumes, config),
+  };
+}
+
+// The headless browser of one inspection: it opens the app through its service and writes the answer to its log.
+export function inspectionJob(id: string, name: string, env: Record<string, string>, image: string, command: string, deadlineSeconds: number, config: SandboxConfig) {
+  const container = {
+    name: 'browser',
+    image,
+    command: ['sh', '-c', command],
+    env: [...extraEnv(config), { name: 'npm_config_registry', value: config.npmRegistry }, { name: 'HOME', value: '/tmp' }, ...Object.entries(env).map(([key, value]) => ({ name: key, value }))],
+  };
+  const dnsConfig = { options: [{ name: 'ndots', value: '1' }] };
+  return {
+    apiVersion: 'batch/v1',
+    kind: 'Job',
+    metadata: { name, labels: labels(id) },
+    spec: {
+      backoffLimit: 0,
+      activeDeadlineSeconds: deadlineSeconds,
+      template: { metadata: { labels: labels(id, 'inspect') }, spec: { ...sandboxPodSpec(container, [], config), dnsConfig } },
+    },
+  };
+}
+
+// The browser's pods may reach the app; the observer's policy admits only the observer.
+export function inspectionPolicy(id: string) {
+  return {
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata: { name: `${id}-inspect`, labels: labels(id) },
+    spec: {
+      podSelector: { matchLabels: labels(id, 'run') },
+      policyTypes: ['Ingress'],
+      ingress: [{ from: [{ podSelector: { matchLabels: labels(id, 'inspect') } }], ports: [{ port: APP_PORT }] }],
+    },
+  };
+}
+
+// The browser pod of one inspection may reach the app's pod address on the app port and the npm registry, and nothing else.
+// DNS is allowed because the registry is named by its service host.
+export function inspectionEgress(id: string, name: string, appPodIp: string, registryUrl: string, observerNamespace: string) {
+  const registry = new URL(registryUrl);
+  const registryPort = Number(registry.port) || (registry.protocol === 'https:' ? 443 : 80);
+  const dns = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } };
+  const cache = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': observerNamespace } }, podSelector: { matchLabels: { app: 'npm-cache' } } };
+  return {
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata: { name, labels: labels(id) },
+    spec: {
+      podSelector: { matchLabels: { 'job-name': name } },
+      policyTypes: ['Egress'],
+      egress: [
+        { to: [{ ipBlock: { cidr: `${appPodIp}/32` } }], ports: [{ port: APP_PORT, protocol: 'TCP' }] },
+        { to: [cache], ports: [{ port: registryPort, protocol: 'TCP' }] },
+        { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
+      ],
+    },
   };
 }
 

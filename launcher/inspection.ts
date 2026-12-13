@@ -1,0 +1,113 @@
+// What both launchers share for POST /sandboxes/<id>/inspections: the request check, the script the headless browser runs, and its answer.
+import type { Readable } from 'node:stream';
+
+export const DEFAULT_BROWSER_IMAGE = 'mcr.microsoft.com/playwright:v1.57.0-noble';
+// The budget of page loads, screenshots and the axe run; it starts once the packages are installed.
+export const INSPECTION_DEADLINE_MS = 60_000;
+// The setup step (npm install) has its own allowance, outside the inspection budget.
+export const INSTALL_DEADLINE_MS = 120_000;
+export const MAX_PATHS = 5;
+export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+export const AXE_CORE_VERSION = '4.10.2';
+const FALLBACK_PLAYWRIGHT_VERSION = '1.57.0';
+// The script's exit code and message when the inspection budget runs out.
+export const BUDGET_EXIT_CODE = 124;
+export const BUDGET_MESSAGE = 'inspection budget exceeded';
+
+// Raised by a runner whose browser ran past the deadline.
+export class InspectionTimeout extends Error {}
+
+// Raised when the browser's output or pod log passes MAX_OUTPUT_BYTES.
+export class OutputTooLarge extends Error {
+  constructor() {
+    super(`the browser output exceeded the ${MAX_OUTPUT_BYTES} byte cap`);
+  }
+}
+
+// A failure with the HTTP status the launcher answers.
+export class InspectionError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// The paths to inspect, or the reason the body is refused.
+export function parsePaths(body: { paths?: unknown }): string[] | string {
+  if (body.paths === undefined) return ['/'];
+  if (!Array.isArray(body.paths)) return 'paths must be an array';
+  if (body.paths.length > MAX_PATHS) return `at most ${MAX_PATHS} paths`;
+  if (!body.paths.every((path) => typeof path === 'string' && path.startsWith('/'))) return 'every path must be a string starting with /';
+  return body.paths as string[];
+}
+
+// Reads a stream as text, stopping and rejecting as soon as it passes `max` bytes.
+export function readCapped(stream: Readable, max = MAX_OUTPUT_BYTES): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    stream.on('data', (chunk: Buffer | string) => {
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      size += buffer.length;
+      if (size > max) {
+        chunks.length = 0;
+        stream.destroy();
+        return reject(new OutputTooLarge());
+      }
+      chunks.push(buffer);
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    stream.on('error', reject);
+  });
+}
+
+// Runs inside the browser image, in /tmp: the image carries the browsers, not the playwright or axe-core packages.
+// Its timer starts when the script does, which is after the install step.
+const SCRIPT = `
+const { chromium } = require('playwright');
+const { readFileSync } = require('node:fs');
+setTimeout(() => {
+  console.error('${BUDGET_MESSAGE}');
+  process.exit(${BUDGET_EXIT_CODE});
+}, ${INSPECTION_DEADLINE_MS});
+const axeSource = readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
+(async () => {
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+    const inspections = [];
+    for (const path of JSON.parse(process.env.INSPECT_PATHS)) {
+      await page.goto(process.env.INSPECT_URL + path, { waitUntil: 'load' });
+      const png = await page.screenshot({ fullPage: true, type: 'png' });
+      await page.evaluate(axeSource);
+      const result = await page.evaluate(() => axe.run());
+      const violations = result.violations.map((v) => ({ id: v.id, impact: v.impact ?? null, help: v.help, nodes: v.nodes.length }));
+      inspections.push({ path, screenshot: png.toString('base64'), violations });
+    }
+    process.stdout.write(JSON.stringify({ inspections }));
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : String(error));
+  process.exit(1);
+});
+`;
+
+export function browserEnv(url: string, paths: string[]): Record<string, string> {
+  return { INSPECT_URL: url, INSPECT_PATHS: JSON.stringify(paths), INSPECT_SCRIPT: SCRIPT };
+}
+
+// The playwright package must match the browsers in the image, whose tag names the version. Every package is installed at an exact version.
+export function browserCommand(image: string): string {
+  const version = /:v(\d+\.\d+\.\d+)/.exec(image)?.[1] ?? FALLBACK_PLAYWRIGHT_VERSION;
+  return `cd /tmp && npm install --no-save --no-audit --no-fund --silent playwright@${version} axe-core@${AXE_CORE_VERSION} >&2 && printf '%s' "$INSPECT_SCRIPT" > inspect.js && node inspect.js`;
+}
+
+// The browser's standard output as the 200 body; anything else is a failure.
+export function parseInspections(output: string): { inspections: unknown[] } {
+  const parsed = JSON.parse(output) as { inspections?: unknown };
+  if (!Array.isArray(parsed.inspections)) throw new Error('the browser returned no inspections');
+  return { inspections: parsed.inspections };
+}

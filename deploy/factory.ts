@@ -188,6 +188,7 @@ function launcherEnv(): PodEnv[] {
     value('FETCH_IMAGE', sandbox.fetchImage),
     value('BUILD_IMAGE', sandbox.buildImage),
     ...(sandbox.runImage ? [value('RUN_IMAGE', sandbox.runImage)] : []),
+    ...(sandbox.browserImage ? [value('BROWSER_IMAGE', sandbox.browserImage)] : []),
     ...json(sandbox.env, 'SANDBOX_ENV'),
     ...json(sandbox.resources, 'SANDBOX_RESOURCES'),
     ...(sandbox.buildDeadlineSeconds ? [value('BUILD_DEADLINE_SECONDS', String(sandbox.buildDeadlineSeconds))] : []),

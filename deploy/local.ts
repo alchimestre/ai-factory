@@ -72,7 +72,8 @@ function setup(file: string): void {
 
 type Log = (...args: unknown[]) => void;
 
-async function up(log: Log = console.log): Promise<void> {
+// `orchestratorEnv` is added to the orchestrator's environment only.
+async function up(log: Log = console.log, orchestratorEnv: Record<string, string> = {}): Promise<void> {
   const state = loadState();
   const running = Object.keys(state.pids).filter((pod) => alive(state.pids[pod]));
   if (running.length) throw new Error(`${config.name} is already running (${running.join(', ')}); run down first`);
@@ -82,7 +83,7 @@ async function up(log: Log = console.log): Promise<void> {
   writePrompts();
   writeExtensionTools();
   for (const pod of podNames()) state.ports[pod] ??= await freePort();
-  const processes = [...agentProcesses(state), launcherProcess(state)];
+  const processes = [...agentProcesses(state, orchestratorEnv), launcherProcess(state)];
   for (const { pod, script, env } of processes) state.pids[pod] = start(pod, script, env).pid ?? 0;
   saveState(state);
   const late = await notListening(state, Date.now() + START_DEADLINE_MS);
@@ -134,7 +135,8 @@ async function runProject(projectDir: string): Promise<number> {
   // A stopped factory has no open store; restarting makes every agent begin without an earlier conversation.
   await down(console.error);
   await clearConversationStores(home);
-  await up(console.error);
+  // No person waits during a run, so the orchestrator stops at once on an unsure verdict.
+  await up(console.error, { HUMAN_TIMEOUT_SECONDS: '0' });
   resetAgentState(join(home, 'agents'));
   seedCode(projectDir);
   if (existsSync(join(projectDir, 'scenarios'))) pushScenarios(join(projectDir, 'scenarios'), runId ? `-${runId}` : '');
@@ -167,13 +169,14 @@ function spentSince(offsets: Record<string, number>): Totals {
   return totals;
 }
 
-function agentProcesses(state: State): Process[] {
+function agentProcesses(state: State, orchestratorEnv: Record<string, string> = {}): Process[] {
   const envFile = join(REPO_ROOT, '.env');
   const keys = { ...process.env, ...(existsSync(envFile) ? parseEnv(readFileSync(envFile, 'utf8')) : {}) };
   const specs = agentSpecs(config, addresses(state));
   return specs.flatMap((spec) => podsOf(spec).map((pod) => {
     const own = { ...common(state, pod), ...resolved([...providersEnv(config), ...spec.env], keys) };
-    const env = spec.port === 'a2a' ? { ...own, AGENT_URL: urlOf(state, pod) } : own;
+    const addressed = spec.port === 'a2a' ? { ...own, AGENT_URL: urlOf(state, pod) } : own;
+    const env = pod.startsWith('orchestrator-') ? { ...addressed, ...orchestratorEnv } : addressed;
     return { pod, script: spec.script ?? 'agent/agent.ts', env };
   }));
 }
@@ -194,6 +197,7 @@ function launcherProcess(state: State): Process {
     SANDBOX_ENV: JSON.stringify(sandbox.env ?? {}),
   };
   if (sandbox.runImage) env.RUN_IMAGE = sandbox.runImage;
+  if (sandbox.browserImage) env.BROWSER_IMAGE = sandbox.browserImage;
   if (sandbox.buildDeadlineSeconds) env.BUILD_DEADLINE_SECONDS = String(sandbox.buildDeadlineSeconds);
   if (sandbox.resources) env.SANDBOX_RESOURCES = JSON.stringify(sandbox.resources);
   return { pod: 'launcher-0', script: 'launcher/docker.ts', env };

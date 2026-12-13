@@ -48,6 +48,60 @@ test('an unknown type or an entry without a model is rejected naming the key', (
   assert.throws(() => reviewModelsEnv(config, { safety: {} as { model: string } }), /safety/);
 });
 
+const judgeEnv = (floor?: number) => agentSpecs({ ...config, roles: { ...config.roles, judge: { model, confidenceFloor: floor } } }, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' }).find((spec) => spec.role === 'judge')?.env ?? [];
+
+test('judge confidenceFloor becomes CONFIDENCE_FLOOR', () => {
+  assert.deepEqual(judgeEnv(0.8).find((entry) => entry.name === 'CONFIDENCE_FLOOR'), { name: 'CONFIDENCE_FLOOR', value: '0.8' });
+});
+
+test('the judge gets no CONFIDENCE_FLOOR without the key', () => {
+  assert.ok(!judgeEnv().some((entry) => entry.name === 'CONFIDENCE_FLOOR'));
+});
+
+const addresses = { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' };
+
+const envOf = (configured: FactoryConfig, role: string) => agentSpecs(configured, addresses).find((spec) => spec.role === role)?.env ?? [];
+
+test('without review.merge no review env is set, so reviews stay advisory', () => {
+  for (const role of ['orchestrator', 'reviewer']) assert.ok(!envNames(role).some((name) => name.startsWith('REVIEW_M') || name === 'REVIEW_JUDGE_MODEL'));
+});
+
+test('review.merge and review.judgeModel reach the reviewer, and the merge mode the orchestrator', () => {
+  const configured: FactoryConfig = { ...config, providerKeys: { anthropic: 'ANTHROPIC_API_KEY', typesafe: 'TYPESAFE_API_KEY' }, review: { merge: 'judge', judgeModel: 'typesafe/jev-latest' } };
+  assert.deepEqual(envOf(configured, 'orchestrator').filter((entry) => entry.name === 'REVIEW_MERGE'), [{ name: 'REVIEW_MERGE', value: 'judge' }]);
+  const reviewer = envOf(configured, 'reviewer');
+  assert.ok(reviewer.some((entry) => entry.name === 'REVIEW_MERGE' && 'value' in entry && entry.value === 'judge'));
+  assert.ok(reviewer.some((entry) => entry.name === 'REVIEW_JUDGE_MODEL' && 'value' in entry && entry.value === 'typesafe/jev-latest'));
+  assert.ok(reviewer.some((entry) => entry.name === 'TYPESAFE_API_KEY'));
+});
+
+test('humanTimeoutSeconds reaches the orchestrator as HUMAN_TIMEOUT_SECONDS, and is absent without the key', () => {
+  assert.deepEqual(envOf({ ...config, humanTimeoutSeconds: 0 }, 'orchestrator').filter((entry) => entry.name === 'HUMAN_TIMEOUT_SECONDS'), [{ name: 'HUMAN_TIMEOUT_SECONDS', value: '0' }]);
+  assert.ok(!envOf(config, 'orchestrator').some((entry) => entry.name === 'HUMAN_TIMEOUT_SECONDS'));
+});
+
+test('an unknown review.merge is rejected naming the value', () => {
+  assert.throws(() => agentSpecs({ ...config, review: { merge: 'strict' } }, addresses), /strict/);
+});
+
+test('a factory without roles.designer has no designer role', () => {
+  assert.ok(!specs.some((spec) => spec.role === 'designer'));
+});
+
+test('the planner gets DESIGNER_URL only when roles.designer exists', () => {
+  const planner = (configured: FactoryConfig) => agentSpecs(configured, { ...addresses, agentUrl: (role) => `https://${role}` }).find((spec) => spec.role === 'planner');
+  assert.ok(!planner(config)?.env.some((entry) => entry.name === 'DESIGNER_URL'));
+  const withDesigner = planner({ ...config, roles: { ...config.roles, designer: { model } } });
+  assert.deepEqual(withDesigner?.env.find((entry) => entry.name === 'DESIGNER_URL'), { name: 'DESIGNER_URL', value: 'https://designer' });
+});
+
+test('a factory with roles.designer has a designer role that only the planner may call', () => {
+  const designer = agentSpecs({ ...config, roles: { ...config.roles, designer: { model } } }, addresses).find((spec) => spec.role === 'designer');
+  assert.equal(designer?.script, 'agent/designer.ts');
+  assert.deepEqual(designer?.env.find((entry) => entry.name === 'CALLERS'), { name: 'CALLERS', value: 'planner' });
+  assert.ok(designer?.env.some((entry) => entry.name === 'MODEL'));
+});
+
 test('the planner is built without the advisor and keeps its model settings', () => {
   assert.ok(!envNames('planner').includes('ADVISOR_MODEL'));
   assert.ok(envNames('planner').includes('MODEL'));

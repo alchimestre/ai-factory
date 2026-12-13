@@ -11,12 +11,20 @@ roles:
   orchestrator: {model: "anthropic/claude-sonnet-5-5:low"}
   planner: {model: "anthropic/claude-opus-5-5:low"}
   advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
+  designer: {model: "anthropic/claude-sonnet-5-5:medium"} # optional: writes a design system for the planner
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
   # reviewer: # a review type on its own model; types without an entry use the reviewer's model
   #   model: "anthropic/claude-sonnet-5-5:medium"
   #   types: {safety: {model: "anthropic/claude-opus-5-5:low"}}
   judge: {model: "typesafe/jev-latest"}
+  # judge: # confidence floor, above 0.5 and below 1; default 0.7
+  #   model: "typesafe/jev-latest"
+  #   confidenceFloor: 0.7
+
+# review: # how reviews affect delivery; without it they are advisory
+#   merge: advisory # advisory: findings never block; rule: a CRITICAL finding sends the feature back; judge: a review judge model decides
+#   judgeModel: "anthropic/claude-opus-5-5:low" # for merge: judge; defaults to the reviewer's model
 
 sandbox:
   # runtimeClass: kata-qemu-runtime-rs # set to run sandboxes in a VM runtime; omit for the cluster default
@@ -27,5 +35,7 @@ sandbox:
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200
+
+# humanTimeoutSeconds: 600 # seconds to wait for a person to answer an unsure verdict; 0 means do not wait
 
 # extensions: [../../my-project/factory/extension] # project stacks: sandbox, prompts, manifests, tools; see README

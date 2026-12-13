@@ -1,0 +1,133 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import type { spawn } from 'node:child_process';
+import { browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
+
+Object.assign(process.env, {
+  FACTORY_NAME: 't',
+  ORCHESTRATOR: 'orchestrator',
+  OBSERVERS: 'obs',
+  CODE_REPO_DIR: '/nonexistent',
+  FETCH_IMAGE: 'fetch',
+  BUILD_IMAGE: 'build',
+  BUILD_COMMAND: 'true',
+  RUN_COMMAND: 'true',
+});
+const { inspect, runBrowser } = (await import('../docker.ts')).testing;
+
+const SANDBOX = { id: 'sb-1', sha: 'a'.repeat(40), observer: 'obs', expiresAt: 0, run: 'ready' as const };
+const BODY = { inspections: [{ path: '/', screenshot: 'AAAA', violations: [{ id: 'label', impact: null, help: 'h', nodes: 1 }] }] };
+
+type Result = { code: number; output: string; stderr?: string };
+function runner(browser: () => Promise<Result>) {
+  const calls: string[][] = [];
+  return {
+    calls,
+    run: async (args: string[]) => {
+      calls.push(args);
+      return args[0] === 'rm' ? { code: 0, output: '' } : browser();
+    },
+  };
+}
+const removals = (calls: string[][]) => calls.filter((args) => args[0] === 'rm');
+
+test('paths default to the root and must be up to 5 strings starting with a slash', () => {
+  assert.deepEqual(parsePaths({}), ['/']);
+  assert.deepEqual(parsePaths({ paths: ['/', '/settings'] }), ['/', '/settings']);
+  for (const paths of ['x', ['/', 'settings'], [1], ['/a', '/b', '/c', '/d', '/e', '/f']]) assert.equal(typeof parsePaths({ paths }), 'string');
+});
+
+test('an inspection returns the browser\'s answer, with the container joined to the app and removed', async () => {
+  const { calls, run } = runner(async () => ({ code: 0, output: JSON.stringify(BODY) }));
+  const [status, body] = await inspect(SANDBOX, { paths: ['/'] }, run, 'img');
+  assert.equal(status, 200);
+  assert.deepEqual(body, BODY);
+  assert.deepEqual(calls[0].slice(calls[0].indexOf('--network'), calls[0].indexOf('--network') + 2), ['--network', 'container:t-sb-1-run']);
+  assert.ok(calls[0].includes('img'));
+  assert.equal(removals(calls).length, 1);
+});
+
+test('a bad body answers 400 and starts no browser', async () => {
+  const { calls, run } = runner(async () => ({ code: 0, output: '' }));
+  const [status] = await inspect(SANDBOX, { paths: ['nope'] }, run, 'img');
+  assert.equal(status, 400);
+  assert.deepEqual(calls, []);
+});
+
+test('a failing browser answers 500 and its container is removed', async () => {
+  const { calls, run } = runner(async () => ({ code: 1, output: '', stderr: 'chromium crashed' }));
+  const [status, body] = await inspect(SANDBOX, {}, run, 'img');
+  assert.equal(status, 500);
+  assert.match((body as { error: string }).error, /chromium crashed/);
+  assert.equal(removals(calls).length, 1);
+});
+
+test('a browser past the deadline answers 504 and its container is removed', async () => {
+  const { calls, run } = runner(async () => { throw new InspectionTimeout('too slow'); });
+  const [status, body] = await inspect(SANDBOX, {}, run, 'img');
+  assert.equal(status, 504);
+  assert.deepEqual(body, { error: 'too slow' });
+  assert.equal(removals(calls).length, 1);
+});
+
+test('output that is not inspections answers 500 and the container is removed', async () => {
+  const { calls, run } = runner(async () => ({ code: 0, output: 'not json' }));
+  const [status] = await inspect(SANDBOX, {}, run, 'img');
+  assert.equal(status, 500);
+  assert.equal(removals(calls).length, 1);
+});
+
+test('the browser command installs only exact versions, before the script and its 60 s timer start', () => {
+  const command = browserCommand('mcr.microsoft.com/playwright:v1.57.0-noble');
+  const packages = [...command.matchAll(/\b(?:axe-core|playwright)(@\S*)?(?=\s)/g)];
+  assert.ok(packages.length >= 2);
+  for (const [, version] of packages) assert.match(version ?? '', /^@\d+\.\d+\.\d+$/);
+  assert.match(command, /axe-core@\d+\.\d+\.\d+/);
+  assert.ok(!command.includes('latest'));
+  assert.ok(command.indexOf('npm install') < command.indexOf('node inspect.js'));
+  const script = browserEnv('http://x', ['/']).INSPECT_SCRIPT;
+  assert.match(script, /setTimeout\([\s\S]*60000\)/);
+  assert.ok(!script.includes('npm'));
+  assert.ok(browserCommand('no-version-image').includes('playwright@1.57.0'));
+});
+
+test('an inspection for an unknown sandbox id answers 404 and starts no browser', async () => {
+  const { calls, run } = runner(async () => ({ code: 0, output: '' }));
+  const [status] = await inspect(undefined, {}, run, 'img');
+  assert.equal(status, 404);
+  assert.deepEqual(calls, []);
+});
+
+test('a browser whose budget script exits 124 answers 504', async () => {
+  const { run } = runner(async () => ({ code: BUDGET_EXIT_CODE, output: '', stderr: 'inspection budget exceeded' }));
+  const [status] = await inspect(SANDBOX, {}, run, 'img');
+  assert.equal(status, 504);
+});
+
+test('a browser output past the cap answers 502 and the container is removed', async () => {
+  const { calls, run } = runner(async () => { throw new OutputTooLarge(); });
+  const [status, body] = await inspect(SANDBOX, {}, run, 'img');
+  assert.equal(status, 502);
+  assert.match((body as { error: string }).error, /exceeded/);
+  assert.equal(removals(calls).length, 1);
+});
+
+test('runBrowser stops reading and kills docker once stdout passes the cap', async () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new Readable({ read() {} }), stderr: new Readable({ read() {} }), killed: '' });
+  Object.assign(child, { kill: (signal: string) => { child.killed = signal; } });
+  const result = runBrowser(['run'], 60_000, (() => child) as unknown as typeof spawn);
+  child.stdout.push(Buffer.alloc(MAX_OUTPUT_BYTES));
+  child.stdout.push(Buffer.alloc(1));
+  await assert.rejects(result, OutputTooLarge);
+  assert.equal(child.killed, 'SIGKILL');
+});
+
+test('readCapped rejects a stream larger than the cap without reading the rest', async () => {
+  let produced = 0;
+  const stream = new Readable({ read() { produced += 1; this.push(Buffer.alloc(1024)); } });
+  await assert.rejects(readCapped(stream, 4096), OutputTooLarge);
+  assert.ok(produced < 100);
+  assert.equal(await readCapped(Readable.from([Buffer.from('ok')]), 4096), 'ok');
+});
