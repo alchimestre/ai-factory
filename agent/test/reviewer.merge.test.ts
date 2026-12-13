@@ -61,11 +61,22 @@ test('the judge-mode handler sends fenced findings to the model and returns its 
   assert.deepEqual('judged' in review && review.judged, { approved: false, findings: 'REQUIRED: a.ts:1 x.\nREQUEST CHANGES' });
 });
 
-test('a reviewer that throws in judge mode answers a rejected verdict with the error text', async () => {
-  const review = await reviewWith(['code'], { specOf: () => 'm', merge: 'judge' },
-    async () => { throw new Error('model exploded'); }, async () => ({ text: 'APPROVE' }), 'x');
-  assert.equal('judged' in review && review.judged?.approved, false);
-  assert.match('judged' in review ? review.judged?.findings ?? '' : '', /model exploded/);
+test('a reviewer that throws in judge mode answers only an error and never calls the judge', async () => {
+  let judgeCalls = 0;
+  const review = await reviewWith(['code', 'ui'], { specOf: () => 'm', merge: 'judge' },
+    async (_spec, group) => { if (group[0] === 'ui') throw new Error('model exploded'); return { text: 'APPROVE' }; },
+    async () => (judgeCalls++, { text: 'APPROVE' }), 'x');
+  assert.deepEqual(Object.keys(review), ['error']);
+  assert.match('error' in review ? review.error : '', /model exploded/);
+  assert.equal(judgeCalls, 0);
+});
+
+test('a judge that fails or gives no verdict in judge mode answers only an error', async () => {
+  for (const judge of [async () => ({ error: 'judge down' }), async () => { throw new Error('judge boom'); }, async () => ({ text: 'hmm' })]) {
+    const review = await reviewWith(['code'], { specOf: () => 'm', merge: 'judge' }, async () => ({ text: 'NIT: a\nAPPROVE' }), judge, 'x');
+    assert.deepEqual(Object.keys(review), ['error']);
+    assert.ok('error' in review && review.error.length > 0);
+  }
 });
 
 test('the review-judge prompt treats its inputs as data and ends with a verdict', () => {

@@ -5,6 +5,8 @@ import { Readable } from 'node:stream';
 import type { spawn } from 'node:child_process';
 import { browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
 
+import { HTTP_NOT_SERVING, notServingMessage } from '../sandbox.ts';
+
 Object.assign(process.env, {
   FACTORY_NAME: 't',
   ORCHESTRATOR: 'orchestrator',
@@ -15,7 +17,24 @@ Object.assign(process.env, {
   BUILD_COMMAND: 'true',
   RUN_COMMAND: 'true',
 });
-const { inspect, runBrowser } = (await import('../docker.ts')).testing;
+const { inspect, runBrowser, browserArgs, sandboxArgs } = (await import('../docker.ts')).testing;
+
+test('the browser arguments carry every sandboxArgs element in order, plus HOME=/tmp', () => {
+  const args = browserArgs('c', 'container:x-run', [], 'img');
+  const base = sandboxArgs('c');
+  const start = args.indexOf(base[0]);
+  assert.deepEqual(args.slice(start, start + base.length), base);
+  assert.ok(args.includes('--cap-drop') && args.includes('--user'));
+  const home = args.indexOf('-e');
+  assert.equal(args[home + 1], 'HOME=/tmp');
+});
+
+test('the browser arguments join exactly one network, the sandbox\'s', () => {
+  const args = browserArgs('c', 'container:x-run', [], 'img');
+  assert.equal(args.filter((arg) => arg === '--network' || arg.startsWith('--network=') || arg === '--net').length, 1);
+  assert.equal(args[args.indexOf('--network') + 1], 'container:x-run');
+  assert.ok(!args.includes('host'));
+});
 
 const SANDBOX = { id: 'sb-1', sha: 'a'.repeat(40), observer: 'obs', expiresAt: 0, run: 'ready' as const };
 const BODY = { inspections: [{ path: '/', screenshot: 'AAAA', violations: [{ id: 'label', impact: null, help: 'h', nodes: 1 }] }] };
@@ -97,6 +116,15 @@ test('an inspection for an unknown sandbox id answers 404 and starts no browser'
   const { calls, run } = runner(async () => ({ code: 0, output: '' }));
   const [status] = await inspect(undefined, {}, run, 'img');
   assert.equal(status, 404);
+  assert.deepEqual(calls, []);
+});
+
+test('a local sandbox whose app is not serving answers 409 with the text the Kubernetes path uses and starts no browser', async () => {
+  const { calls, run } = runner(async () => ({ code: 0, output: '' }));
+  const [status, body] = await inspect({ ...SANDBOX, run: 'failed' as const }, {}, run, 'img');
+  assert.equal(status, HTTP_NOT_SERVING);
+  assert.equal(status, 409);
+  assert.deepEqual(body, { error: notServingMessage('sb-1') });
   assert.deepEqual(calls, []);
 });
 

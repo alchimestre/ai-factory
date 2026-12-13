@@ -14,8 +14,6 @@ const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/review`;
 const MAX_DIFF_CHARS = 120_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
-// Models add bullets, numbers or bold around the label; missing one would approve a blocking finding.
-const BLOCKING = /^[\s*\-\d.)#]*(CRITICAL|REQUIRED)\**:/im;
 
 type ReviewRequest = { feature: string; brief: string; sha: string; types: unknown; evidence?: unknown };
 type TypeReview = { type: ReviewType; approved: boolean; findings: string[] };
@@ -36,16 +34,15 @@ if (import.meta.main) main();
 function main(): void {
   const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
   const defaultSpec = required('MODEL');
-  const overrides = parseReviewModels(process.env.REVIEW_MODELS);
-  const specOf = (type: ReviewType) => overrides[type] ?? defaultSpec;
+  const specOf = () => defaultSpec;
   const merge = parseReviewMerge(process.env.REVIEW_MERGE);
   const judgeSpec = process.env.REVIEW_JUDGE_MODEL || defaultSpec;
-  const models = new Map([defaultSpec, judgeSpec, ...Object.values(overrides)].map((spec) => [spec, parseModelSpec(spec)]));
+  const models = new Map([defaultSpec, judgeSpec].map((spec) => [spec, parseModelSpec(spec)]));
   const judgePrompt = readFileSync(`${PROMPT_DIR}/review-judge.md`, 'utf8');
   const prompts = Object.fromEntries(REVIEW_TYPES.map((type) => [type, readFileSync(`${PROMPT_DIR}/reviewer-${type}.md`, 'utf8')])) as Record<ReviewType, string>;
   mkdirSync(WORK_DIR, { recursive: true });
   serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, { specOf, models, prompts, merge, judgeSpec, judgePrompt }),
-    () => log('started', { port: PORT, model: defaultSpec, overrides, merge, judgeSpec }));
+    () => log('started', { port: PORT, model: defaultSpec, merge, judgeSpec }));
 }
 
 // REVIEW_MERGE: how reviews affect delivery; absent means advisory.
@@ -92,22 +89,9 @@ function disputedLines(text: string): string[] {
   return (end < 0 ? rest : rest.slice(0, end)).map((line) => line.trim()).filter(Boolean);
 }
 
-// REVIEW_MODELS: a JSON object of model specs by review type; absent means every type uses the default model.
-export function parseReviewModels(raw: string | undefined): Partial<Record<ReviewType, string>> {
-  if (raw === undefined) return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error(`REVIEW_MODELS is not valid JSON: ${raw}`);
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('REVIEW_MODELS must be a JSON object of model specs by review type');
-  const known: readonly string[] = REVIEW_TYPES;
-  for (const [type, spec] of Object.entries(parsed)) {
-    if (!known.includes(type)) throw new Error(`REVIEW_MODELS has unknown review type ${type}; expected one of: ${REVIEW_TYPES.join(', ')}`);
-    if (typeof spec !== 'string' || !spec) throw new Error(`REVIEW_MODELS entry ${type} must be a model spec string`);
-  }
-  return parsed as Partial<Record<ReviewType, string>>;
+// A review blocks delivery when it errored or is not approved.
+export function reviewBlocks(review: Review): boolean {
+  return !('approved' in review) || !review.approved;
 }
 
 // The instructions for one call: a single type's prompt as is, several types' prompts with the sectioned reply format.
@@ -142,9 +126,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
 export async function reviewWith(types: ReviewType[], setup: Pick<Setup, 'specOf' | 'merge'>, ask: Ask, askJudge: AskJudge, content: string, evidence?: Evidence, onJudgeError: (error: string) => void = () => {}): Promise<Review> {
   const review: Review = { ...(await reviewAll(types, setup.specOf, ask, content, evidence)), merge: setup.merge };
   if (setup.merge !== 'judge') return review;
-  if (!('reviews' in review)) return { ...review, judged: { approved: false, findings: `REQUEST CHANGES: the review failed: ${review.error}` } };
+  // A failed review, or a failed judge, is a review that did not run: the answer is `{ error }`, never a rejecting verdict.
+  if (!('reviews' in review)) return { error: review.error };
   const { error, ...judged } = await judgeReviews(askJudge, content, review.reviews);
-  if (error) onJudgeError(error);
+  if (error) {
+    onJudgeError(error);
+    return { error: `the review judge failed: ${error}` };
+  }
   review.judged = judged;
   return review;
 }
@@ -158,13 +146,14 @@ export function parseTypes(value: unknown): ReviewType[] | string {
   return value as ReviewType[];
 }
 
-// One model call per distinct model, answering all the types that resolve to it; the combined verdict approves only when every type does.
-// Only the ui and ux types see the evidence, so they never share a call with the others.
+// Code and safety share one call, ui and ux share another; every call uses the reviewer's model. The combined verdict approves only when every type does.
+// Only the ui and ux types see the browser evidence, so they never share a call with the others.
 export async function reviewAll(types: ReviewType[], specOf: (type: ReviewType) => string, ask: Ask, content: string, evidence?: Evidence): Promise<Review> {
   const groups = new Map<string, { spec: string; shown?: Evidence; group: ReviewType[] }>();
   for (const type of types) {
-    const shown = evidence && (type === 'ui' || type === 'ux') ? evidence : undefined;
-    const key = `${specOf(type)}${shown ? '\u0000evidence' : ''}`;
+    const browser = type === 'ui' || type === 'ux';
+    const shown = evidence && browser ? evidence : undefined;
+    const key = `${specOf(type)}${browser ? '\u0000browser' : ''}`;
     const entry = groups.get(key) ?? { spec: specOf(type), shown, group: [] };
     entry.group.push(type);
     groups.set(key, entry);
@@ -194,15 +183,18 @@ export async function reviewAll(types: ReviewType[], specOf: (type: ReviewType) 
 // Splits a grouped reply on its `## <type>` headings. A type with no section, or whose section does not end in a verdict line, is not approved.
 export function sectionReviews(types: ReviewType[], text: string): TypeReview[] {
   const sections = new Map<string, string[]>();
+  const repeated = new Set<string>();
   let current: string[] | undefined;
   for (const line of text.split('\n')) {
     const heading = /^\s*#{1,6}\s*\**\s*(\w+)\s*\**\s*$/.exec(line)?.[1].toLowerCase();
-    if (heading && (types as string[]).includes(heading)) {
+    if (heading && (REVIEW_TYPES as readonly string[]).includes(heading)) {
       current = [];
-      sections.set(heading, current);
+      if (sections.has(heading)) repeated.add(heading);
+      if ((types as string[]).includes(heading)) sections.set(heading, current);
     } else current?.push(line);
   }
   return types.map((type) => {
+    if (repeated.has(type)) return { type, approved: false, findings: [`the review repeated its ${type} section`] };
     const lines = sections.get(type)?.join('\n').trim().split('\n').filter((line) => line.trim());
     if (!lines?.length) return { type, approved: false, findings: [`REQUEST CHANGES: the reply has no "## ${type}" section`] };
     const verdict = lines.at(-1)?.replace(/[*_`#\s]/g, '').toUpperCase();
@@ -212,13 +204,15 @@ export function sectionReviews(types: ReviewType[], text: string): TypeReview[] 
   });
 }
 
+// The last non-empty line must be exactly APPROVE or REQUEST CHANGES; anything else, or an empty answer, is not approved.
 // The closing verdict line wins: a reviewer may raise a finding, then withdraw it, and still approve.
 export function verdictOf(text: string): { approved: boolean; findings: string } {
   const findings = text.trim();
-  const verdict = findings.split('\n').at(-1)?.replace(/[*_`#\s]/g, '').toUpperCase();
+  const verdict = findings.split('\n').at(-1)?.trim();
   if (verdict === 'APPROVE') return { approved: true, findings };
-  if (verdict === 'REQUESTCHANGES') return { approved: false, findings };
-  return { approved: !BLOCKING.test(findings), findings };
+  if (verdict === 'REQUEST CHANGES') return { approved: false, findings };
+  const error = 'REQUEST CHANGES: the review does not end with exactly APPROVE or REQUEST CHANGES';
+  return { approved: false, findings: findings ? `${findings}\n\n${error}` : error };
 }
 
 // The diff from where the branch left integration, so earlier features' code is not reviewed again.

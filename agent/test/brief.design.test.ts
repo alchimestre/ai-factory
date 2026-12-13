@@ -45,6 +45,7 @@ test('a brief with the Design system line waits for the section, even one publis
   const planner = publishing();
   const delivered: Record<string, string> = {};
   const done = deliverPlan({
+    designRequested: () => true,
     chunks: planner.chunks,
     subscribe: planner.subscribe,
     deliver: async (feature, brief) => {
@@ -68,6 +69,7 @@ test('a design system published after the reply ended is still used', async () =
   const planner = publishing();
   const delivered: Record<string, string> = {};
   const done = deliverPlan({
+    designRequested: () => true,
     chunks: planner.chunks,
     subscribe: planner.subscribe,
     deliver: async (feature, brief) => ((delivered[feature] = brief), ok(feature)),
@@ -86,6 +88,7 @@ test('a run whose design system never comes refuses the briefs that rely on it o
   const planner = publishing();
   const delivered: string[] = [];
   const done = deliverPlan({
+    designRequested: () => true,
     chunks: planner.chunks,
     subscribe: planner.subscribe,
     deliver: async (feature) => (delivered.push(feature), ok(feature)),
@@ -97,5 +100,25 @@ test('a run whose design system never comes refuses the briefs that rely on it o
   planner.release();
   const text = await done;
   assert.deepEqual(delivered, ['beta']);
+  assert.match(text, /alpha: The brief of alpha relies on the design system/);
+});
+
+test('a design nobody requested is refused at once, without waiting', async () => {
+  const planner = publishing();
+  const delivered: string[] = [];
+  const done = deliverPlan({
+    designRequested: () => false,
+    chunks: planner.chunks,
+    subscribe: planner.subscribe,
+    deliver: async (feature) => (delivered.push(feature), ok(feature)),
+    store: async () => {},
+    designWaitMs: 60_000,
+  });
+  planner.publish('alpha', 'Objective.\nDesign system: yes');
+  planner.release();
+  const started = Date.now();
+  const text = await done;
+  assert.ok(Date.now() - started < 5_000);
+  assert.deepEqual(delivered, []);
   assert.match(text, /alpha: The brief of alpha relies on the design system/);
 });

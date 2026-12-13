@@ -13,6 +13,7 @@ function setup(integrate: (features: { feature: string }[]) => Promise<{ text: s
   const events: string[] = [];
   const reviews = new Map<string, Promise<ReviewOutcome>>([['alpha', Promise.resolve({ ran: true, approved: true, findings: [{ blocking: false, text: 'nit in alpha' }] })]]);
   const io = {
+    designRequested: () => false,
     chunks: (async function* () { yield plan; })(),
     deliver: async (feature: string) => {
       await new Promise((resolve) => setTimeout(resolve, feature === 'alpha' ? 30 : 1));

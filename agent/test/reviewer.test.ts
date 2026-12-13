@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { parseTypes, REVIEW_TYPES, reviewAll, verdictOf } from '../reviewer.ts';
+import { parseTypes, REVIEW_TYPES, reviewAll, sectionReviews, verdictOf } from '../reviewer.ts';
 
 const same = () => 'default';
 // Answers each single-type call from `texts`; a grouped call is not expected here.
@@ -42,8 +42,26 @@ test('every type has a prompt, and the code prompt has no Security dimension whi
 });
 
 test('the closing verdict line decides, even after a withdrawn finding', () => {
-  assert.equal(verdictOf('REQUIRED: server.js:9 no limit. On reflection this is not a blocking defect.\n\n**APPROVE**').approved, true);
+  assert.equal(verdictOf('REQUIRED: server.js:9 no limit. On reflection this is not a blocking defect.\n\nAPPROVE  \n\n').approved, true);
   assert.equal(verdictOf('OPTIONAL: server.js:1 naming.\nREQUEST CHANGES').approved, false);
+});
+
+test('a single-type answer whose last line is not exactly APPROVE or REQUEST CHANGES is not approved', () => {
+  for (const last of ['REQUEST CHANGES.', 'Approve', 'APPROVE!', 'LGTM', '**APPROVE**']) assert.equal(verdictOf(`NIT: a.ts:1 name.\n${last}`).approved, false, last);
+  assert.equal(verdictOf('REQUEST CHANGES\n\n').approved, false);
+});
+
+test('an empty or whitespace-only single-type answer is not approved', () => {
+  assert.equal(verdictOf('').approved, false);
+  assert.equal(verdictOf(' \n\t\n').approved, false);
+});
+
+test('a grouped answer repeating a section rejects that type only', () => {
+  const text = '## code\nAPPROVE\n## safety\nAPPROVE\n## code\nAPPROVE';
+  assert.deepEqual(sectionReviews(['code', 'safety'], text), [
+    { type: 'code', approved: false, findings: ['the review repeated its code section'] },
+    { type: 'safety', approved: true, findings: ['APPROVE'] },
+  ]);
 });
 
 test('a review blocks on a CRITICAL or REQUIRED finding and approves with only OPTIONAL or NIT ones', () => {

@@ -70,24 +70,57 @@ test('request_design returns before the designer answers, then publishes one Des
   // A run id the model passes is ignored: the schema does not know it.
   const result = await tool.execute({ specification: 'A todo app', planId: 'other' }, apiOf('run'), {});
   assert.equal(result.output[0].text, 'requested');
-  assert.deepEqual(orchestrator.received, []);
+  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body)), [{ planId: 'run' }]);
   await sleep(30);
   assert.deepEqual(designer.received.map((body) => JSON.parse(body)), [{ specification: 'A todo app' }]);
   await sleep(300);
-  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body)), [{ planId: 'run', heading: 'Design system', text: '# Tokens\n### Colours' }]);
+  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body)), [{ planId: 'run' }, { planId: 'run', heading: 'Design system', text: '# Tokens\n### Colours' }]);
 });
 
 test('a second request_design in the same run returns at once and does not call the designer again', async () => {
   const orchestrator = await serve(async () => ({ status: 204, body: '' }));
   const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
   const tool = toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1];
-  assert.equal((await tool.execute({ specification: 'a' }, apiOf('run'), {})).output[0].text, 'requested');
-  const second = await tool.execute({ specification: 'b' }, apiOf('run'), {});
+  assert.equal((await tool.execute({ specification: 'a' }, apiOf('twice'), {})).output[0].text, 'requested');
+  const second = await tool.execute({ specification: 'b' }, apiOf('twice'), {});
   assert.equal(second.output[0].text, 'already requested');
   assert.equal(second.isError, false);
   await sleep(200);
   assert.equal(designer.received.length, 1);
-  assert.equal(orchestrator.received.length, 1);
+  assert.equal(orchestrator.received.length, 2);
+});
+
+test('a design that could not be published can be requested again', async () => {
+  // The request is accepted; only the publication of the section fails.
+  const orchestrator = await serve(async (body) => (body.includes('heading') ? { status: 500, body: 'no' } : { status: 204, body: '' }));
+  const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
+  const tool = toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1];
+  assert.equal((await tool.execute({ specification: 'a' }, apiOf('retry'), {})).output[0].text, 'requested');
+  await sleep(200);
+  const second = await tool.execute({ specification: 'a' }, apiOf('retry'), {});
+  assert.equal(second.output[0].text, 'requested');
+  await sleep(200);
+  assert.equal(designer.received.length, 2);
+});
+
+test('a design request the orchestrator refuses or cannot receive is an error, calls no designer, and can be sent again', async () => {
+  const orchestrator = await serve(async () => ({ status: 404, body: '{"error":"no plan"}' }));
+  const designer = await serve(async () => ({ status: 200, body: JSON.stringify({ design: '# Tokens' }) }));
+  const tool = toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1];
+  const first = await tool.execute({ specification: 'a' }, apiOf('refused'), {});
+  assert.equal(first.isError, true);
+  assert.doesNotMatch(first.output[0].text, /^requested$/);
+  const second = await tool.execute({ specification: 'a' }, apiOf('refused'), {});
+  assert.equal(second.isError, true);
+  assert.notEqual(second.output[0].text, 'already requested');
+  assert.equal(orchestrator.received.length, 2);
+  const down = await serve(async () => ({ status: 204, body: '' }));
+  const url = down.url;
+  servers.pop()?.close();
+  const unreachable = await toolsOf(plannerExtension(url, { url: designer.url, conversationOf: history }))[1].execute({ specification: 'a' }, apiOf('unreachable-orchestrator'), {});
+  assert.equal(unreachable.isError, true);
+  await sleep(50);
+  assert.deepEqual(designer.received, []);
 });
 
 test('another run may ask for its own design', async () => {
@@ -97,7 +130,7 @@ test('another run may ask for its own design', async () => {
   await tool.execute({ specification: 'a' }, apiOf('one'), {});
   await tool.execute({ specification: 'a' }, apiOf('two'), {});
   await sleep(200);
-  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body).planId).sort(), ['one', 'two']);
+  assert.deepEqual(orchestrator.received.map((body) => JSON.parse(body).planId).sort(), ['one', 'one', 'two', 'two']);
 });
 
 test('a conversation without a plan id requests no design', async () => {
@@ -118,7 +151,7 @@ test('a design over 20,000 characters is published cut with a note; one of exact
     await toolsOf(plannerExtension(orchestrator.url, { url: designer.url, conversationOf: history }))[1].execute({ specification: 'a' }, apiOf(run), {});
   }
   await sleep(300);
-  const published = Object.fromEntries(orchestrator.received.map((body) => JSON.parse(body) as { planId: string; text: string }).map(({ planId, text }) => [planId, text]));
+  const published = Object.fromEntries(orchestrator.received.map((body) => JSON.parse(body) as { planId: string; text: string }).filter(({ text }) => text !== undefined).map(({ planId, text }) => [planId, text]));
   assert.ok(published.long.startsWith(long.slice(0, 20_000)));
   assert.ok(published.long.length > 20_000 && published.long.length < 20_300);
   assert.match(published.long.slice(20_000), /cut/);
@@ -153,7 +186,7 @@ test('a designer that answers 400 or 502, or is unreachable, publishes the no-de
     globalThis.fetch = original;
   }
   assert.equal(attempts, 1);
-  const published = orchestrator.received.map((body) => JSON.parse(body) as { planId: string; heading: string; text: string });
+  const published = orchestrator.received.map((body) => JSON.parse(body) as { planId: string; heading?: string; text: string }).filter(({ heading }) => heading !== undefined);
   assert.deepEqual(published.map(({ planId, heading }) => [planId, heading]).sort(), [['failing-0', 'Design system'], ['failing-1', 'Design system'], ['unreachable', 'Design system']]);
   assert.ok(published.every(({ text }) => text.startsWith('No design system')));
 });

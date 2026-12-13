@@ -105,7 +105,7 @@ for (const argv of BAD_ARGUMENTS) {
 const fixture = (name: string, type: string, caught: boolean, falseBlock: boolean, seconds: number, cost: number): Run =>
   ({ case: name, type, model: 'p/m', caught, falseBlock, seconds, cost });
 
-test('the score table gives recall, false-block rate, even median and mean cost', () => {
+test('the score table gives recall, false-block rate, errors and summed seconds and cost', () => {
   const expectedOf = (name: string): Expected => ({ type: name.startsWith('code') ? 'code' : null, file: '', line: 0, defect: '' });
   const table = scoreTable([
     fixture('code-a', 'code', true, false, 1, 0.1),
@@ -115,10 +115,10 @@ test('the score table gives recall, false-block rate, even median and mean cost'
     fixture('clean-a', 'ux', false, false, 5, 0.5),
   ], expectedOf);
   assert.equal(table, [
-    '| Type | Model | Runs | Recall | False-block rate | Median s | Mean cost $ |',
-    '|---|---|---|---|---|---|---|',
-    '| code | p/m | 4 | 50% | 50% | 2.5 | 0.250 |',
-    '| ux | p/m | 1 | - | 0% | 5.0 | 0.500 |',
+    '| Type | Model | Runs | Recall | False-block rate | Errors | Total s | Total cost $ |',
+    '|---|---|---|---|---|---|---|---|',
+    '| code | p/m | 4 | 50% | 50% | 0 | 16.0 | 1.000 |',
+    '| ux | p/m | 1 | - | 0% | 0 | 5.0 | 0.500 |',
   ].join('\n'));
   assert.equal(median([3, 1, 2]), 2);
 });
@@ -135,5 +135,5 @@ test('the scorer reads a JSONL file and prints the table', () => {
   writeFileSync(file, `${JSON.stringify(fixture('clean-api-endpoint', 'ui', false, true, 4, 1))}\n`);
   const result = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'score-reviewer.ts'), file], { encoding: 'utf8' });
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /\| ui \| p\/m \| 1 \| - \| 100% \| 4\.0 \| 1\.000 \|/);
+  assert.match(result.stdout, /\| ui \| p\/m \| 1 \| - \| 100% \| 0 \| 4\.0 \| 1\.000 \|/);
 });

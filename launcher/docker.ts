@@ -10,7 +10,7 @@ import {
   callerName, createServer, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, validateTag,
+  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, validateTag,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { createTail } from './tail.ts';
@@ -64,7 +64,7 @@ const cacheVolume = `${factory}-npm-cache`;
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
 
-export const testing = { sandboxes, start, destroy, runDocker, inspect, runBrowser };
+export const testing = { sandboxes, start, destroy, runDocker, inspect, runBrowser, browserArgs, sandboxArgs };
 if (import.meta.main) {
   await removeLeftovers();
   const server = createServer((request, response) => handle(request, response));
@@ -111,10 +111,10 @@ async function inspect(sandbox: LocalSandbox | undefined, body: { paths?: unknow
   if (!sandbox) return [HTTP_NOT_FOUND, { error: 'no such sandbox' }];
   const paths = parsePaths(body);
   if (typeof paths === 'string') return [HTTP_BAD_REQUEST, { error: paths }];
-  if (sandbox.run !== 'ready') return [HTTP_INTERNAL_ERROR, { error: `sandbox ${sandbox.id} is not serving` }];
+  if (sandbox.run !== 'ready') return [HTTP_NOT_SERVING, { error: notServingMessage(sandbox.id) }];
   const name = `${containerOf(sandbox)}-inspect-${randomUUID().slice(0, 8)}`;
   const env = Object.entries(browserEnv(`http://127.0.0.1:${APP_PORT}`, paths)).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
-  const args = ['run', '--name', name, '--label', config.label, '--network', `container:${containerOf(sandbox)}-run`, '--shm-size', '1g', ...env, image, 'sh', '-c', browserCommand(image)];
+  const args = browserArgs(name, `container:${containerOf(sandbox)}-run`, env, image);
   try {
     // The install runs first, outside the inspection budget; the script's own 60 s timer starts after it.
     const exit = await run(args, INSTALL_DEADLINE_MS + INSPECTION_DEADLINE_MS);
@@ -128,6 +128,11 @@ async function inspect(sandbox: LocalSandbox | undefined, body: { paths?: unknow
   } finally {
     await run(['rm', '--force', name], DEFAULT_DOCKER_TIMEOUT_MS).catch((error: Error) => log('browser removal failed', { name, error: error.message }));
   }
+}
+
+// The browser runs with the build and run containers' isolation; HOME is /tmp so npm's cache and config stay writable for the non-root user.
+export function browserArgs(name: string, network: string, env: string[], image: string): string[] {
+  return ['run', ...sandboxArgs(name), '-e', 'HOME=/tmp', '--network', network, '--shm-size', '1g', ...env, image, 'sh', '-c', browserCommand(image)];
 }
 
 function runBrowser(args: string[], timeoutMs: number, spawnFn: typeof spawn = spawn): Promise<BrowserExit> {

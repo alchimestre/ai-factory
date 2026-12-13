@@ -27,13 +27,10 @@ test('a review that never settles does not hold back the delivery, and does not 
   assert.equal(delivery.sha, SHA);
 });
 
-test('a review that rejects or throws synchronously still delivers and resolves to a review that did not run', async () => {
+test('a review that rejects still delivers and resolves to a review that did not run', async () => {
   const rejecting = await factoryWith(async () => { throw new Error('reviewer down'); }).deliver('greet', 'Greet.');
   assert.equal(rejecting.delivered, true);
   assert.deepEqual(await rejecting.review, { ran: false, error: 'reviewer down' });
-  const throwing = await factoryWith(() => { throw new Error('sync boom'); }).deliver('greet', 'Greet.');
-  assert.equal(throwing.delivered, true);
-  assert.deepEqual(await throwing.review, { ran: false, error: 'sync boom' });
 });
 
 test('the report holds every review, and waits for one that settles after the others', async () => {

@@ -62,6 +62,10 @@ export function validateTag(tag: string): void {
   }
 }
 
+// The 409 text of an inspection asked of a sandbox whose app is not serving, on both platforms.
+export const HTTP_NOT_SERVING = 409;
+export const notServingMessage = (id: string): string => `sandbox ${id} is not serving`;
+
 export function sandboxId(sha: string, observer: string, tag?: string): string {
   const base = `sb-${sha.slice(0, SHA_PREFIX_LENGTH)}-${observer}`;
   return tag === undefined ? base : `${base}-${tag}`;

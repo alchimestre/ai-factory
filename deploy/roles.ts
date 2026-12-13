@@ -1,5 +1,6 @@
 // The factory as a functional spec: its roles, who may call each, and the settings each reads. A binding (deploy/factory.ts
 // for Kubernetes, deploy/local.ts for local processes) decides only where each agent runs and how it is addressed.
+import { REVIEW_MERGES } from '../agent/reviewer.ts';
 import type { CustomModel, CustomProvider } from '../agent/model.ts';
 import type { SandboxSettings } from './extensions.ts';
 
@@ -20,8 +21,7 @@ export type FactoryConfig = {
   // Without `advisor`, the orchestrator gets no consult_advisor.
   // Only the orchestrator ever gets it.
   // Without `designer`, no designer service runs; only the planner may call it.
-  // `reviewer.types` runs a review type on its own model, by type name; other types use the reviewer's model.
-  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer', Role> & { judge: JudgeRole } & { advisor?: Role; designer?: Role; reviewer: { types?: Record<string, { model: string }> } };
+  roles: Record<'orchestrator' | 'planner' | 'coder' | 'reviewer', Role> & { judge: JudgeRole } & { advisor?: Role; designer?: Role };
 };
 // `secret`: the value is the provider credential of that name, which the binding supplies.
 export type Env = { name: string; value: string; secret?: false } | { name: string; secret: true };
@@ -49,6 +49,8 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const coderUrls = value('CODER_URLS', Array.from({ length: replicasOf(roles.coder) }, (_, index) => at.agentUrl('coder', index)).join(','));
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
   const merge = reviewMergeOf(config);
+  const human = config.humanTimeoutSeconds;
+  if (human !== undefined && !(Number.isInteger(human) && human >= 0)) throw new Error(`humanTimeoutSeconds: unsupported value ${JSON.stringify(human)} (expected a non-negative integer)`);
   const mergeEnv = [value('REVIEW_MERGE', merge)];
   const judgeModel = config.review?.judgeModel;
   const judgeEnv = judgeModel ? [value('REVIEW_JUDGE_MODEL', judgeModel), ...keyEnv(config, { model: judgeModel })] : [];
@@ -82,7 +84,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
       script: 'agent/judge.ts',
       env: [value('CALLERS', 'orchestrator'), value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge), ...(roles.judge.confidenceFloor === undefined ? [] : [value('CONFIDENCE_FLOOR', String(roles.judge.confidenceFloor))])],
     },
-    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: uniqueEnv([value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), ...reviewModelsEnv(config, roles.reviewer.types), ...mergeEnv, ...judgeEnv]) },
+    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: uniqueEnv([value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), ...mergeEnv, ...judgeEnv]) },
     ...(roles.designer ? [{ role: 'designer', port: 'https' as const, prompts: true, script: 'agent/designer.ts', env: [value('CALLERS', 'planner'), ...modelEnv(config, roles.designer)] }] : []),
     {
       role: 'integrator',
@@ -122,37 +124,17 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
   return env;
 }
 
-const REVIEW_MERGE_NAMES = ['advisory', 'judge'];
-
 // review.merge, judge when the factory leaves it out; any other value is refused.
 export function reviewMergeOf(config: FactoryConfig): string {
   const merge = config.review?.merge;
   if (merge === undefined) return 'advisory';
-  if (!REVIEW_MERGE_NAMES.includes(merge)) throw new Error(`review.merge: unsupported value ${JSON.stringify(merge)} (expected advisory or judge)`);
+  if (!(REVIEW_MERGES as readonly string[]).includes(merge)) throw new Error(`review.merge: unsupported value ${JSON.stringify(merge)} (expected ${REVIEW_MERGES.join(' or ')})`);
   return merge;
 }
 
 // A provider key shared by several models is listed once.
 function uniqueEnv(env: Env[]): Env[] {
   return env.filter((entry, index) => !entry.secret || env.findIndex((other) => other.secret && other.name === entry.name) === index);
-}
-
-const REVIEW_TYPE_NAMES = ['code', 'ux', 'ui', 'safety'];
-
-// REVIEW_MODELS and the provider keys of the models it lists, only when the factory sets `types`.
-export function reviewModelsEnv(config: FactoryConfig, types: Record<string, { model: string }> | undefined): Env[] {
-  if (types === undefined) return [];
-  const models: Record<string, string> = {};
-  const keys = new Map<string, Env>();
-  for (const [type, entry] of Object.entries(types)) {
-    if (!REVIEW_TYPE_NAMES.includes(type)) throw new Error(`roles.reviewer.types has unknown review type ${type}; expected one of: ${REVIEW_TYPE_NAMES.join(', ')}`);
-    if (typeof entry?.model !== 'string' || !entry.model) throw new Error(`roles.reviewer.types.${type} needs a string model`);
-    models[type] = entry.model;
-    for (const key of keyEnv(config, entry)) keys.set(key.name, key);
-  }
-  // The reviewer's own key is already in its env.
-  for (const key of keyEnv(config, config.roles.reviewer)) keys.delete(key.name);
-  return [value('REVIEW_MODELS', JSON.stringify(models)), ...keys.values()];
 }
 
 function keyEnv(config: FactoryConfig, { model }: { model: string }): Env[] {

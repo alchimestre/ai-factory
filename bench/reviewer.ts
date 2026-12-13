@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parseArgs, parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { instructionsFor, judgeReviews, REVIEW_TYPES, reviewAll, type ReviewType } from '../agent/reviewer.ts';
+import { instructionsFor, judgeReviews, REVIEW_TYPES, reviewAll, reviewBlocks, type ReviewType } from '../agent/reviewer.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from '../agent/model.ts';
 import { usageOf } from '../agent/telemetry.ts';
 import type { Models } from '@earendil-works/pi-ai';
@@ -45,12 +45,25 @@ export function isMergeCaught(expected: Expected, blocked: boolean, lines: strin
   return findingNames(lines, expected.file, expected.line);
 }
 
+// Whether a type's verdict blocks, decided by the reviewer's own rule.
+function blocks(review: TypeVerdict): boolean {
+  return reviewBlocks({ ...review, reviews: [] });
+}
+
+type Call = { group: ReviewType[]; cost: number; seconds: number };
+
+// A call's cost and seconds go on its first type's row only; the other types of the call get 0.
+function shareOf(calls: Call[], type: ReviewType): { seconds: number; cost: number } {
+  const call = calls.find((entry) => entry.group.includes(type));
+  return call && call.group[0] === type ? { seconds: call.seconds, cost: call.cost } : { seconds: 0, cost: 0 };
+}
+
 export function isCaught(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
-  return expected.type === type && !review.approved && findingNames(review.findings, expected.file, expected.line);
+  return expected.type === type && blocks(review) && findingNames(review.findings, expected.file, expected.line);
 }
 
 export function isFalseBlock(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
-  return expected.type !== type && !review.approved;
+  return expected.type !== type && blocks(review);
 }
 
 export function readExpected(caseName: string): Expected {
@@ -105,33 +118,54 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
 
   async function runOne({ name, rep }: { name: string; rep: number }): Promise<void> {
     const { expected, content } = contents.get(name) as { expected: Expected; content: string };
-    let cost = 0;
+    let judgeCost = 0;
     const started = Date.now();
+    const calls: Call[] = [];
     const review = await deps.reviewAll(types, () => model, async (_spec, group, text) => {
-      const answer = await deps.complete(spec, instructionsFor(group, prompts), text);
-      cost += answer.cost;
-      return 'error' in answer ? { error: answer.error } : { text: answer.text };
-    }, content);
+      const call = { group, cost: 0, seconds: 0 };
+      calls.push(call);
+      const callStarted = Date.now();
+      try {
+        const answer = await deps.complete(spec, instructionsFor(group, prompts), text);
+        call.cost = answer.cost;
+        return 'error' in answer ? { error: answer.error } : { text: answer.text };
+      } finally {
+        call.seconds = (Date.now() - callStarted) / 1000;
+      }
+    }, content).catch((error: unknown) => ({ error: String(error) }));
     const seconds = (Date.now() - started) / 1000;
+    const callCost = calls.reduce((sum, call) => sum + call.cost, 0);
     if ('error' in review) {
       console.error(`${name} rep ${rep}: ${review.error}`);
-      process.exitCode = 1;
+      if (merge) {
+        out(JSON.stringify({ label, case: name, rep, merge, model, judgeModel, blocked: false, caught: false, cleanBlock: false, seconds, cost: callCost, error: review.error }));
+        return;
+      }
+      for (const type of types) {
+        out(JSON.stringify({ label, case: name, rep, type, model, caught: false, falseBlock: false, ...shareOf(calls, type), error: review.error }));
+      }
       return;
     }
     if (merge) {
       const judged = await judgeReviews(async (judgeContent) => {
         const answer = await deps.complete(judgeSpec, judgePrompt, judgeContent);
-        cost += answer.cost;
+        judgeCost += answer.cost;
         return 'error' in answer ? { error: answer.error } : { text: answer.text };
       }, content, review.reviews);
+      const mergeSeconds = (Date.now() - started) / 1000;
+      const cost = callCost + judgeCost;
+      if (judged.error) {
+        out(JSON.stringify({ label, case: name, rep, merge, model, judgeModel, blocked: false, caught: false, cleanBlock: false, seconds: mergeSeconds, cost, error: judged.error }));
+        return;
+      }
       const lines = judged.findings.split('\n');
-      const blocked = !judged.approved;
+      const blocked = reviewBlocks({ approved: judged.approved, findings: [], reviews: [] });
       out(JSON.stringify({
         label, case: name, rep, merge, model, judgeModel,
         blocked,
         caught: isMergeCaught(expected, blocked, lines),
         cleanBlock: expected.type === null && blocked,
-        seconds: (Date.now() - started) / 1000,
+        seconds: mergeSeconds,
         cost,
       }));
       return;
@@ -143,7 +177,7 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
         label, case: name, rep, type, model,
         caught: isCaught(expected, type, verdict),
         falseBlock: isFalseBlock(expected, type, verdict),
-        seconds, cost,
+        ...shareOf(calls, type),
       }));
     }
   }

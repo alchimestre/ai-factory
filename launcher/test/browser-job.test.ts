@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspectSandbox } from '../browser-job.ts';
 import type { BrowserConfig, BrowserKube } from '../browser-job.ts';
+import { HTTP_NOT_SERVING, notServingMessage } from '../sandbox.ts';
 import { InspectionError, OutputTooLarge } from '../inspection.ts';
 
 const CONFIG: BrowserConfig = {
@@ -65,6 +66,12 @@ test('the browser job reaches the app by pod address and its policy allows only 
   assert.deepEqual(registry.ports, [{ port: 4873, protocol: 'TCP' }]);
   assert.equal(registry.to[0].podSelector.matchLabels.app, 'npm-cache');
   assert.equal(dns.to[0].podSelector.matchLabels['k8s-app'], 'kube-dns');
+});
+
+test('an app with no pod address answers 409 with the shared not-serving text', async () => {
+  const { k } = stub();
+  const noPod: BrowserKube = { ...k, kube: async (method, path, body) => (path.endsWith('/pods/sb-1-run') ? ({} as never) : k.kube(method, path, body)) };
+  await assert.rejects(inspectSandbox('sb-1', {}, noPod, CONFIG, 'x'), (error: InspectionError) => error.status === HTTP_NOT_SERVING && error.message === notServingMessage('sb-1'));
 });
 
 test('an unknown sandbox id answers 404 and creates nothing', async () => {

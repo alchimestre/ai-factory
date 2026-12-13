@@ -2,6 +2,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import { capDesign } from './designer.ts';
+import { DESIGNER_TIMEOUT_MS } from './designer-timeout.ts';
 import { logger } from './service.ts';
 
 // The part of a pi-durable Conversation the planner reads.
@@ -29,7 +30,9 @@ async function planIdOf(api: EntriesApi, context: unknown): Promise<string | und
 }
 
 const log = logger('planner');
-const DESIGNER_TIMEOUT_MS = 600_000;
+// The plans this process requested a design for and did not lose since: it answers `already requested`, and a design that
+// could not be published is asked for again. The orchestrator keeps its own record, told over HTTP.
+const requestedDesigns = new Set<string>();
 const NO_DESIGN = 'No design system: the designer failed. Use plain, accessible, consistent styling of your own.';
 
 // The planner prompt without the designer rules, or with them (their marker lines dropped) when the factory has a designer.
@@ -41,12 +44,13 @@ export function plannerInstructions(prompt: string, hasDesigner: boolean): strin
 // The planner hands each finished section of its plan to the orchestrator, which starts the feature without waiting for the reply.
 // With a designer address it can also ask for a design system, which it publishes as the `Design system` section when it arrives.
 export function plannerExtension(orchestratorUrl: string, designer?: DesignerAccess) {
-  const send = (planId: string, heading: string, text: string) => fetch(`${orchestratorUrl}/plan/brief`, {
+  const post = (path: string, body: object) => fetch(`${orchestratorUrl}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ planId, heading, text }),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(60_000),
   });
+  const send = (planId: string, heading: string, text: string) => post('/plan/brief', { planId, heading, text });
   const publish = defineTool({
     name: 'publish_brief',
     description: 'Publish one finished section of the plan to the orchestrator, which starts delivering a feature as soon as its brief is published. '
@@ -69,16 +73,19 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
   });
   if (!designer) return defineExtension({ name: 'planner', tools: [publish] });
 
-  // The runs that already asked for a design: one design system per run.
-  const requested = new Set<string>();
   // Asks the designer, then publishes its answer, or NO_DESIGN when it fails, so briefs waiting on the section go on.
   const design = async (planId: string, specification: string) => {
     const text = await designOf(planId, specification);
+    // A design that could not be published is no longer requested, so a later request asks the designer again.
     try {
       const published = await send(planId, 'Design system', text ?? NO_DESIGN);
-      if (!published.ok) log('design not published', { planId, status: published.status });
+      if (!published.ok) {
+        log('design not published', { planId, status: published.status });
+        requestedDesigns.delete(planId);
+      }
     } catch (error) {
       log('design not published', { planId, error: String(error) });
+      requestedDesigns.delete(planId);
     }
   };
   // The designer's design system ready to publish, or undefined after logging the failure.
@@ -112,8 +119,15 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       const conversation = await designer.conversationOf(api.conversationId, context);
       const planId = conversation && await planIdOf(conversation, context);
       if (planId === undefined) return { output: [{ type: 'text', text: 'no plan id in the request: no design requested' }], isError: true };
-      if (requested.has(planId)) return { output: [{ type: 'text', text: 'already requested' }], isError: false };
-      requested.add(planId);
+      if (requestedDesigns.has(planId)) return { output: [{ type: 'text', text: 'already requested' }], isError: false };
+      // The orchestrator must know before the planner's reply can end, so a late design is waited for.
+      try {
+        const told = await post('/plan/design-requested', { planId });
+        if (!told.ok) return { output: [{ type: 'text', text: `design not requested: ${told.status} ${(await told.text()).slice(0, 200)}` }], isError: true };
+      } catch (error) {
+        return { output: [{ type: 'text', text: `design not requested: ${error}` }], isError: true };
+      }
+      requestedDesigns.add(planId);
       void design(planId, specification);
       return { output: [{ type: 'text', text: 'requested' }], isError: false };
     },

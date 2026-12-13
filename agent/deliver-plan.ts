@@ -1,4 +1,5 @@
 import { briefFor } from './brief.ts';
+import { DESIGNER_TIMEOUT_MS } from './designer-timeout.ts';
 import { completeSections, dependenciesOf, parsePlan, planDesign, planSection, planSkeleton } from './plan.ts';
 
 // The outcome of delivering and integrating one feature, as `deliver_feature` words it.
@@ -16,12 +17,12 @@ export type PlanDeps = {
   // Asks the planner, in its own conversation, for one feature's brief given the published outline. `attempt` is 0, then 1 for the retry.
   // Without it a published outline is only kept.
   brief?: (feature: string, outline: string, attempt: number) => Promise<string>;
-  // How long a finished reply waits for a design system its briefs rely on; DESIGN_WAIT_MS by default.
+  // Whether the planner requested a design system for this plan. A finished reply waits for a design system its briefs rely on only then.
+  designRequested(): boolean;
+  // How long a finished reply waits for that design system; DESIGNER_TIMEOUT_MS by default.
   designWaitMs?: number;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
-// The planner gives the designer this long (its DESIGNER_TIMEOUT_MS).
-const DESIGN_WAIT_MS = 600_000;
 const DESIGN_LINE = /^\s*(?:- )?Design system: yes\s*$/m;
 
 const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on\s*:\s*(.*)$/i;
@@ -181,9 +182,9 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   await Promise.all(briefRequests);
   // Kept until the briefs are in, and the design system they rely on, so a design the designer answers late still counts.
   const waitingPlan = assemble(true);
-  if (planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some((brief) => DESIGN_LINE.test(brief))) {
+  if (io.designRequested() && planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some((brief) => DESIGN_LINE.test(brief))) {
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([designPublished, new Promise<void>((resolve) => (timer = setTimeout(resolve, io.designWaitMs ?? DESIGN_WAIT_MS)))]);
+    await Promise.race([designPublished, new Promise<void>((resolve) => (timer = setTimeout(resolve, io.designWaitMs ?? DESIGNER_TIMEOUT_MS)))]);
     clearTimeout(timer);
   }
   unsubscribe?.();

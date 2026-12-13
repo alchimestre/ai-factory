@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerQuestions, parseAnswer, type Question } from '../operator-questions.ts';
+import { answerQuestions, formatQuestion, parseAnswer, plainText, type Question } from '../operator-questions.ts';
 
 test('pass parses to a pass verdict, in any case', () => {
   assert.deepEqual(parseAnswer('  PASS '), { verdict: 'pass' });
@@ -19,6 +19,27 @@ test('an empty line, maybe, and a note over 2000 characters are refused', () => 
   assert.equal(parseAnswer('maybe'), null);
   assert.equal(parseAnswer(`fail ${'x'.repeat(2001)}`), null);
   assert.deepEqual(parseAnswer(`fail ${'x'.repeat(2000)}`), { verdict: 'fail', note: 'x'.repeat(2000) });
+});
+
+test('plainText turns each control character into one space', () => {
+  assert.equal(plainText('a\nb\r\tc\u001b[31md\u007fe\u0085f'), 'a b  c [31md e f');
+});
+
+test('plainText leaves other text alone', () => {
+  assert.equal(plainText('é ✓ 日本'), 'é ✓ 日本');
+  assert.equal(plainText(''), '');
+});
+
+test('a finding with a newline prints on one line', () => {
+  const review: Question = { id: 'e'.repeat(16), kind: 'review', feature: 'cart', commit: 'abc', findings: ['one\ntwo', 'three'], asked: 'x' };
+  const lines = formatQuestion(review).join('\n').split('\n');
+  // blank line + header + 2 findings
+  assert.equal(lines.length, 4);
+});
+
+test('escape sequences in feature, scenario and note never reach the output', () => {
+  const q = { id: 'f'.repeat(16), feature: 'a\u001b[2J', commit: 'abc', scenarios: ['s\u001b[2J'], note: 'n\u001b[2J', asked: 'x' };
+  assert.ok(!formatQuestion(q).join('\n').includes('\u001b'));
 });
 
 const question = (id: string): Question => ({ id, feature: 'cart', commit: 'abc123', scenarios: ['adds an item', 'removes it'], asked: '2024-01-01T00:00:00.000Z' });

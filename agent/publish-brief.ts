@@ -10,6 +10,23 @@ const PLANNER = /^planner-\d+$/;
 export type AcceptSection = (heading: string, text: string) => void;
 export const waitingPlans = new Map<string, AcceptSection>();
 
+// The plans, by plan id, whose planner requested a design system; the orchestrator drops an id when that plan's delivery ends.
+export const requestedDesigns = new Set<string>();
+const MAX_DESIGN_REQUEST_BODY_BYTES = 1024;
+
+// POST /plan/design-requested: a planner tells that it asked the designer for this plan. Repeating it is harmless.
+export async function recordDesignRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const caller = callerName(request);
+  if (caller === undefined) return reply(response, HTTP_UNAUTHORIZED, { error: 'caller not authenticated' });
+  if (!PLANNER.test(caller)) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
+  const body = await readJson<{ planId: unknown }>(request, MAX_DESIGN_REQUEST_BODY_BYTES);
+  const planId = body.planId;
+  if (typeof planId !== 'string' || planId.trim() === '') throw new BadRequest('planId must be a non-empty string');
+  if (!waitingPlans.has(planId)) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
+  requestedDesigns.add(planId);
+  response.writeHead(HTTP_NO_CONTENT).end();
+}
+
 // POST /plan/brief: a planner hands over one finished section of the plan being written.
 export async function publishBrief(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const caller = callerName(request);

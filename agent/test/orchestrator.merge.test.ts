@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CoderPool, codersOf, Factory } from '../orchestrator.ts';
-import type { ReviewMerge } from '../reviewer.ts';
+import { type ReviewMerge, reviewWith } from '../reviewer.ts';
 
 const SHA = 'b'.repeat(40);
 const HEAD = 'c'.repeat(40);
@@ -54,6 +54,36 @@ test('judge does not approve when the reviewer answers without judged, and stops
   const delivery = await factory.deliver('greet', 'Greet.');
   assert.equal(delivery.delivered, false);
   assert.equal(delivery.rounds, 3);
+});
+
+// The real reviewer logic in judge mode behind the orchestrator's review call.
+async function judgeDelivery(ask: () => Promise<{ text: string } | { error: string }>, judge: () => Promise<{ text: string } | { error: string }>) {
+  const { factory, asked } = setup('judge', []);
+  Object.assign(factory, { call: () => reviewWith(['code'], { specOf: () => 'm', merge: 'judge' }, ask, judge, 'x') });
+  const delivery = await factory.deliver('greet', 'Greet.');
+  return { delivery, asked };
+}
+
+test('a failing review judge delivers with the review-did-not-run note and no rework round', async () => {
+  const { delivery, asked } = await judgeDelivery(async () => ({ text: 'APPROVE' }), async () => ({ error: 'judge down' }));
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.rounds, 1);
+  assert.equal(asked.length, 1);
+  const review = await delivery.review;
+  assert.ok(review);
+  assert.equal(review.ran, false);
+  assert.match('error' in review ? String(review.error) : '', /judge down/);
+});
+
+test('failing type reviews in judge mode deliver with the review-did-not-run note and no rework round', async () => {
+  const { delivery, asked } = await judgeDelivery(async () => { throw new Error('model exploded'); }, async () => ({ text: 'APPROVE' }));
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.rounds, 1);
+  assert.equal(asked.length, 1);
+  const review = await delivery.review;
+  assert.ok(review);
+  assert.equal(review.ran, false);
+  assert.match('error' in review ? String(review.error) : '', /model exploded/);
 });
 
 test('a review that fails to run does not block in judge mode', async () => {

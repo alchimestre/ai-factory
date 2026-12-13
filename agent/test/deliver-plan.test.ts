@@ -34,6 +34,7 @@ test('a feature with no dependency starts before the reply ends', async () => {
   }
   const startedBeforeEnd: string[] = [];
   const done = deliverPlan({
+    designRequested: () => false,
     chunks: reply(),
     deliver: async (feature) => {
       if (!finished) startedBeforeEnd.push(feature);
@@ -73,6 +74,7 @@ test('a published feature starts before the reply ends, one whose dependency is 
   const planner = publishing();
   const startedBeforeEnd: string[] = [];
   const done = deliverPlan({
+    designRequested: () => false,
     chunks: planner.chunks,
     subscribe: planner.subscribe,
     deliver: async (feature) => {
@@ -96,6 +98,7 @@ test('a published brief that relies on the skeleton waits for the skeleton secti
   const planner = publishing();
   const briefs: Record<string, string> = {};
   const done = deliverPlan({
+    designRequested: () => false,
     chunks: planner.chunks,
     subscribe: planner.subscribe,
     deliver: async (feature, brief) => {
@@ -118,6 +121,7 @@ test('the stored plan is the union: published sections win, unpublished reply se
   const stored: string[] = [];
   let accept: (heading: string, text: string) => void = () => {};
   const text = await deliverPlan({
+    designRequested: () => false,
     chunks: (async function* () {
       accept('alpha', 'Published A.\nDepends on: none');
       accept('alpha', 'Second A.');
@@ -142,6 +146,7 @@ test('a dependent feature starts only after its dependency is integrated', async
   const log: string[] = [];
   let finishAlpha = () => {};
   const done = deliverPlan({
+    designRequested: () => false,
     chunks: chunks(alpha + beta + tail),
     deliver: async (feature) => {
       log.push(`start ${feature}`);
@@ -162,6 +167,7 @@ test('a dependent of a failed feature never starts and is reported blocked', asy
   const started: string[] = [];
   const gamma = '## gamma\nObjective C.\nDepends on: beta\n\n';
   const text = await deliverPlan({
+    designRequested: () => false,
     chunks: chunks(alpha + beta + gamma + tail),
     deliver: async (feature) => {
       started.push(feature);
@@ -177,6 +183,7 @@ test('a dependent of a failed feature never starts and is reported blocked', asy
 test('a dependency missing from the plan blocks the feature', async () => {
   const started: string[] = [];
   const text = await deliverPlan({
+    designRequested: () => false,
     chunks: chunks('## orphan\nObjective.\nDepends on: ghost\n\n', tail),
     deliver: async (feature) => {
       started.push(feature);
@@ -196,7 +203,7 @@ test('a stream that fails after two complete sections stores both briefs, and de
     throw new Error('stream broke');
   }
   await assert.rejects(
-    deliverPlan({ chunks: broken(), deliver: async (feature) => ok(feature), store: (plan, ended) => storePlan(plans, 'run', plan, ended) }),
+    deliverPlan({ designRequested: () => false, chunks: broken(), deliver: async (feature) => ok(feature), store: (plan, ended) => storePlan(plans, 'run', plan, ended) }),
     /stream broke/,
   );
   assert.deepEqual([...plans.briefs.get('run')!.keys()], ['alpha', 'beta']);
@@ -208,6 +215,7 @@ test('a stream that fails after two complete sections stores both briefs, and de
 test('the result lists branches, assumptions and too-large entries, and the finished plan is stored', async () => {
   const stored: string[] = [];
   const text = await deliverPlan({
+    designRequested: () => false,
     chunks: chunks(alpha, beta, tail),
     deliver: async (feature) => ok(feature),
     store: async (plan) => void stored.push(plan),

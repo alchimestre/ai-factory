@@ -13,7 +13,7 @@ import { parsePlan, planDesign, planSkeleton } from './plan.ts';
 import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
 
 import { briefFor, parsePages, parseReviews, storePlan } from './brief.ts';
-import { waitingPlans } from './publish-brief.ts';
+import { requestedDesigns, waitingPlans } from './publish-brief.ts';
 import { askPerson, humanTimeoutMs, type About, type PersonAnswer } from './questions.ts';
 
 const MAX_ROUNDS = 3;
@@ -173,6 +173,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             waitingPlans.set(run, accept);
             return () => void (waitingPlans.get(run) === accept && waitingPlans.delete(run));
           },
+          designRequested: () => requestedDesigns.has(run),
           brief: (feature, outline, attempt) => ask(peers.plannerUrl, `${taskId}-brief-${feature}${attempt ? `-retry${attempt}` : ''}`, `${specification}\n\nOutline:\n${outline}\n\nFeature: ${feature}`, 'brief'),
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
           store: (plan, ended) => storePlan(plans, run, plan, ended),
@@ -182,6 +183,8 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       } catch (error) {
         report('planning failed', { error: String(error) });
         return outcome(`The planner failed: ${error}`, true);
+      } finally {
+        requestedDesigns.delete(run);
       }
     },
   });
@@ -212,7 +215,8 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
 
   // Delivers one brief and merges it onto integration, reworking a conflict once; never throws.
   async function deliverOne(run: string, taskId: string, feature: string, brief: string): Promise<FeatureResult> {
-    const factory = new Factory(peers, `${taskId}-${feature}`, report, ask, (question) => askPerson(question, humanTimeoutMs()));
+    const askAPerson = (question: PendingQuestion) => askPerson(question, humanTimeoutMs());
+    const factory = new Factory(peers, `${taskId}-${feature}`, report, ask, askAPerson);
     try {
       const delivery = await factory.deliver(feature, brief);
       if (delivery.review) reviewsOf(run).set(feature, delivery.review);
@@ -225,7 +229,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       }
       // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
       report('integration rework', { feature, from: delivery.branch });
-      const reworker = new Factory(peers, `${taskId}-${feature}-rework`, report, ask);
+      const reworker = new Factory(peers, `${taskId}-${feature}-rework`, report, ask, askAPerson);
       const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
       if (redelivery.review) reviewsOf(run).set(feature, redelivery.review);
       report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
@@ -308,8 +312,8 @@ export class Factory {
         // A pass delivers the commit as a judge pass would.
         checked = { passed: `Delivered ${commit}: ${checked.passedCount} acceptance scenarios pass.` };
       }
-      // Advisory: started, not awaited, so a review that rejects, throws or never settles cannot change the delivery.
-      const reviewing = new Promise<{ review?: ReviewOutcome; rework?: string; disputed?: string[] }>((resolve) => resolve(this.review(work, sha, checked.passed, checked.evidence)));
+      // Advisory: started, not awaited, so a review that rejects or never settles cannot change the delivery.
+      const reviewing = this.review(work, sha, checked.passed, checked.evidence);
       const review = reviewing.then((reviewed) => reviewed.review ?? failedReview('the review returned no outcome'), failedReview);
       if ((this.peers.reviewMerge ?? 'advisory') !== 'advisory') {
         const { rework, disputed } = await reviewing.catch(() => ({ rework: undefined, disputed: undefined }));

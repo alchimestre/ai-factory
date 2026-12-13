@@ -1,6 +1,6 @@
 // The Kubernetes side of an inspection: a browser Job and its NetworkPolicy beside the app, both deleted whatever happens.
 import { randomBytes } from 'node:crypto';
-import { SANDBOX_LABEL, APP_PORT, deadlineExceeded, inspectionEgress, inspectionJob, inspectionPolicy, jobState } from './sandbox.ts';
+import { SANDBOX_LABEL, APP_PORT, HTTP_NOT_SERVING, notServingMessage, deadlineExceeded, inspectionEgress, inspectionJob, inspectionPolicy, jobState } from './sandbox.ts';
 import type { KubeObject, SandboxConfig } from './sandbox.ts';
 import {
   browserCommand, browserEnv, BUDGET_MESSAGE, INSPECTION_DEADLINE_MS, INSTALL_DEADLINE_MS, InspectionError, InspectionTimeout, OutputTooLarge, parseInspections, parsePaths,
@@ -51,7 +51,7 @@ export async function inspectSandbox(id: string, body: { paths?: unknown }, k: B
     throw error;
   });
   const appIp = app?.status?.podIP;
-  if (!appIp) throw new InspectionError(HTTP_CONFLICT, `sandbox ${id} is not serving`);
+  if (!appIp) throw new InspectionError(HTTP_NOT_SERVING, notServingMessage(id));
   const name = `${id}-inspect-${suffix}`;
   const job = inspectionJob(id, name, browserEnv(`http://${appIp}:${APP_PORT}`, requested), config.browserImage, browserCommand(config.browserImage), TOTAL_DEADLINE_MS / MS_PER_SECOND, config);
   try {

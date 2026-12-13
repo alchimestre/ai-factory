@@ -14,9 +14,6 @@ roles:
   designer: {model: "anthropic/claude-sonnet-5-5:medium"} # optional: writes a design system for the planner
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
-  # reviewer: # a review type on its own model; types without an entry use the reviewer's model
-  #   model: "anthropic/claude-sonnet-5-5:medium"
-  #   types: {safety: {model: "anthropic/claude-opus-5-5:low"}}
   judge: {model: "typesafe/jev-latest"}
   # judge: # confidence floor, above 0.5 and below 1; default 0.7
   #   model: "typesafe/jev-latest"
@@ -36,6 +33,6 @@ sandbox:
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200
 
-# humanTimeoutSeconds: 600 # seconds to wait for a person to answer an unsure verdict; 0 means do not wait
+# humanTimeoutSeconds: 600 # seconds to wait for a person to answer an unsure verdict; default 0 means do not wait
 
 # extensions: [../../my-project/factory/extension] # project stacks: sandbox, prompts, manifests, tools; see README

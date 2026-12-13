@@ -16,10 +16,10 @@ test('ui and ux calls get the evidence, code and safety calls do not', async () 
   assert.deepEqual(calls.map((call) => [call.types, call.shown !== undefined]).sort(), [[['code', 'safety'], false], [['ui', 'ux'], true]]);
 });
 
-test('without evidence the types still share one call', async () => {
+test('without evidence ui and ux still share a call, apart from code', async () => {
   const calls: string[][] = [];
-  await reviewAll(['code', 'ui'], () => 'default', (async (_s: string, types: string[]) => (calls.push(types), { text: '## code\nAPPROVE\n## ui\nAPPROVE' })) as never, 'x');
-  assert.deepEqual(calls, [['code', 'ui']]);
+  await reviewAll(['code', 'ui', 'ux'], () => 'default', (async (_s: string, types: string[]) => (calls.push(types), { text: types.map((type) => `## ${type}\nAPPROVE`).join('\n') })) as never, 'x');
+  assert.deepEqual(calls, [['code'], ['ui', 'ux']]);
 });
 
 test('the violations are listed by path with their impact and node count', () => {

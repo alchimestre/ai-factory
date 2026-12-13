@@ -46,6 +46,7 @@ test('every brief is requested before any resolves, and each feature starts when
   const done = deliverPlan({
     chunks: p.chunks,
     subscribe: p.subscribe,
+    designRequested: () => false,
     brief: (feature, outline) => {
       assert.equal(outline, OUTLINE);
       requests.push(feature);
@@ -78,6 +79,7 @@ test('a failed brief request is retried once and then proceeds', async () => {
   const done = deliverPlan({
     chunks: p.chunks,
     subscribe: p.subscribe,
+    designRequested: () => false,
     brief: async (feature, _outline, attempt) => {
       if (feature === 'alpha') {
         attempts.push(attempt);
@@ -102,6 +104,7 @@ test('a feature whose brief fails twice is not delivered, with the error, and th
   const done = deliverPlan({
     chunks: p.chunks,
     subscribe: p.subscribe,
+    designRequested: () => false,
     brief: async (feature) => {
       if (feature === 'alpha') {
         calls++;
@@ -130,6 +133,7 @@ test('an outline without features changes nothing', async () => {
   const done = deliverPlan({
     chunks: p.chunks,
     subscribe: p.subscribe,
+    designRequested: () => false,
     brief: async () => {
       asked = true;
       return '';

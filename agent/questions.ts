@@ -7,7 +7,7 @@ const OPERATOR = /^operator-\d+$/;
 const MAX_OPEN_QUESTIONS = 50;
 const MAX_NOTE_CHARS = 2000;
 const MAX_ANSWER_BODY_BYTES = 64 * 1024;
-const DEFAULT_HUMAN_TIMEOUT_SECONDS = 600;
+const DEFAULT_HUMAN_TIMEOUT_SECONDS = 0;
 // The largest delay setTimeout honours; a larger one fires at once.
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -16,12 +16,12 @@ export type Question = { id: string; asked: string; feature: string; commit: str
   & ({ kind: 'judge'; scenarios: string[] } | { kind: 'review'; findings: string[] });
 export type About = { feature: string; commit: string } & ({ scenarios: string[] } | { findings: string[] });
 export type PersonAnswer = { verdict: 'pass' | 'fail'; note?: string };
-type Open = { question: Question; settle: (answer: PersonAnswer | undefined) => void };
+type Open = { question: Question; settle: (answer: PersonAnswer | undefined) => void; restart: () => void; listed: boolean };
 
 // Open questions, in the order they were asked; questions live in memory only.
 const open = new Map<string, Open>();
 
-// HUMAN_TIMEOUT_SECONDS in milliseconds: 0 means do not wait; a missing or invalid value means the default.
+// HUMAN_TIMEOUT_SECONDS in milliseconds: 0 means do not wait; a missing or invalid value means the default (0).
 export function humanTimeoutMs(value: string | undefined = process.env.HUMAN_TIMEOUT_SECONDS): number {
   const seconds = value === undefined || value.trim() === '' ? NaN : Number(value);
   return (Number.isFinite(seconds) && seconds >= 0 ? seconds : DEFAULT_HUMAN_TIMEOUT_SECONDS) * 1000;
@@ -33,7 +33,12 @@ export function askPerson(about: About, timeoutMs: number): Promise<PersonAnswer
   if (timeoutMs <= 0 || open.size >= MAX_OPEN_QUESTIONS) return Promise.resolve(undefined);
   const id = randomBytes(8).toString('hex');
   return new Promise((resolve) => {
-    const timer = setTimeout(() => settle(undefined), Math.min(timeoutMs, MAX_TIMER_MS));
+    const start = () => setTimeout(() => settle(undefined), Math.min(timeoutMs, MAX_TIMER_MS));
+    let timer = start();
+    const restart = () => {
+      clearTimeout(timer);
+      timer = start();
+    };
     const settle = (answer: PersonAnswer | undefined) => {
       clearTimeout(timer);
       open.delete(id);
@@ -44,7 +49,7 @@ export function askPerson(about: About, timeoutMs: number): Promise<PersonAnswer
     const question: Question = 'findings' in about
       ? { id, kind: 'review', feature, commit, findings: [...about.findings], asked }
       : { id, kind: 'judge', feature, commit, scenarios: [...about.scenarios], asked };
-    open.set(id, { question, settle });
+    open.set(id, { question, settle, restart, listed: false });
   });
 }
 
@@ -64,6 +69,12 @@ export async function questionsRoute(request: IncomingMessage, response: ServerR
     return true;
   }
   if (id === undefined) {
+    // The wait restarts once, the first time a person sees the question.
+    for (const entry of open.values()) {
+      if (entry.listed) continue;
+      entry.listed = true;
+      entry.restart();
+    }
     const questions = [...open.values()].map((entry) => entry.question).sort((a, b) => a.asked.localeCompare(b.asked));
     reply(response, HTTP_OK, { questions });
     return true;

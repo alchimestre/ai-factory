@@ -109,8 +109,33 @@ test('with 50 questions open a new one is refused at once', async () => {
   await Promise.all(waiting);
 });
 
-test('HUMAN_TIMEOUT_SECONDS defaults to 600 and accepts 0', () => {
-  for (const value of [undefined, '', 'abc', '-5']) assert.equal(humanTimeoutMs(value), 600_000);
+test('a question first listed late expires one wait after the listing, not after creation', async () => {
+  const waiting = askPerson(ABOUT, 300);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal((await listed()).length, 1);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal((await listed()).length, 1, 'still open past creation + wait');
+  assert.equal(await waiting, undefined);
+  assert.deepEqual(await listed(), []);
+});
+
+test('a later listing does not move the deadline', async () => {
+  const waiting = askPerson(ABOUT, 300);
+  await listed();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await listed();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(await listed(), []);
+  assert.equal(await waiting, undefined);
+});
+
+test('a question never listed expires at creation + wait', async () => {
+  assert.equal(await askPerson(ABOUT, 30), undefined);
+  assert.deepEqual(await listed(), []);
+});
+
+test('HUMAN_TIMEOUT_SECONDS defaults to 0 and accepts 0', () => {
+  for (const value of [undefined, '', 'abc', '-5']) assert.equal(humanTimeoutMs(value), 0);
   assert.equal(humanTimeoutMs('0'), 0);
   assert.equal(humanTimeoutMs('30'), 30_000);
 });

@@ -46,7 +46,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Asks another coder over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a failed delivery; only the orchestrator consults it. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |
 | Designer | One fresh-context call that writes a markdown design system (tokens, layout, component states, feedback, WCAG 2.2 AA) for a specification; only the planner may call it (`POST /designs`). Optional: omit `roles.designer` | Claude Sonnet, medium | `agent/designer.ts` |
-| Reviewer | Reads a feature's diff against its brief after the judge passes it, once per review type (`code`, `ux`, `ui`, `safety`; each with its own prompt); advisory: findings are reported, never sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
+| Reviewer | Reads a feature's diff against its brief after the judge passes it, per review type (`code`, `ux`, `ui`, `safety`; each with its own prompt), with the types grouped into calls (code and safety together, ui and ux together), all on the reviewer's model; findings are advisory by default and never sent back to the coder, and with `review.merge: judge` they are sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
 | Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches and promotes green candidates onto `integration` | none | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
@@ -64,7 +64,7 @@ A `review` question is opened when the review judge (`review.merge` `judge`) end
 
 `pass` delivers the commit as if the judge had passed it. `fail` sends the feature back to its coder with the note as feedback, counting one round toward the round limit; if that rework fails to start, the question is reported as failed.
 
-The orchestrator waits `humanTimeoutSeconds` (`HUMAN_TIMEOUT_SECONDS`, default 600; see [Configure a factory](#configure-a-factory)), and at most 50 questions are open at once. When a question times out, the cap is reached or the wait is 0, the feature stops as before: `Stopped at <commit> for a person: the judge could not decide on: ...`.
+The orchestrator waits `humanTimeoutSeconds` (`HUMAN_TIMEOUT_SECONDS`, default 0; see [Configure a factory](#configure-a-factory)), and at most 50 questions are open at once. When a question times out, the cap is reached or the wait is 0, the feature stops as before: `Stopped at <commit> for a person: the judge could not decide on: ...`.
 
 The operator CLI (`agent/operator.ts`) polls `GET /questions` every 2 s while it waits for its task, and reads `pass` or `fail <note>` from stdin. When stdin is not a TTY it answers nothing. Bench runs (`bench/orchestrator.ts`) answer nothing, and `deploy/local.ts run` sets `HUMAN_TIMEOUT_SECONDS=0`, so bench and local runs never wait.
 
@@ -185,7 +185,6 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `roles.judge.confidenceFloor` / `CONFIDENCE_FLOOR` | Optional number above 0.5 and below 1: the judge passes a scenario at or above this confidence and fails it at or below 1 minus it. Default `0.7`; any other value stops the judge at start-up |
 | `review.merge` | Optional: `advisory` (default; findings never block) or `judge` (a review-judge model decides; slower). Any other value is refused when the factory file is loaded |
 | `review.judgeModel` | Optional `provider/model[:thinking]` of the review judge in `judge` mode; defaults to `roles.reviewer.model` |
-| `roles.reviewer.types` | Optional map `{<type>: {model: string}}` giving a review type (`code`, `ux`, `ui`, `safety`) its own model, e.g. `types: {safety: {model: "anthropic/claude-opus-5-5:low"}}`. A type without an entry uses `roles.reviewer.model` |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
 | `roles.<role>.contextTokens` | Context size at which the agent compacts, for models that degrade before their window fills |
 | `providerKeys` | Secret key name holding each provider's credential |
@@ -200,7 +199,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
 | `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
-| `humanTimeoutSeconds` / `HUMAN_TIMEOUT_SECONDS` | Optional seconds the orchestrator waits for a person to answer an `unsure` verdict; default `600`, `0` means do not wait |
+| `humanTimeoutSeconds` / `HUMAN_TIMEOUT_SECONDS` | Optional seconds the orchestrator waits for a person to answer an `unsure` verdict; default `0` (no waiting: the feature stops at once), set it to opt into waiting. The wait restarts once, when the question is first listed by `GET /questions` |
 | `extensions` | Extension directories, relative to the factory file (its symlink target when `factories/<name>.yaml` links into a project repo), applied in order; see [Extensions](#extensions) |
 
 ## Extensions

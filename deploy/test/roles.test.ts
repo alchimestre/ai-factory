@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentSpecs, type FactoryConfig, reviewModelsEnv } from '../roles.ts';
+import { agentSpecs, type FactoryConfig } from '../roles.ts';
 
 const model = 'anthropic/claude-sonnet-5-5:medium';
 const config: FactoryConfig = {
@@ -24,28 +24,18 @@ test('the orchestrator is built with the advisor', () => {
   assert.ok(envNames('orchestrator').includes('ADVISOR_MODEL'));
 });
 
-const withTypes = (types: Record<string, { model: string }> | undefined, providerKeys = config.providerKeys): FactoryConfig => ({ ...config, providerKeys, roles: { ...config.roles, reviewer: { model, types } } });
-
-test('the reviewer gets no REVIEW_MODELS without types', () => {
+test('the reviewer env has no REVIEW_MODELS', () => {
   assert.ok(!envNames('reviewer').includes('REVIEW_MODELS'));
-  assert.deepEqual(reviewModelsEnv(withTypes(undefined), undefined), []);
 });
 
-test('types become REVIEW_MODELS and add the provider key of each listed model once', () => {
-  const keys = { anthropic: 'ANTHROPIC_API_KEY', typesafe: 'TYPESAFE_API_KEY' };
-  const env = reviewModelsEnv(withTypes({ safety: { model: 'typesafe/jev-latest' }, ux: { model: 'typesafe/other' } }, keys), { safety: { model: 'typesafe/jev-latest' }, ux: { model: 'typesafe/other' } });
-  assert.deepEqual(env, [{ name: 'REVIEW_MODELS', value: '{"safety":"typesafe/jev-latest","ux":"typesafe/other"}' }, { name: 'TYPESAFE_API_KEY', secret: true }]);
+test('humanTimeoutSeconds that is not a non-negative integer is refused naming the value', () => {
+  for (const bad of [-1, 1.5, 'abc', '10']) {
+    assert.throws(() => agentSpecs({ ...config, humanTimeoutSeconds: bad as number }, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' }), new RegExp(String(bad).replace('.', '\\.')));
+  }
 });
 
-test('agentSpecs puts REVIEW_MODELS in the reviewer env', () => {
-  const configured = withTypes({ safety: { model } });
-  const reviewer = agentSpecs(configured, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' }).find((spec) => spec.role === 'reviewer');
-  assert.ok(reviewer?.env.some((entry) => entry.name === 'REVIEW_MODELS'));
-});
-
-test('an unknown type or an entry without a model is rejected naming the key', () => {
-  assert.throws(() => reviewModelsEnv(config, { bogus: { model } }), /bogus/);
-  assert.throws(() => reviewModelsEnv(config, { safety: {} as { model: string } }), /safety/);
+test('humanTimeoutSeconds 0 and 30 are accepted', () => {
+  for (const ok of [0, 30]) assert.doesNotThrow(() => agentSpecs({ ...config, humanTimeoutSeconds: ok }, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' }));
 });
 
 const judgeEnv = (floor?: number) => agentSpecs({ ...config, roles: { ...config.roles, judge: { model, confidenceFloor: floor } } }, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' }).find((spec) => spec.role === 'judge')?.env ?? [];
