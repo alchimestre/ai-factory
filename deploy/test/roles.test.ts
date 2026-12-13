@@ -62,8 +62,8 @@ const addresses = { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandbox
 
 const envOf = (configured: FactoryConfig, role: string) => agentSpecs(configured, addresses).find((spec) => spec.role === role)?.env ?? [];
 
-test('without review.merge the orchestrator and reviewer get REVIEW_MERGE judge', () => {
-  for (const role of ['orchestrator', 'reviewer']) assert.deepEqual(envOf(config, role).filter((entry) => entry.name === 'REVIEW_MERGE'), [{ name: 'REVIEW_MERGE', value: 'judge' }]);
+test('without review.merge the orchestrator and reviewer get REVIEW_MERGE advisory', () => {
+  for (const role of ['orchestrator', 'reviewer']) assert.deepEqual(envOf(config, role).filter((entry) => entry.name === 'REVIEW_MERGE'), [{ name: 'REVIEW_MERGE', value: 'advisory' }]);
   assert.ok(!envNames('reviewer').includes('REVIEW_JUDGE_MODEL'));
 });
 

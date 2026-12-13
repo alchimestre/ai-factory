@@ -48,9 +48,9 @@ function main(): void {
     () => log('started', { port: PORT, model: defaultSpec, overrides, merge, judgeSpec }));
 }
 
-// REVIEW_MERGE: how reviews affect delivery; absent means judge.
+// REVIEW_MERGE: how reviews affect delivery; absent means advisory.
 export function parseReviewMerge(raw: string | undefined): ReviewMerge {
-  if (raw === undefined || raw === '') return 'judge';
+  if (raw === undefined || raw === '') return 'advisory';
   if (!(REVIEW_MERGES as readonly string[]).includes(raw)) throw new Error(`REVIEW_MERGE has unknown value ${raw}; expected one of: ${REVIEW_MERGES.join(', ')}`);
   return raw as ReviewMerge;
 }

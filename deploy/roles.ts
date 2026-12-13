@@ -13,7 +13,7 @@ export type FactoryConfig = {
   providers?: Record<string, { baseUrl: string; models: CustomModel[] }>;
   // Directories, relative to the factory file, applied in order; see extensions.ts for their layout.
   extensions?: string[];
-  // `merge`: how reviews affect delivery: advisory or judge (default). `judgeModel`: the review judge's model; defaults to the reviewer's.
+  // `merge`: how reviews affect delivery: advisory (default) or judge. `judgeModel`: the review judge's model; defaults to the reviewer's.
   review?: { merge?: string; judgeModel?: string };
   humanTimeoutSeconds?: number;
   sandbox: Partial<SandboxSettings>;
@@ -127,7 +127,7 @@ const REVIEW_MERGE_NAMES = ['advisory', 'judge'];
 // review.merge, judge when the factory leaves it out; any other value is refused.
 export function reviewMergeOf(config: FactoryConfig): string {
   const merge = config.review?.merge;
-  if (merge === undefined) return 'judge';
+  if (merge === undefined) return 'advisory';
   if (!REVIEW_MERGE_NAMES.includes(merge)) throw new Error(`review.merge: unsupported value ${JSON.stringify(merge)} (expected advisory or judge)`);
   return merge;
 }

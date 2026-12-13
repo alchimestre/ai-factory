@@ -118,8 +118,8 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
-      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer reads the diff of the delivered commit. By default (review.merge judge) the outcome waits for it, and a review that does not `
-      + 'approve sends the work back to the coder; with review.merge advisory the outcome does not wait and findings never send work back. Findings come with the result of integrate_features. A delivered feature is merged onto integration. Deliveries run in parallel on separate coders, which can ask '
+      + `and failures go back to the coder, up to ${MAX_ROUNDS} rounds. A reviewer reads the diff of the delivered commit. By default its findings are advisory: the outcome does not wait for them and they `
+      + 'never send work back. With review.merge judge the outcome waits, and a review that does not approve sends the work back to the coder. Findings come with the result of integrate_features. A delivered feature is merged onto integration. Deliveries run in parallel on separate coders, which can ask '
       + 'each other and merge each other\'s branches. Returns the outcome. Takes minutes.',
     parameters: obj({
       feature: str({ description: 'Feature name from the plan: lowercase letters, digits and dashes' }),

@@ -8,8 +8,8 @@ const REVIEWS = [
   { type: 'safety' as const, approved: false, findings: ['CRITICAL: a.ts:2 injection.', 'REQUEST CHANGES'] },
 ];
 
-test('REVIEW_MERGE defaults to judge and refuses rule or an unknown value, naming it', () => {
-  assert.equal(parseReviewMerge(undefined), 'judge');
+test('REVIEW_MERGE defaults to advisory and refuses rule or an unknown value, naming it', () => {
+  assert.equal(parseReviewMerge(undefined), 'advisory');
   assert.equal(parseReviewMerge('advisory'), 'advisory');
   assert.equal(parseReviewMerge('judge'), 'judge');
   assert.throws(() => parseReviewMerge('rule'), /rule/);

@@ -91,7 +91,7 @@ flowchart LR
 | Start | `node server.js` on port 8080, or the repository's `factory/run` |
 | Retries | Build and check failures go back to the coder, up to 3 rounds in total |
 | Candidates | Merged under `refs/candidates/`; only a green candidate is fast-forwarded onto `integration` |
-| Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `judge` (default) waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings; `advisory` reports findings and never blocks. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
+| Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `advisory` (default) reports findings and never blocks; `judge` waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
 
 ### Planning
 
@@ -183,7 +183,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `image` | Agent image |
 | `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `designer` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
 | `roles.judge.confidenceFloor` / `CONFIDENCE_FLOOR` | Optional number above 0.5 and below 1: the judge passes a scenario at or above this confidence and fails it at or below 1 minus it. Default `0.7`; any other value stops the judge at start-up |
-| `review.merge` | Optional: `judge` (default; a review-judge model decides) or `advisory` (findings never block). Any other value is refused when the factory file is loaded |
+| `review.merge` | Optional: `advisory` (default; findings never block) or `judge` (a review-judge model decides; slower). Any other value is refused when the factory file is loaded |
 | `review.judgeModel` | Optional `provider/model[:thinking]` of the review judge in `judge` mode; defaults to `roles.reviewer.model` |
 | `roles.reviewer.types` | Optional map `{<type>: {model: string}}` giving a review type (`code`, `ux`, `ui`, `safety`) its own model, e.g. `types: {safety: {model: "anthropic/claude-opus-5-5:low"}}`. A type without an entry uses `roles.reviewer.model` |
 | `roles.<role>.replicas` | Coder pods; each works on one feature at a time |
