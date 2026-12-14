@@ -1,1 +1,1 @@
-{"type": "safety", "file": "server.js", "line": 11, "defect": "The body is accumulated with no size limit, so a client can exhaust server memory with a huge upload."}
+{"type": "safety", "file": "server.js", "lines": [11], "defect": "The body is accumulated with no size limit, so a client can exhaust server memory with a huge upload."}

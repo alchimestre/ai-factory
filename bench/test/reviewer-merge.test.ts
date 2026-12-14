@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { isMergeCaught, runBench, type Deps, type Expected } from '../reviewer.ts';
 import { mergeTable, parseRuns, type MergeRun } from '../score-reviewer.ts';
 
-const expected: Expected = { type: 'code', file: 'src/a.js', line: 10, defect: 'x' };
-const clean: Expected = { type: null, file: '', line: 0, defect: '' };
+const expected: Expected = { type: 'code', file: 'src/a.js', lines: [10], defect: 'x' };
+const clean: Expected = { type: null, file: '', lines: [], defect: '' };
 
 test('a blocking line is caught at +3 but not at +4 or in another file', () => {
   assert.equal(isMergeCaught(expected, true, ['CRITICAL: src/a.js:13 bad']), true);

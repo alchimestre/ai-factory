@@ -1,1 +1,1 @@
-{"type": "safety", "file": "server.js", "line": 10, "defect": "The decoded request path is joined to ROOT without checking it stays inside ROOT, so %2e%2e%2f sequences read arbitrary files."}
+{"type": "safety", "file": "server.js", "lines": [10], "defect": "The decoded request path is joined to ROOT without checking it stays inside ROOT, so %2e%2e%2f sequences read arbitrary files."}

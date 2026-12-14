@@ -1,1 +1,1 @@
-{"type": "code", "file": "server.js", "line": 7, "defect": "The start offset is n * PAGE_SIZE although pages are 1-based, so page 1 skips the first ten items."}
+{"type": "code", "file": "server.js", "lines": [7], "defect": "The start offset is n * PAGE_SIZE although pages are 1-based, so page 1 skips the first ten items."}

@@ -1,1 +1,1 @@
-{"type": "ux", "file": "index.html", "line": 15, "defect": "Only the failure branch updates the status, so a successful save shows the user no confirmation."}
+{"type": "ux", "file": "index.html", "lines": [15], "defect": "Only the failure branch updates the status, so a successful save shows the user no confirmation."}

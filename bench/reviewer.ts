@@ -9,7 +9,7 @@ import { factoryModels, type ModelSpec, parseModelSpec } from '../agent/model.ts
 import { usageOf } from '../agent/telemetry.ts';
 import type { Models } from '@earendil-works/pi-ai';
 
-export type Expected = { type: ReviewType | null; file: string; line: number; defect: string };
+export type Expected = { type: ReviewType | null; file: string; lines: number[]; defect: string };
 export type TypeVerdict = { approved: boolean; findings: string[] };
 export type Completion = { text: string; cost: number } | { error: string; cost: number };
 export type Deps = {
@@ -30,19 +30,19 @@ const BLOCKING_LINE = /^[\s*\-\d.)#`]*(CRITICAL|REQUIRED)\b/;
 
 export class UsageError extends Error {}
 
-// True when a CRITICAL or REQUIRED finding line names `file` at a line within ±3 of `line`.
-export function findingNames(findings: string[], file: string, line: number, blocking: RegExp = BLOCKING_LINE): boolean {
+// True when a CRITICAL or REQUIRED finding line names `file` at a line within ±3 of any of `lines`.
+export function findingNames(findings: string[], file: string, lines: number[], blocking: RegExp = BLOCKING_LINE): boolean {
   if (!file) return false;
   const escaped = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const location = new RegExp(`(?:^|[^\\w./-])${escaped}:(\\d+)`, 'g');
   return findings.some((finding) => blocking.test(finding)
-    && [...finding.matchAll(location)].some((match) => Math.abs(Number(match[1]) - line) <= LINE_TOLERANCE));
+    && [...finding.matchAll(location)].some((match) => lines.some((line) => Math.abs(Number(match[1]) - line) <= LINE_TOLERANCE)));
 }
 
-// A defect case is caught when the merged verdict blocks and a blocking line names the expected file within 3 lines of the expected line.
+// A defect case is caught when the merged verdict blocks and a blocking line names the expected file within 3 lines of an expected line.
 export function isMergeCaught(expected: Expected, blocked: boolean, lines: string[]): boolean {
   if (expected.type === null || !blocked) return false;
-  return findingNames(lines, expected.file, expected.line);
+  return findingNames(lines, expected.file, expected.lines);
 }
 
 // Whether a type's verdict blocks, decided by the reviewer's own rule.
@@ -59,7 +59,7 @@ function shareOf(calls: Call[], type: ReviewType): { seconds: number; cost: numb
 }
 
 export function isCaught(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
-  return expected.type === type && blocks(review) && findingNames(review.findings, expected.file, expected.line);
+  return expected.type === type && blocks(review) && findingNames(review.findings, expected.file, expected.lines);
 }
 
 export function isFalseBlock(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {

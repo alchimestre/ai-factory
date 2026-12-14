@@ -1,1 +1,1 @@
-{"type": "ui", "file": "index.html", "line": 8, "defect": "The --muted colour #c8c8c8 on a white background has a contrast ratio of about 1.7:1, far below the 4.5:1 minimum for body text."}
+{"type": "ui", "file": "index.html", "lines": [8], "defect": "The --muted colour #c8c8c8 on a white background has a contrast ratio of about 1.7:1, far below the 4.5:1 minimum for body text."}

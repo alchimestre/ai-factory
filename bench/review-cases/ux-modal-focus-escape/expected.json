@@ -1,1 +1,1 @@
-{"type": "ux", "file": "index.html", "line": 13, "defect": "Opening the dialog only unhides it: focus never moves into it and nothing closes it on Escape."}
+{"type": "ux", "file": "index.html", "lines": [13], "defect": "Opening the dialog only unhides it: focus never moves into it and nothing closes it on Escape."}

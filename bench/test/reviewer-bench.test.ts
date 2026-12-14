@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { findingNames, isCaught, isFalseBlock, runBench, type Deps, type Expected } from '../reviewer.ts';
 import { median, scoreTable, type Run } from '../score-reviewer.ts';
 
-const expected: Expected = { type: 'code', file: 'src/a.js', line: 10, defect: 'x' };
+const expected: Expected = { type: 'code', file: 'src/a.js', lines: [10], defect: 'x' };
 const blocked = (...findings: string[]) => ({ approved: false, findings });
 
 test('a REQUIRED finding within 3 lines of the expected line is caught', () => {
@@ -23,8 +23,14 @@ test('an OPTIONAL finding at the expected line is not caught', () => {
 });
 
 test('a finding with bullets and bold still counts, another file does not', () => {
-  assert.equal(findingNames(['- **CRITICAL** `src/a.js:9` bad'], 'src/a.js', 10), true);
-  assert.equal(findingNames(['REQUIRED lib/src/a.js:10 bad'], 'src/a.js', 10), false);
+  assert.equal(findingNames(['- **CRITICAL** `src/a.js:9` bad'], 'src/a.js', [10]), true);
+  assert.equal(findingNames(['REQUIRED lib/src/a.js:10 bad'], 'src/a.js', [10]), false);
+});
+
+test('any listed line can be matched: 3 is caught and 20 is not for lines [3, 8, 11]', () => {
+  const shared: Expected = { type: 'code', file: 'server.js', lines: [3, 8, 11], defect: 'x' };
+  assert.equal(isCaught(shared, 'code', blocked('REQUIRED server.js:3 move into handler')), true);
+  assert.equal(isCaught(shared, 'code', blocked('REQUIRED server.js:20 elsewhere')), false);
 });
 
 test('a type that approved is not caught whatever its findings say', () => {
@@ -39,7 +45,7 @@ test('a different type is never caught, and a blocking one is a false block', ()
 });
 
 test('on a clean case every blocking type is a false block', () => {
-  const clean: Expected = { type: null, file: '', line: 0, defect: '' };
+  const clean: Expected = { type: null, file: '', lines: [], defect: '' };
   assert.equal(isFalseBlock(clean, 'code', blocked()), true);
   assert.equal(isCaught(clean, 'code', blocked('REQUIRED :0 x')), false);
 });
@@ -106,7 +112,7 @@ const fixture = (name: string, type: string, caught: boolean, falseBlock: boolea
   ({ case: name, type, model: 'p/m', caught, falseBlock, seconds, cost });
 
 test('the score table gives recall, false-block rate, errors and summed seconds and cost', () => {
-  const expectedOf = (name: string): Expected => ({ type: name.startsWith('code') ? 'code' : null, file: '', line: 0, defect: '' });
+  const expectedOf = (name: string): Expected => ({ type: name.startsWith('code') ? 'code' : null, file: '', lines: [], defect: '' });
   const table = scoreTable([
     fixture('code-a', 'code', true, false, 1, 0.1),
     fixture('code-b', 'code', false, false, 2, 0.2),

@@ -61,7 +61,7 @@ test('a malformed verdict line is scored as reviewBlocks decides', async () => {
   assert.equal(blocked, true);
 });
 
-const expectedOf = (name: string): Expected => ({ type: name.startsWith('code') ? 'code' : null, file: '', line: 0, defect: '' });
+const expectedOf = (name: string): Expected => ({ type: name.startsWith('code') ? 'code' : null, file: '', lines: [], defect: '' });
 const run = (name: string, extra: Partial<Run>): Run => ({ label: 'l', case: name, type: 'code', model: 'p/m', caught: false, falseBlock: false, seconds: 1, cost: 1, ...extra });
 
 test('an error row on a seeded case lowers recall', () => {

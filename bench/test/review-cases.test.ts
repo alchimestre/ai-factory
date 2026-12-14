@@ -74,10 +74,10 @@ for (const name of CASES) {
     assert.deepEqual(readdirSync(join(DIR, name)).sort(), ["brief.md", "diff.patch", "expected.json"], name);
     const expected = JSON.parse(readFileSync(join(DIR, name, "expected.json"), "utf8"));
     const diff = readFileSync(join(DIR, name, "diff.patch"), "utf8");
-    assert.deepEqual(Object.keys(expected).sort(), ["defect", "file", "line", "type"], `${name}: keys`);
+    assert.deepEqual(Object.keys(expected).sort(), ["defect", "file", "lines", "type"], `${name}: keys`);
     const prefix = name.split("-")[0];
     if (prefix === "clean") {
-      assert.deepEqual(expected, { type: null, file: "", line: 0, defect: "" }, `${name}: clean shape`);
+      assert.deepEqual(expected, { type: null, file: "", lines: [], defect: "" }, `${name}: clean shape`);
       return;
     }
     assert.equal(expected.type, prefix, `${name}: type must match the name prefix`);
@@ -86,6 +86,9 @@ for (const name of CASES) {
     const files = addedLines(diff);
     const added = files.get(expected.file);
     assert.ok(added, `${name}: file ${expected.file} has no +++ b/ header in diff.patch`);
-    assert.ok(added.has(expected.line), `${name}: line ${expected.line} is not an added line of ${expected.file}`);
+    assert.ok(expected.lines.length > 0, `${name}: lines must not be empty`);
+    for (const line of expected.lines) {
+      assert.ok(added.has(line), `${name}: line ${line} is not an added line of ${expected.file}`);
+    }
   });
 }
