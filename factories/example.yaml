@@ -6,11 +6,12 @@ image: ai-factory/agent:dev
 providerKeys:
   anthropic: ANTHROPIC_OAUTH_TOKEN
   typesafe: TYPESAFE_API_KEY
+  opencode-go: OPENCODE_API_KEY
 
 roles:
   orchestrator: {model: "anthropic/claude-sonnet-5-5:low"}
   planner: {model: "anthropic/claude-opus-5-5:low"}
-  advisor: {model: "anthropic/claude-sonnet-5-5:medium"}
+  advisor: {model: "opencode-go/deepseek-v4.1-flash:low"}
   designer: {model: "anthropic/claude-sonnet-5-5:medium"} # optional: writes a design system for the planner
   coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}

@@ -35,11 +35,13 @@
   <text x="95" y="75" text-anchor="middle" font-weight="600">Operator</text>
   <text x="95" y="93" text-anchor="middle" class="muted">sends a specification</text>
 
-  <rect x="270" y="50" width="220" height="72" rx="8" class="llm"/>
+  <rect x="270" y="50" width="220" height="94" rx="8" class="llm"/>
   <text x="380" y="73" text-anchor="middle" font-weight="600">Orchestrator</text>
   <text x="380" y="90" text-anchor="middle" class="muted">Claude Sonnet · low</text>
   <rect x="280" y="98" width="200" height="16" rx="4" class="llm"/>
-  <text x="380" y="110" text-anchor="middle" class="muted">advisor · Sonnet · medium · optional</text>
+  <text x="380" y="110" text-anchor="middle" class="muted">advisor · DeepSeek · low · optional</text>
+  <rect x="280" y="118" width="200" height="16" rx="4" class="llm"/>
+  <text x="380" y="130" text-anchor="middle" class="muted">lessons · advisor model</text>
 
   <rect x="570" y="50" width="150" height="56" rx="8" class="llm"/>
   <text x="645" y="75" text-anchor="middle" font-weight="600">Planner</text>
@@ -52,7 +54,7 @@
   <path d="M170,70 L270,70" class="line" marker-end="url(#a)"/><text x="220" y="63" text-anchor="middle" class="edge">spec</text>
   <path d="M170,96 L270,96" class="call" marker-end="url(#c)"/><text x="220" y="89" text-anchor="middle" class="edge">/questions</text>
   <path d="M490,70 L570,70" class="line" marker-end="url(#a)"/><text x="530" y="63" text-anchor="middle" class="edge">plan, briefs</text>
-  <path d="M570,96 L490,96" class="call" marker-end="url(#c)"/><text x="530" y="89" text-anchor="middle" class="edge">publish_brief</text><text x="494" y="116" class="edge">design-requested</text>
+  <path d="M570,96 L490,96" class="call" marker-end="url(#c)"/><text x="530" y="89" text-anchor="middle" class="edge">/plan/brief</text><text x="494" y="116" class="edge">design-requested</text>
   <path d="M720,78 L790,78" class="call" marker-end="url(#c)"/><text x="755" y="71" text-anchor="middle" class="edge">design</text>
 
   <rect x="330" y="170" width="440" height="130" rx="10" class="pool"/>
@@ -66,10 +68,10 @@
   <path d="M520,240 L580,240" class="call" marker-start="url(#c)" marker-end="url(#c)"/>
   <text x="550" y="232" text-anchor="middle" class="edge">ask_coder</text>
 
-  <path d="M420,122 L420,170" class="line" marker-end="url(#a)"/><text x="428" y="150" class="edge">brief, rework (A2A)</text>
+  <path d="M420,144 L420,170" class="line" marker-end="url(#a)"/><text x="428" y="161" class="edge">brief, rework (A2A)</text>
   <path d="M770,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>
 
-  <path d="M300,122 L300,430" class="line" marker-end="url(#a)"/>
+  <path d="M300,144 L300,430" class="line" marker-end="url(#a)"/>
   <path d="M100,380 L700,380" class="line"/>
   <text x="310" y="372" class="edge">deliver_feature: build, judge, review, merge</text>
   <path d="M100,380 L100,430" class="line" marker-end="url(#a)"/>
