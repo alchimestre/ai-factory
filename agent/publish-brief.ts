@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { parseOutline, parseOutlineLine } from './deliver-plan.ts';
 import { BadRequest, callerName, HTTP_FORBIDDEN, HTTP_NOT_FOUND, readJson, reply } from './service.ts';
 
 const HTTP_NO_CONTENT = 204;
@@ -27,6 +28,19 @@ export async function recordDesignRequest(request: IncomingMessage, response: Se
   response.writeHead(HTTP_NO_CONTENT).end();
 }
 
+const OUTLINE_LIKE = /^\s*[-*]\s.*depends on\s*:/i;
+const OUTLINE_FORM = '- <feature-name> — Depends on: <comma-separated names | none>, where a feature name is lowercase letters, digits and hyphens, such as fix-login-redirect';
+
+// Throws BadRequest when the outline names no feature or a `Depends on:` line cannot be read.
+function refuseUnreadableOutline(text: string): void {
+  const unreadable = text.split(/\r?\n/).filter((line) => OUTLINE_LIKE.test(line) && parseOutlineLine(line) === null);
+  if (unreadable.length > 0) {
+    const quoted = unreadable.map((line) => `"${line.trim()}"`).join('; ');
+    throw new BadRequest(`Outline refused. Expected form: ${OUTLINE_FORM}. These lines cannot be read: ${quoted}`);
+  }
+  if (parseOutline(text).length === 0) throw new BadRequest(`Outline refused, it names no feature. Expected form: ${OUTLINE_FORM}`);
+}
+
 // POST /plan/brief: a planner hands over one finished section of the plan being written.
 export async function publishBrief(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const caller = callerName(request);
@@ -40,6 +54,7 @@ export async function publishBrief(request: IncomingMessage, response: ServerRes
   if (/[\r\n]/.test(heading as string)) throw new BadRequest('heading must be one line');
   const accept = waitingPlans.get(planId as string);
   if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
+  if ((heading as string).trim().toLowerCase() === 'outline') refuseUnreadableOutline(text as string);
   accept((heading as string).trim(), text as string);
   response.writeHead(HTTP_NO_CONTENT).end();
 }

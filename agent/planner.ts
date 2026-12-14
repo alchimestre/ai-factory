@@ -41,6 +41,9 @@ export function plannerInstructions(prompt: string, hasDesigner: boolean): strin
   return prompt.replace(block, (_, rules: string) => (hasDesigner ? rules : ''));
 }
 
+// An Outline refusal quotes every unreadable line after the expected form; the planner needs both to republish.
+const PUBLISH_ERROR_CHARS = 2000;
+
 // The planner hands each finished section of its plan to the orchestrator, which starts the feature without waiting for the reply.
 // With a designer address it can also ask for a design system, which it publishes as the `Design system` section when it arrives.
 export function plannerExtension(orchestratorUrl: string, designer?: DesignerAccess) {
@@ -65,7 +68,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       try {
         const response = await send(planId, heading, text);
         if (response.ok) return { output: [{ type: 'text', text: 'published' }], isError: false };
-        return { output: [{ type: 'text', text: `${response.status} ${(await response.text()).slice(0, 200)}` }], isError: true };
+        return { output: [{ type: 'text', text: `${response.status} ${(await response.text()).slice(0, PUBLISH_ERROR_CHARS)}` }], isError: true };
       } catch (error) {
         return { output: [{ type: 'text', text: `not published: ${error}` }], isError: true };
       }

@@ -58,6 +58,45 @@ test('a body over 256 KiB gets 413 and records nothing', async () => {
   assert.deepEqual(accepted, []);
 });
 
+test('an Outline whose only line names a sentence is refused with the line and the expected form', async () => {
+  accepted.length = 0;
+  const line = '- Let a defect name several lines — Depends on: none';
+  const response = await post({ planId: 'run', heading: 'Outline', text: line });
+  assert.equal(response.status, 400);
+  const { error } = (await response.json()) as { error: string };
+  assert.ok(error.includes(line));
+  assert.ok(error.includes('- <feature-name> — Depends on: <comma-separated names | none>'));
+  assert.deepEqual(accepted, []);
+});
+
+test('an Outline with one unreadable line among valid ones is refused and names that line', async () => {
+  accepted.length = 0;
+  const bad = '- Let a defect name several lines — Depends on: fix-login-redirect';
+  const text = `- fix-login-redirect — Depends on: none\n${bad}`;
+  const response = await post({ planId: 'run', heading: 'Outline', text });
+  assert.equal(response.status, 400);
+  assert.ok(((await response.json()) as { error: string }).error.includes(bad));
+  assert.deepEqual(accepted, []);
+});
+
+test('an Outline with no Depends on line is refused as naming no feature', async () => {
+  accepted.length = 0;
+  const response = await post({ planId: 'run', heading: 'Outline', text: 'Just some prose.' });
+  assert.equal(response.status, 400);
+  assert.match(((await response.json()) as { error: string }).error, /no feature/);
+  assert.deepEqual(accepted, []);
+});
+
+test('a refused Outline can be followed by a valid one under the same plan id, and only that one is handed on', async () => {
+  accepted.length = 0;
+  const bad = await post({ planId: 'run', heading: 'Outline', text: '- Let a defect name several lines — Depends on: none' });
+  assert.equal(bad.status, 400);
+  const text = '- fix-login-redirect — Depends on: none\n- add-audit-log — Depends on: fix-login-redirect';
+  const good = await post({ planId: 'run', heading: 'Outline', text });
+  assert.equal(good.status, 204);
+  assert.deepEqual(accepted, [['Outline', text]]);
+});
+
 test('the publish_brief tool returns published, or the status and body of a refusal', async () => {
   const tool = (plannerExtension(url) as unknown as { tools: { execute: (args: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] }).tools[0];
   // This process sends no caller headers, so the route refuses it: the tool reports that.

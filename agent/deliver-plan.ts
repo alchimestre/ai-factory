@@ -29,14 +29,21 @@ const DESIGN_LINE = /^\s*(?:- )?Design system: yes\s*$/m;
 
 const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on\s*:\s*(.*)$/i;
 
+// One outline line `- <name> — Depends on: <names | none>` as a feature, or null when it does not read that way.
+export function parseOutlineLine(line: string): { name: string; dependsOn: string[] } | null {
+  const match = OUTLINE_LINE.exec(line);
+  if (!match) return null;
+  const dependsOn = match[2].split(',').map((part) => part.replace(/[`*_\s]/g, '')).filter((part) => part !== '' && part.toLowerCase() !== 'none');
+  return { name: match[1], dependsOn };
+}
+
 // The features of a planner's outline, in order, from lines `- <name> — Depends on: <names | none>`; any other line is skipped.
 export function parseOutline(text: string): { name: string; dependsOn: string[] }[] {
   const found = new Map<string, string[]>();
   for (const line of text.split(/\r?\n/)) {
-    const match = OUTLINE_LINE.exec(line);
-    if (!match || found.has(match[1])) continue;
-    const needs = match[2].split(',').map((part) => part.replace(/[`*_\s]/g, '')).filter((part) => part !== '' && part.toLowerCase() !== 'none');
-    found.set(match[1], needs);
+    const parsed = parseOutlineLine(line);
+    if (!parsed || found.has(parsed.name)) continue;
+    found.set(parsed.name, parsed.dependsOn);
   }
   return [...found].map(([name, dependsOn]) => ({ name, dependsOn }));
 }
