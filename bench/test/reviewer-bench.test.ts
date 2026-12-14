@@ -85,7 +85,7 @@ test('never more than 8 runs are in flight', async () => {
     active--;
   }), (line) => lines.push(line));
   assert.equal(peak, 8);
-  assert.equal(lines.length, 16 * 3);
+  assert.equal(lines.length, 17 * 3);
 });
 
 const BAD_ARGUMENTS = [

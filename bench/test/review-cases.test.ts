@@ -22,6 +22,7 @@ const CASES = [
   "clean-form-page",
   "clean-styled-list",
   "clean-file-download",
+  "clean-body-length",
 ];
 
 // Added line numbers (post-image) per file; throws when hunk counts disagree with their header.
@@ -64,7 +65,7 @@ function addedLines(diff: string): Map<string, Set<number>> {
   return files;
 }
 
-test("review-cases holds exactly the 16 expected case directories", () => {
+test("review-cases holds exactly the 17 expected case directories", () => {
   const dirs = readdirSync(DIR).sort();
   assert.deepEqual(dirs, [...CASES].sort());
 });

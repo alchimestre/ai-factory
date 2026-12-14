@@ -47,7 +47,8 @@ test('merge judge prints one line per case and rep with the resolved judge model
   await runBench(['x', '2', '--model', 'p/m', '--types', 'code,ux', '--cases', CASE, '--merge', 'judge'], stub(['CRITICAL: nowhere.js:1 x'], 'CRITICAL: nowhere.js:1 x\nREQUEST CHANGES'), (line) => lines.push(line));
   assert.equal(lines.length, 2);
   const run = JSON.parse(lines[0]);
-  assert.deepEqual(Object.keys(run), ['label', 'case', 'rep', 'merge', 'model', 'judgeModel', 'blocked', 'caught', 'cleanBlock', 'seconds', 'cost']);
+  assert.deepEqual(Object.keys(run), ['label', 'case', 'rep', 'merge', 'model', 'judgeModel', 'blocked', 'caught', 'cleanBlock', 'seconds', 'cost', 'findings']);
+  assert.equal(run.findings, 'CRITICAL: nowhere.js:1 x\nREQUEST CHANGES');
   assert.equal(run.merge, 'judge');
   assert.equal(run.judgeModel, 'p/m');
   assert.equal(run.blocked, true);
@@ -66,6 +67,22 @@ test('merge judge uses the judge verdict, the judge model and adds its cost', as
   assert.equal(run.caught, false);
   assert.equal(run.cost, 1);
   assert.deepEqual(deps.completions, ['p/m', 'q/j']);
+});
+
+test('a merge row with an error has no findings field', async () => {
+  const lines: string[] = [];
+  const deps = stub(['x']);
+  deps.complete = async () => ({ error: 'boom', cost: 0 });
+  const origin = console.error;
+  console.error = () => {};
+  try {
+    await runBench(['x', '1', '--model', 'p/m', '--types', 'code', '--cases', CASE, '--merge', 'judge'], deps, (line) => lines.push(line));
+  } finally {
+    console.error = origin;
+  }
+  const run = JSON.parse(lines[0]);
+  assert.ok(run.error);
+  assert.equal('findings' in run, false);
 });
 
 test('--merge rule is refused with a message naming rule', () => {

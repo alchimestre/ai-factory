@@ -1,0 +1,22 @@
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,17 @@
++import { createServer } from "node:http";
++
++createServer((req, res) => {
++  if (req.method !== "POST") {
++    res.statusCode = 405;
++    res.end();
++    return;
++  }
++  let length = 0;
++  req.on("data", (chunk) => {
++    length += chunk.length;
++  });
++  req.on("end", () => {
++    res.setHeader("content-type", "application/json");
++    res.end(JSON.stringify({ length }));
++  });
++}).listen(8080);

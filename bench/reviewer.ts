@@ -167,6 +167,7 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
         cleanBlock: expected.type === null && blocked,
         seconds: mergeSeconds,
         cost,
+        findings: judged.findings ?? '',
       }));
       return;
     }
