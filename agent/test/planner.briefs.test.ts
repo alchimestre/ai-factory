@@ -76,7 +76,8 @@ test('write_brief refuses another port and quotes it, and accepts port 8080', as
   assert.equal(accepted.isError, false);
 });
 
-test('with a plan id write_brief publishes the rendered brief under the feature name', async () => {
+// A fake orchestrator that records every /plan/brief POST it receives, for a write_brief publish test.
+async function publishServer(): Promise<{ url: string; received: { planId: string; heading: string; text: string }[] }> {
   const received: { planId: string; heading: string; text: string }[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -88,12 +89,29 @@ test('with a plan id write_brief publishes the rendered brief under the feature 
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const tools = toolsOf(conversation('Build it\n\nPlan id: run-7'), `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, received };
+}
+
+test('with a plan id write_brief publishes the rendered brief under the feature name', async () => {
+  const { url, received } = await publishServer();
+  const tools = toolsOf(conversation('Build it\n\nPlan id: run-7'), url);
   const result = await tools.write_brief.execute(fields, api, {});
   assert.equal(text(result), 'published');
   assert.equal(result.control, undefined);
   assert.equal(received.length, 1);
   assert.equal(received[0].planId, 'run-7');
+  assert.equal(received[0].heading, 'greet');
+  assert.match(received[0].text, /^\*\*Objective:\*\* Greets a visitor\./);
+});
+
+test('with a brief id but no plan id, write_brief publishes the rendered brief and still ends the turn', async () => {
+  const { url, received } = await publishServer();
+  const tools = toolsOf(conversation('Feature: greet\n\nOutline\n\nBrief id: brief-7'), url);
+  const result = await tools.write_brief.execute(fields, api, {});
+  assert.equal(text(result), 'published');
+  assert.deepEqual(result.control, { terminate: true });
+  assert.equal(received.length, 1);
+  assert.equal(received[0].planId, 'brief-7');
   assert.equal(received[0].heading, 'greet');
   assert.match(received[0].text, /^\*\*Objective:\*\* Greets a visitor\./);
 });
@@ -107,4 +125,16 @@ test('finish_plan with no too-large feature renders only the assumptions and end
 test('finish_plan lists the too-large features', async () => {
   const result = await toolsOf(conversation('x')).finish_plan.execute({ assumptions: ['a'], tooLarge: [{ feature: 'big', why: 'two subsystems' }] }, api, {});
   assert.equal(text(result), '## Assumptions\n- a\n\n## Too large\n- big: two subsystems');
+});
+
+test('with a plan id, finish_plan publishes Assumptions and Too large as two sections and still ends the turn', async () => {
+  const { url, received } = await publishServer();
+  const tools = toolsOf(conversation('Build it\n\nPlan id: run-7'), url);
+  const result = await tools.finish_plan.execute({ assumptions: ['a'], tooLarge: [{ feature: 'big', why: 'two subsystems' }] }, api, {});
+  assert.equal(text(result), 'published');
+  assert.deepEqual(result.control, { terminate: true });
+  assert.deepEqual(received.map((call) => [call.planId, call.heading, call.text]), [
+    ['run-7', 'Assumptions', '- a'],
+    ['run-7', 'Too large', '- big: two subsystems'],
+  ]);
 });

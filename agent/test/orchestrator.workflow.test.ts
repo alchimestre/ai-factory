@@ -87,10 +87,13 @@ test('deliver_feature refuses a delivered, a blocked and a code-failed feature, 
   assert.match(failed.output[0].text, /the coder pushed no new commit/);
 });
 
-test('deliver_plan ends the run when no feature failed in the factory, and its Report matches the stored results', async () => {
+// No control.terminate here even on success: ending the orchestrator's own turn atomically on the tool call would
+// leave its A2A answer empty (the same defect write_brief had), since only the model's own text becomes a task's
+// answer. Letting the round continue gives the model a real turn to write the closing report as plain text.
+test('deliver_plan does not force control.terminate, so the orchestrator still gets a turn to write its report', async () => {
   const { call } = setup('## alpha\nBrief of alpha\n\n## beta\nBrief of beta\nDepends on: gamma\n\n## gamma\nBrief of gamma', { idle: ['gamma'] });
   const result = await call('deliver_plan', { specification: 's' });
-  assert.deepEqual(result.control, { terminate: true });
+  assert.equal(result.control, undefined);
   const report = result.output[0].text.split('Report:\n')[1].split('\n');
   assert.deepEqual(report.sort(), ['alpha: delivered; on integration: yes', 'beta: blocked; on integration: no', 'gamma: not delivered; on integration: no']);
 });
@@ -105,24 +108,24 @@ test('deliver_plan with a factory failure does not end the run, and deliver_feat
   assert.match(retry.output[0].text, /^Delivered /);
 });
 
-test('integrate_features refuses when deliver_feature delivered nothing, and still ends the run', async () => {
+test('integrate_features refuses when deliver_feature delivered nothing', async () => {
   const { call } = setup('## alpha\nBrief of alpha');
   await call('deliver_plan', { specification: 's' });
   const before = merges.length;
   const result = await call('integrate_features');
   assert.equal(result.isError, true);
-  assert.deepEqual(result.control, { terminate: true });
+  assert.equal(result.control, undefined);
   assert.equal(merges.length, before);
 });
 
-test('integrate_features merges the stored branches and SHAs in delivery order and ends the run', async () => {
+test('integrate_features merges the stored branches and SHAs in delivery order', async () => {
   const { call } = setup('## alpha\nBrief of alpha\n\n## beta\nBrief of beta', { broken: ['alpha'] });
   await call('deliver_plan', { specification: 's' });
   await call('deliver_feature', { feature: 'alpha' });
   const before = merges.length;
   const result = await call('integrate_features');
   assert.equal(result.isError, false);
-  assert.deepEqual(result.control, { terminate: true });
+  assert.equal(result.control, undefined);
   const final = merges.slice(before);
   assert.deepEqual(final.map((merge) => merge.feature), ['beta', 'alpha']);
   assert.deepEqual(final.map((merge) => merge.branch), ['agents/coder-0/beta', 'agents/coder-0/alpha']);

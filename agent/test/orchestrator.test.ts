@@ -103,6 +103,20 @@ test('a failed round goes back to the same coder with the feedback, on its own b
   assert.deepEqual(asked.map(({ url }) => url), [coderUrl, coderUrl]);
   assert.equal(delivery.branch, 'agents/coder-0/greet');
   assert.match(asked[1].text, /branch already holds your last attempt[\s\S]*- greets by name/);
+  assert.deepEqual(delivery.history, ['- greets by name']);
+});
+
+test('a redelivery resumed with rework feedback counts it as history even when it succeeds at once', async () => {
+  const coderUrl = 'http://localhost:60365';
+  const factory = new Factory({ coders: new CoderPool(codersOf([coderUrl])), ...NO_PEERS }, 'run', () => {});
+  Object.assign(factory, {
+    ask: async () => 'Pushed.',
+    tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : NEW_SHA),
+    check: async () => ({ outcome: 'Delivered agents/coder-0/greet' }),
+  });
+  const delivery = await factory.deliver('greet', 'Say hello.', 'greet', { feedback: 'conflicts with integration', startFrom: 'agents/coder-1/greet' });
+  assert.equal(delivery.rounds, 1);
+  assert.deepEqual(delivery.history, ['conflicts with integration']);
 });
 
 test('build feedback carries the log of the failed phase', () => {

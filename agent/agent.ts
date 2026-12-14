@@ -43,7 +43,8 @@ const isCoder = role === 'coder';
 useFactoryIdentity(podName);
 const registry = createRegistry();
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(',')));
-if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
+// Lesson distillation runs on the orchestrator's own model: always configured, unlike the optional advisor.
+if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report, undefined, undefined, undefined, models, model));
 const designerUrl = process.env.DESIGNER_URL;
 // The lookup runs only inside a tool call, after `harness` below is opened.
 const conversationOf = (id: ConversationId, context: Parameters<typeof harness.conversation>[1]) => harness.conversation(id, context);

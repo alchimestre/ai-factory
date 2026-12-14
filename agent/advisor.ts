@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import type { Models, Tool } from '@earendil-works/pi-ai';
@@ -64,7 +65,8 @@ export async function askModel(models: Models, spec: ModelSpec, instructions: st
   if (!model) throw new Error(`no model ${spec.provider}/${spec.modelId}`);
   const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
   const started = Date.now();
-  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content: images.length ? [{ type: 'text' as const, text: content }, ...images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' }))] : content, timestamp: started }] }, { reasoning });
+  // Each fresh-context call is its own one-shot conversation, so it gets its own session id rather than sharing one across calls.
+  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content: images.length ? [{ type: 'text' as const, text: content }, ...images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' }))] : content, timestamp: started }] }, { reasoning, sessionId: randomUUID() });
   const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('');
   const call = { role, provider: spec.provider, model: spec.modelId, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) };
   recordLlm(call, feature);
@@ -80,7 +82,7 @@ export async function askForCall(models: Models, spec: ModelSpec, instructions: 
     const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
     const started = Date.now();
     const message = { role: 'user' as const, content: images.length ? [{ type: 'text' as const, text: content }, ...images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' }))] : content, timestamp: started };
-    const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [message], tools: [{ name: tool.name, description: tool.description, parameters: tool.parameters }] }, { reasoning });
+    const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [message], tools: [{ name: tool.name, description: tool.description, parameters: tool.parameters }] }, { reasoning, sessionId: randomUUID() });
     recordLlm({ role, provider: spec.provider, model: spec.modelId, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) }, feature);
     const call = answer.content.find((block) => block.type === 'toolCall' && block.name === tool.name);
     if (call && call.type === 'toolCall') return { args: call.arguments };

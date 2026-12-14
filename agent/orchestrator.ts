@@ -1,10 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { Models } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool, hook, ToolTask, type HookApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
+import type { ModelSpec } from './model.ts';
 import { agentOf, DATA_DIR, MAX_BODY_BYTES } from './service.ts';
+import { applyLesson, loadSkillSet, renderSkills, type SkillSet } from './skills.ts';
 import { type Evidence, fitEvidence } from './evidence.ts';
 import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
@@ -58,7 +61,8 @@ type Rework = { feedback: string; startFrom: string; round?: number };
 type Merged = { lines: string[]; rework: Record<string, string>; integrated: string[]; head?: string };
 type Integration = { text: string; rework: Record<string, string>; integrated?: boolean };
 // `review` is the review of the delivered commit; it always resolves, and only in judge mode was it waited on.
-type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome> };
+// `history` is the feedback sent back each round that needed rework, oldest first; empty when the feature delivered on its first attempt.
+type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome>; history?: string[] };
 const MAX_SETTLED_TEXT_CHARS = 2000;
 
 export type FinalDeps = { factory: Pick<Factory, 'integrate'>; reviews: Map<string, Promise<ReviewOutcome>>; reviewWaitMs?: number };
@@ -72,10 +76,26 @@ export async function runFinalIntegration(features: Delivered[], deps: FinalDeps
   return lines.length ? `${integration.text}\n\nReviews (advisory):\n${lines.join('\n')}` : integration.text;
 }
 
-// `ask` is the call to the planner and the coders; a parameter so tests can replace it.
-export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS, ask: typeof askAgent = askAgent, dataDir: string = DATA_DIR) {
+// `ask` is the call to the planner and the coders; a parameter so tests can replace it. `skillModel` reuses the advisor's model: unset, the lesson loop is off.
+export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS, ask: typeof askAgent = askAgent, dataDir: string = DATA_DIR, models?: Models, skillModel?: ModelSpec) {
   // The planner's reply of each run, kept so a restarted process can still deliver the plan's briefs.
   const planFile = (run: string) => join(dataDir, 'plans', `${encodeURIComponent(run)}.md`);
+  // Lessons distilled from past rounds, shared by every coder replica and the planner through the orchestrator; loaded once, lazily.
+  const skillsPath = join(dataDir, 'skills.json');
+  let skillsLoaded: Promise<SkillSet> | undefined;
+  const skillSet = () => (skillsLoaded ??= loadSkillSet(skillsPath));
+  // After a feature needed rework, distills at most one durable lesson per role from what went wrong. Fired without
+  // awaiting: a full model call on this path would add to every reworked feature's critical path, and time to
+  // feature is what the orchestrator is judged on; never blocks or fails the feature.
+  async function noteLessons(feature: string, brief: string, delivery: Delivery): Promise<void> {
+    if (!models || !skillModel || !delivery.history?.length) return;
+    try {
+      const current = await skillSet();
+      await applyLesson(models, skillModel, { feature, brief, feedbackRounds: delivery.history, outcome: delivery.text }, current, skillsPath);
+    } catch (error) {
+      report('lessons failed', { feature, error: String(error) });
+    }
+  }
   // All state is per run, keyed by the run's conversation id.
   // Reviews run alongside integration; the run report waits for them.
   const reviews = new Map<string, Map<string, Promise<ReviewOutcome>>>();
@@ -169,7 +189,8 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       deliveryOrder.delete(run);
       redelivered.delete(run);
       try {
-        const request = `${specification}\n\nPlan id: ${run}`;
+        const plannerNotes = models && skillModel ? renderSkills((await skillSet()).planner) : '';
+        const request = `${plannerNotes}${specification}\n\nPlan id: ${run}`;
         const text = await deliverPlan({
           reply: ask(peers.plannerUrl, `${taskId}-plan`, request, 'plan'),
           subscribe: (accept) => {
@@ -182,7 +203,15 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
           },
           installSkeleton: (files) => new Factory(peers, `${taskId}-skeleton`, report).installSkeleton(files),
           designRequested: () => requestedDesigns.has(run),
-          brief: (feature, outline, attempt) => ask(peers.plannerUrl, `${taskId}-brief-${feature}${attempt ? `-retry${attempt}` : ''}`, `${specification}\n\nOutline:\n${outline}\n\nFeature: ${feature}`, 'brief'),
+          brief: (feature, outline, attempt) => {
+            // A standalone write_brief call ends its turn with no accompanying model text, so the A2A task's own
+            // answer is always empty: the planner publishes the rendered brief over HTTP instead, keyed by this id.
+            const id = `${taskId}-brief-${feature}${attempt ? `-retry${attempt}` : ''}`;
+            const { promise: published, resolve: resolvePublished } = Promise.withResolvers<string>();
+            waitingPlans.set(id, (_heading, text) => resolvePublished(text));
+            const reply = ask(peers.plannerUrl, id, `${plannerNotes}${specification}\n\nOutline:\n${outline}\n\nFeature: ${feature}\n\nBrief id: ${id}`, 'brief');
+            return Promise.race([published, reply]).finally(() => waitingPlans.delete(id));
+          },
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
           store: (plan, skeleton) => storePlan(plans, run, plan, skeleton),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
@@ -191,8 +220,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             record(run, feature, result);
           },
         });
-        const failed = [...resultsOf(run).values()].some(isFactoryFailure);
-        return failed ? outcome(text) : { ...outcome(text), control: { terminate: true } };
+        return outcome(text);
       } catch (error) {
         report('planning failed', { error: String(error) });
         return outcome(`The planner failed: ${error}`, true);
@@ -210,8 +238,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     replay: 'safe',
     execute: async (_args, api) => {
       const run = String(api.conversationId);
-      const end = (result: ToolExecutionResult): ToolExecutionResult => ({ ...result, control: { terminate: true } });
-      if (!redelivered.get(run)?.size) return end(outcome('integrate_features refused: deliver_feature has delivered no feature since deliver_plan returned, and deliver_plan already integrated its features. Report from the deliver_plan result.', true));
+      if (!redelivered.get(run)?.size) return outcome('integrate_features refused: deliver_feature has delivered no feature since deliver_plan returned, and deliver_plan already integrated its features. Report from the deliver_plan result.', true);
       const features: Delivered[] = [];
       for (const feature of deliveryOrder.get(run) ?? []) {
         const result = results.get(run)?.get(feature);
@@ -219,10 +246,10 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       }
       const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
-        return end(outcome(await runFinalIntegration(features, { factory, reviews: reviewsOf(run), reviewWaitMs })));
+        return outcome(await runFinalIntegration(features, { factory, reviews: reviewsOf(run), reviewWaitMs }));
       } catch (error) {
         report('integration failed', { error: String(error) });
-        return end(outcome(`The factory failed, not the code: ${error}`, true));
+        return outcome(`The factory failed, not the code: ${error}`, true);
       }
     },
   });
@@ -231,11 +258,13 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
   // Delivers one brief and merges it onto integration, reworking a conflict once; never throws.
   async function deliverOne(run: string, taskId: string, feature: string, brief: string): Promise<FeatureResult> {
     const askAPerson = (question: PendingQuestion) => askPerson(question, humanTimeoutMs());
-    const factory = new Factory(peers, `${taskId}-${feature}`, report, ask, askAPerson);
+    const coderNotes = models && skillModel ? renderSkills((await skillSet()).coder) : '';
+    const factory = new Factory(peers, `${taskId}-${feature}`, report, ask, askAPerson, coderNotes);
     try {
       const delivery = await factory.deliver(feature, brief);
       if (delivery.review) reviewsOf(run).set(feature, delivery.review);
       report('delivered', { feature, delivered: delivery.delivered, rounds: delivery.rounds });
+      void noteLessons(feature, brief, delivery);
       const integration = await integrateDelivery(factory, feature, delivery);
       const rework = integration?.rework[feature];
       if (!rework || !delivery.branch) {
@@ -244,10 +273,11 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       }
       // Parallel features that edit one file conflict at merge time; the coder reworks it here, without an orchestrator turn.
       report('integration rework', { feature, from: delivery.branch });
-      const reworker = new Factory(peers, `${taskId}-${feature}-rework`, report, ask, askAPerson);
+      const reworker = new Factory(peers, `${taskId}-${feature}-rework`, report, ask, askAPerson, coderNotes);
       const redelivery = await reworker.deliver(feature, brief, feature, { feedback: rework, startFrom: delivery.branch });
       if (redelivery.review) reviewsOf(run).set(feature, redelivery.review);
       report('delivered', { feature, delivered: redelivery.delivered, rounds: redelivery.rounds, rework: true });
+      void noteLessons(feature, brief, redelivery);
       const reintegration = await integrateDelivery(reworker, feature, redelivery);
       const firstIntegration = `First integration:\n${integration.text}`;
       const text = `${firstIntegration}\n\nReworked: ${redelivery.text}${reintegration ? `\n\nIntegration:\n${reintegration.text}` : ''}`;
@@ -276,13 +306,16 @@ export class Factory {
   private ask: typeof askAgent;
   // Without it, an unsure verdict stops the feature; with it, a person is asked and it resolves with the answer, or undefined when none came.
   private readonly askPerson?: (question: PendingQuestion) => Promise<PersonAnswer | undefined>;
+  // Rendered lessons prepended to the first round's request only; later rounds carry round-specific feedback instead.
+  private readonly coderNotes: string;
 
-  constructor(peers: Peers, runId: string, report: Report, ask: typeof askAgent = askAgent, askPerson?: (question: PendingQuestion) => Promise<PersonAnswer | undefined>) {
+  constructor(peers: Peers, runId: string, report: Report, ask: typeof askAgent = askAgent, askPerson?: (question: PendingQuestion) => Promise<PersonAnswer | undefined>, coderNotes = '') {
     this.ask = ask;
     this.askPerson = askPerson;
     this.peers = peers;
     this.runId = runId;
     this.report = report;
+    this.coderNotes = coderNotes;
   }
 
   // `scenarioSet` names the judge's scenario directory; it differs from `feature` only when one set checks several branches.
@@ -297,29 +330,35 @@ export class Factory {
     const branch = `agents/${coder.name}/${feature}`;
     // The integration head at handout: a branch still at it, or at the last built tip, holds nothing new.
     let lastDelivered = (await this.tip(INTEGRATION)) ?? (await this.tip('main'));
+    // Feedback sent back each round that needed rework, oldest first: the raw material a lesson is distilled from.
+    // Seeded with the incoming feedback so a rework resumed from an earlier attempt (a merge conflict, a disputed
+    // review) still counts as something to learn from, even if this round succeeds outright.
+    const history: string[] = feedback ? [feedback] : [];
     for (let round = firstRound; round <= MAX_ROUNDS; round++) {
       const handedOver = round === firstRound && startFrom !== branch ? startFrom : undefined;
-      const request = coderRequest(feature, brief, feedback, handedOver);
+      const request = coderRequest(feature, brief, feedback, handedOver, round === firstRound ? this.coderNotes : undefined);
       const reply = await this.ask(coder.url, `${this.runId}-${round}`, request, feature);
       const sha = await this.tip(branch);
       this.report('coded', { feature, round, sha, coder: coder.name });
       if (!sha || sha === lastDelivered) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
-        return { delivered: false, rounds: round, text, branch };
+        return { delivered: false, rounds: round, text, branch, history };
       }
       lastDelivered = sha;
       let checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha, brief);
       if ('feedback' in checked) {
         feedback = checked.feedback;
+        history.push(feedback);
         continue;
       }
-      if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome, branch, sha };
+      if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome, branch, sha, history };
       if ('undecided' in checked) {
         const commit = `${branch} at ${sha}`;
         const answer = await this.consult({ feature, commit, scenarios: checked.undecided }, round, sha);
-        if ('stop' in answer) return { delivered: false, rounds: round, text: answer.stop, branch, sha };
+        if ('stop' in answer) return { delivered: false, rounds: round, text: answer.stop, branch, sha, history };
         if ('fail' in answer) {
           feedback = answer.fail;
+          history.push(feedback);
           continue;
         }
         // A pass delivers the commit as a judge pass would.
@@ -332,20 +371,22 @@ export class Factory {
         const { rework, disputed } = await reviewing.catch(() => ({ rework: undefined, disputed: undefined }));
         if (disputed) {
           const answer = await this.consult({ feature, commit: `${branch} at ${sha}`, findings: disputed }, round, sha, 'review');
-          if ('stop' in answer) return { delivered: false, rounds: round, text: answer.stop, branch, sha };
+          if ('stop' in answer) return { delivered: false, rounds: round, text: answer.stop, branch, sha, history };
           if ('fail' in answer) {
             feedback = `${answer.fail}\n\nDisputed findings:\n${disputed.map((finding) => `- ${finding}`).join('\n')}`;
+            history.push(feedback);
             continue;
           }
         } else if (rework !== undefined) {
           this.report('review sent back', { feature, round, sha });
           feedback = rework;
+          history.push(feedback);
           continue;
         }
       }
-      return { delivered: true, rounds: round, text: checked.passed, branch, sha, review };
+      return { delivered: true, rounds: round, text: checked.passed, branch, sha, review, history };
     }
-    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
+    return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch, history };
   }
 
   // Asks the person: `stop` when no answer came, `fail` with the note when the commit is rejected, else a pass.
@@ -671,8 +712,8 @@ export function integrationTag(index: number, feature: string): string {
 }
 
 // `startFrom` is another coder's branch holding the attempt to rework, when the work changed hands.
-export function coderRequest(feature: string, brief: string, feedback: string, startFrom?: string): string {
-  const request = `Feature: ${feature}\n\n${brief}`;
+export function coderRequest(feature: string, brief: string, feedback: string, startFrom?: string, notes = ''): string {
+  const request = `${notes}Feature: ${feature}\n\n${brief}`;
   if (!feedback) return request;
   const attempt = startFrom
     ? `Another coder's last attempt is on \`${startFrom}\`: call \`git_checkout\` with \`from: "${startFrom}"\` to continue it.`

@@ -41,7 +41,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 
 | Agent | Does | Model | Source |
 |---|---|---|---|
-| Orchestrator | Runs the plan with `deliver_plan`: starts each feature once its brief is complete and its dependencies are integrated, then integrates it | Claude Sonnet, low | `agent/orchestrator.ts` |
+| Orchestrator | Runs the plan with `deliver_plan`: starts each feature once its brief is complete and its dependencies are integrated, then integrates it. After a feature needed rework, its own model distills at most one durable lesson per role from what went wrong, without waiting on it; the orchestrator prepends what it has learned so far to the next coder's first round and to every planner request. Lessons persist in the orchestrator's own data, each capped at 300 characters, oldest dropped once a role's list passes 20 lessons or 1500 characters combined | Claude Sonnet, low | `agent/orchestrator.ts`, `agent/skills.ts` |
 | Planner | Splits the spec into ordered features and writes one brief per feature; see [Planning](#planning) | Claude Opus, low | `agent/prompts/planner.md` |
 | Coder | Implements one feature on `agents/<pod>/<feature>`, test first; cannot run anything. Asks another coder over A2A (`ask_coder`, read-only answer) and merges its branch when its feature depends on it | Claude Sonnet, medium (3 replicas) | `agent/coder.ts` |
 | Advisor | One fresh-context call that doubts a failed delivery; only the orchestrator consults it. Optional: omit `roles.advisor` | Claude Sonnet, medium | `agent/advisor.ts` |

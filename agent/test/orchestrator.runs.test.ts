@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { after, afterEach, test } from 'node:test';
 import { CoderPool, codersOf } from '../coder-pool.ts';
 import { orchestratorExtension } from '../orchestrator.ts';
-import { waitingSkeletons } from '../publish-brief.ts';
+import { waitingPlans, waitingSkeletons } from '../publish-brief.ts';
 import type { SkeletonFile } from '../skeleton.ts';
 
 // The integrator: it accepts every skeleton.
@@ -126,4 +126,31 @@ test('a planner failure leaves the run with no plan, so nothing is delivered', a
   const result = await call('deliver_feature', 'A', { feature: 'alpha' });
   assert.equal(result.isError, true);
   assert.deepEqual(requests, []);
+});
+
+// A standalone write_brief call ends its turn with no model text, so the real planner's A2A reply is always empty;
+// its brief reaches the orchestrator only through the HTTP publish that `brief:` races against that reply.
+test('a feature brief that arrives only by HTTP publish, its A2A reply staying empty, still reaches the coder', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'runs-data-'));
+  dataDirs.push(dataDir);
+  const requests: string[] = [];
+  const ask = async (url: string, id: string, text: string) => {
+    if (url !== 'planner') {
+      requests.push(text);
+      return 'Pushed.';
+    }
+    if (id.endsWith('-plan')) {
+      await sleep(5);
+      waitingPlans.get(id.replace(/-plan$/, ''))?.('Outline', '- alpha — Depends on: none');
+      return '';
+    }
+    const briefId = /Brief id: (\S+)/.exec(text)?.[1];
+    waitingPlans.get(briefId ?? '')?.('alpha', '## alpha\nBrief of alpha');
+    return '';
+  };
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: `http://127.0.0.1:${(integrator.address() as AddressInfo).port}`, judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
+  const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
+  const api = { conversationId: 'R', taskId: 'R', entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 's' }] }] }) };
+  await extension.tools.find((candidate) => candidate.name === 'deliver_plan')!.execute({ specification: 's' }, api, {});
+  assert.match(requests[0], /Brief of alpha/);
 });

@@ -18,11 +18,13 @@ const reply = (text: string, isError: boolean) => ({ output: [{ type: 'text' as 
 const NO_PLAN_ID = 'no plan id in this conversation: reply with the brief instead';
 const PLAN_HEADINGS = ['outline'];
 
-// The plan id of the run this planner conversation serves: the last `Plan id: <id>` line of its first user message,
-// where the orchestrator put it. It is never taken from the model.
-async function planIdOf(api: EntriesApi, context: unknown): Promise<string | undefined> {
+// The last `<label>: <id>` line of a conversation's first user message, where the orchestrator put it. Never taken
+// from the model: `Plan id` names the plan a `publish_brief`/`write_brief`/`publish_skeleton`/`finish_plan` call joins;
+// `Brief id` names the one-shot HTTP publish a standalone `write_brief` call uses instead of its A2A reply, which
+// pi-durable leaves empty for a tool-call-only turn (the task's answer is the model's own text, never a tool's output).
+async function lastLineValue(api: EntriesApi, context: unknown, label: string): Promise<string | undefined> {
   const text = await firstUserText(api, context);
-  return text === undefined ? undefined : [...text.matchAll(/^Plan id: (\S+)\s*$/gm)].at(-1)?.[1];
+  return text === undefined ? undefined : [...text.matchAll(new RegExp(`^${label}: (\\S+)\\s*$`, 'gm'))].at(-1)?.[1];
 }
 
 const log = logger('planner');
@@ -46,10 +48,17 @@ const PUBLISH_ERROR_CHARS = 2000;
 export function plannerExtension(orchestratorUrl: string, designer?: DesignerAccess, conversationOf?: ConversationAccess) {
   const lookup = designer?.conversationOf ?? conversationOf;
   // The plan id of the conversation a tool call runs in; the call's own api when it reads entries and nothing else is wired.
-  const planIdFor = async (api: unknown, context: unknown): Promise<string | undefined> => {
+  const conversationFor = async (api: unknown, context: unknown): Promise<EntriesApi | undefined> => {
     const { conversationId } = (api ?? {}) as { conversationId?: ConversationId };
-    const conversation = lookup && conversationId !== undefined ? await lookup(conversationId, context) : typeof (api as EntriesApi | undefined)?.entries === 'function' ? (api as EntriesApi) : undefined;
-    return conversation && planIdOf(conversation, context);
+    return lookup && conversationId !== undefined ? await lookup(conversationId, context) : typeof (api as EntriesApi | undefined)?.entries === 'function' ? (api as EntriesApi) : undefined;
+  };
+  const planIdFor = async (api: unknown, context: unknown): Promise<string | undefined> => {
+    const conversation = await conversationFor(api, context);
+    return conversation && lastLineValue(conversation, context, 'Plan id');
+  };
+  const briefIdFor = async (api: unknown, context: unknown): Promise<string | undefined> => {
+    const conversation = await conversationFor(api, context);
+    return conversation && lastLineValue(conversation, context, 'Brief id');
   };
   const post = (path: string, body: object) => fetch(`${orchestratorUrl}${path}`, {
     method: 'POST',
@@ -131,9 +140,13 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
     execute: async (args, api, context) => {
       const rendered = renderBrief(args);
       if ('error' in rendered) return reply(rendered.error, true);
+      // renderBrief already confirmed `feature` is a non-empty string matching FEATURE_NAME.
+      const feature = args && typeof args === 'object' && 'feature' in args && typeof args.feature === 'string' ? args.feature : '';
       const planId = await planIdFor(api, context);
-      if (planId === undefined) return { ...reply(rendered.brief, false), control: { terminate: true as const } };
-      return publishSection(planId, (args as { feature: string }).feature, rendered.brief);
+      if (planId !== undefined) return publishSection(planId, feature, rendered.brief);
+      const briefId = await briefIdFor(api, context);
+      if (briefId === undefined) return { ...reply(rendered.brief, false), control: { terminate: true as const } };
+      return { ...(await publishSection(briefId, feature, rendered.brief)), control: { terminate: true as const } };
     },
   });
   const finishPlan = defineTool({
@@ -147,10 +160,19 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       })),
     }),
     replay: 'safe',
-    execute: async ({ assumptions, tooLarge }) => {
-      const parts = [`## Assumptions\n${assumptions.map((line) => `- ${line}`).join('\n')}`.trimEnd()];
-      if (tooLarge.length) parts.push(`## Too large\n${tooLarge.map(({ feature, why }) => `- ${feature}: ${why}`).join('\n')}`);
-      return { ...reply(parts.join('\n\n'), false), control: { terminate: true as const } };
+    execute: async ({ assumptions, tooLarge }, api, context) => {
+      const assumptionsText = assumptions.map((line) => `- ${line}`).join('\n');
+      const tooLargeText = tooLarge.map(({ feature, why }) => `- ${feature}: ${why}`).join('\n');
+      const planId = await planIdFor(api, context);
+      // No plan id: fall back to the rendered text itself, as before publishing existed.
+      if (planId === undefined) {
+        const parts = [`## Assumptions\n${assumptionsText}`];
+        if (tooLarge.length) parts.push(`## Too large\n${tooLargeText}`);
+        return { ...reply(parts.join('\n\n'), false), control: { terminate: true as const } };
+      }
+      const assumptionsResult = await publishSection(planId, 'Assumptions', assumptionsText);
+      const result = assumptionsResult.isError || !tooLarge.length ? assumptionsResult : await publishSection(planId, 'Too large', tooLargeText);
+      return { ...result, control: { terminate: true as const } };
     },
   });
   if (!designer) return defineExtension({ name: 'planner', tools: [publish, publishSkeleton, writeBrief, finishPlan] });
