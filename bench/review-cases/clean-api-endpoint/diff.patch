@@ -31,7 +31,7 @@ diff --git a/server.js b/server.js
 new file mode 100644
 --- /dev/null
 +++ b/server.js
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,22 @@
 +import { createServer } from "node:http";
 +import { page } from "./pages.js";
 +
@@ -39,12 +39,18 @@ new file mode 100644
 +
 +createServer((req, res) => {
 +  const url = new URL(req.url, "http://localhost");
-+  const n = Number(url.searchParams.get("page") ?? "1");
-+  if (url.pathname !== "/api/items" || !Number.isInteger(n) || n < 1) {
-+    res.statusCode = url.pathname === "/api/items" ? 400 : 404;
++  const raw = url.searchParams.get("page") ?? "1";
++  if (url.pathname !== "/api/items") {
++    res.statusCode = 404;
 +    res.end();
 +    return;
 +  }
++  if (!/^[1-9]\d*$/.test(raw)) {
++    res.statusCode = 400;
++    res.end();
++    return;
++  }
++  const n = Number(raw);
 +  res.setHeader("content-type", "application/json");
 +  res.end(JSON.stringify(page(items, n)));
 +}).listen(8080);
