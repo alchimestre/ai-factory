@@ -7,7 +7,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { plannerExtension, plannerInstructions, type DesignerAccess } from '../planner.ts';
 
 type Tool = { name: string; parameters?: unknown; execute: (args: object, api?: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> };
-const toolsOf = (extension: unknown) => (extension as { tools: Tool[] }).tools;
+const allToolsOf = (extension: unknown) => (extension as { tools: Tool[] }).tools;
+// The tools this file tests: publish_brief, and request_design when there is one.
+const toolsOf = (extension: unknown) => allToolsOf(extension).filter((tool) => ['publish_brief', 'request_design'].includes(tool.name));
 
 const NO_PLAN_ID = 'no-plan-id';
 const conversationWith = (content: string) => ({ entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content }] }] }) });
@@ -37,8 +39,8 @@ async function serve(handler: (body: string) => Promise<{ status: number; body: 
 const prompt = readFileSync(new URL('../prompts/planner.md', import.meta.url), 'utf8');
 
 test('with a designer the planner has request_design and its prompt carries the design rules', () => {
-  const names = toolsOf(plannerExtension('http://orchestrator', { url: 'http://designer', conversationOf: history })).map((tool) => tool.name);
-  assert.deepEqual(names, ['publish_brief', 'request_design']);
+  const names = allToolsOf(plannerExtension('http://orchestrator', { url: 'http://designer', conversationOf: history })).map((tool) => tool.name);
+  assert.deepEqual(names, ['publish_brief', 'write_brief', 'finish_plan', 'request_design']);
   const text = plannerInstructions(prompt, true);
   assert.match(text, /request_design/);
   assert.match(text, /Design system: yes/);
@@ -46,7 +48,7 @@ test('with a designer the planner has request_design and its prompt carries the 
 });
 
 test('without a designer there is no request_design tool and the prompt names neither it nor the design system', () => {
-  assert.deepEqual(toolsOf(plannerExtension('http://orchestrator')).map((tool) => tool.name), ['publish_brief']);
+  assert.deepEqual(allToolsOf(plannerExtension('http://orchestrator')).map((tool) => tool.name), ['publish_brief', 'write_brief', 'finish_plan']);
   const text = plannerInstructions(prompt, false);
   assert.doesNotMatch(text, /request_design/);
   assert.doesNotMatch(text, /Design system/);

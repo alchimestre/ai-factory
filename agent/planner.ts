@@ -1,12 +1,21 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { ConversationId } from '@earendil-works/pi-durable';
-import { obj, str } from '@earendil-works/pi-schema';
+import { arr, obj, opt, str } from '@earendil-works/pi-schema';
+import { renderBrief, REVIEW_NAMES, SCOPES } from './brief.ts';
 import { capDesign, DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { type EntriesApi, firstUserText } from './conversation.ts';
 import { logger } from './service.ts';
 
 // `conversationOf`: the planner conversation a tool call runs in, looked up by its id (the harness's `conversation`).
 export type DesignerAccess = { url: string; conversationOf(id: ConversationId, context: unknown): Promise<EntriesApi | undefined> };
+export type ConversationAccess = DesignerAccess['conversationOf'];
+
+// The schema helpers have no enum or boolean: these are plain JSON-schema fragments typed as the string helper's result.
+type Schema = ReturnType<typeof str>;
+const raw = (schema: Record<string, unknown>) => schema as unknown as Schema;
+const reply = (text: string, isError: boolean) => ({ output: [{ type: 'text' as const, text }], isError });
+const NO_PLAN_ID = 'no plan id in this conversation: reply with the brief instead';
+const PLAN_HEADINGS = ['outline', 'shared skeleton'];
 
 // The plan id of the run this planner conversation serves: the last `Plan id: <id>` line of its first user message,
 // where the orchestrator put it. It is never taken from the model.
@@ -32,7 +41,15 @@ const PUBLISH_ERROR_CHARS = 2000;
 
 // The planner hands each finished section of its plan to the orchestrator, which starts the feature without waiting for the reply.
 // With a designer address it can also ask for a design system, which it publishes as the `Design system` section when it arrives.
-export function plannerExtension(orchestratorUrl: string, designer?: DesignerAccess) {
+// `conversationOf` finds the planner conversation of a tool call when there is no designer to supply it.
+export function plannerExtension(orchestratorUrl: string, designer?: DesignerAccess, conversationOf?: ConversationAccess) {
+  const lookup = designer?.conversationOf ?? conversationOf;
+  // The plan id of the conversation a tool call runs in; the call's own api when it reads entries and nothing else is wired.
+  const planIdFor = async (api: unknown, context: unknown): Promise<string | undefined> => {
+    const { conversationId } = (api ?? {}) as { conversationId?: ConversationId };
+    const conversation = lookup && conversationId !== undefined ? await lookup(conversationId, context) : typeof (api as EntriesApi | undefined)?.entries === 'function' ? (api as EntriesApi) : undefined;
+    return conversation && planIdOf(conversation, context);
+  };
   const post = (path: string, body: object) => fetch(`${orchestratorUrl}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -40,27 +57,76 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
     signal: AbortSignal.timeout(60_000),
   });
   const send = (planId: string, heading: string, text: string) => post('/plan/brief', { planId, heading, text });
+  const publishSection = async (planId: string, heading: string, text: string) => {
+    try {
+      const response = await send(planId, heading, text);
+      if (response.ok) return reply('published', false);
+      return reply(`${response.status} ${(await response.text()).slice(0, PUBLISH_ERROR_CHARS)}`, true);
+    } catch (error) {
+      return reply(`not published: ${error}`, true);
+    }
+  };
   const publish = defineTool({
     name: 'publish_brief',
-    description: 'Publish one finished section of the plan to the orchestrator, which starts delivering a feature as soon as its brief is published. '
-      + 'Use only when the request carries a plan id. Returns `published`, or the error.',
+    description: 'Publish the `Outline` or the `Shared skeleton` of the plan to the orchestrator. Feature briefs are published with write_brief. '
+      + 'Use only for a plan run, not a brief request. Returns `published`, or the error.',
     parameters: obj({
-      planId: str({ description: 'The plan id from the request, exactly' }),
-      heading: str({ description: 'A feature name from the specification, or `Shared skeleton`' }),
+      heading: str({ description: '`Outline` or `Shared skeleton`' }),
       text: str({ description: 'The section body, without the `## <heading>` line' }),
     }),
     replay: 'safe',
-    execute: async ({ planId, heading, text }) => {
-      try {
-        const response = await send(planId, heading, text);
-        if (response.ok) return { output: [{ type: 'text', text: 'published' }], isError: false };
-        return { output: [{ type: 'text', text: `${response.status} ${(await response.text()).slice(0, PUBLISH_ERROR_CHARS)}` }], isError: true };
-      } catch (error) {
-        return { output: [{ type: 'text', text: `not published: ${error}` }], isError: true };
-      }
+    execute: async ({ heading, text }, api, context) => {
+      const planId = await planIdFor(api, context);
+      if (planId === undefined) return reply(NO_PLAN_ID, true);
+      if (!PLAN_HEADINGS.includes(heading.trim().toLowerCase())) return reply('publish feature briefs with write_brief', true);
+      return publishSection(planId, heading, text);
     },
   });
-  if (!designer) return defineExtension({ name: 'planner', tools: [publish] });
+  const writeBrief = defineTool({
+    name: 'write_brief',
+    description: 'Write the brief of one feature from its fields; the brief text is rendered for you. With a plan id in the request it is published '
+      + 'and returns `published`; in a brief request it is your reply and ends your turn. Returns the error when a field is refused.',
+    parameters: obj({
+      feature: str({ description: 'The feature name: lowercase letters, digits and hyphens' }),
+      objective: str({ description: 'What the feature does, for whom, in one or two sentences: a vertical slice' }),
+      interface: str({ description: 'The exact routes, parameters, status codes and bodies, or function signatures: a contract' }),
+      acceptance: raw({ type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 5, description: 'One specific, testable condition each, including error paths' }),
+      boundaries: str({ description: 'What is out of scope and what must not change' }),
+      projectFacts: arr(str({ description: 'What earlier features build that this one relies on' })),
+      dependsOn: arr(str({ description: 'A feature name this one needs' })),
+      scope: raw({ type: 'string', enum: [...SCOPES], description: 'XS one function, S one endpoint, M one feature slice, L several components' }),
+      reviews: raw({ type: 'array', items: { type: 'string', enum: [...REVIEW_NAMES] }, minItems: 1, uniqueItems: true, description: 'Review types; ui and ux only for features a person sees, safety for input, storage, authentication or calls out' }),
+      pages: opt(raw({ type: 'array', items: { type: 'string' }, maxItems: 5, description: 'For a UI feature: the paths a person visits, each starting with /' })),
+      sharedSkeleton: raw({ type: 'boolean', description: 'The feature relies on the plan\'s Shared skeleton' }),
+      designSystem: raw({ type: 'boolean', description: 'The feature relies on the plan\'s Design system' }),
+    }),
+    replay: 'safe',
+    execute: async (args, api, context) => {
+      const rendered = renderBrief(args);
+      if ('error' in rendered) return reply(rendered.error, true);
+      const planId = await planIdFor(api, context);
+      if (planId === undefined) return { ...reply(rendered.brief, false), control: { terminate: true as const } };
+      return publishSection(planId, (args as { feature: string }).feature, rendered.brief);
+    },
+  });
+  const finishPlan = defineTool({
+    name: 'finish_plan',
+    description: 'Finish the plan once the outline, the shared skeleton and every brief are published: this is your reply and ends your turn.',
+    parameters: obj({
+      assumptions: arr(str({ description: 'An open contract you settled, one line' })),
+      tooLarge: arr(obj({
+        feature: str({ description: 'A feature that should be split' }),
+        why: str({ description: 'Why it should be split' }),
+      })),
+    }),
+    replay: 'safe',
+    execute: async ({ assumptions, tooLarge }) => {
+      const parts = [`## Assumptions\n${assumptions.map((line) => `- ${line}`).join('\n')}`.trimEnd()];
+      if (tooLarge.length) parts.push(`## Too large\n${tooLarge.map(({ feature, why }) => `- ${feature}: ${why}`).join('\n')}`);
+      return { ...reply(parts.join('\n\n'), false), control: { terminate: true as const } };
+    },
+  });
+  if (!designer) return defineExtension({ name: 'planner', tools: [publish, writeBrief, finishPlan] });
 
   // Asks the designer, then publishes its answer, or NO_DESIGN when it fails, so briefs waiting on the section go on.
   const design = async (planId: string, specification: string) => {
@@ -105,8 +171,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
     }),
     replay: 'safe',
     execute: async ({ specification }, api, context) => {
-      const conversation = await designer.conversationOf(api.conversationId, context);
-      const planId = conversation && await planIdOf(conversation, context);
+      const planId = await planIdFor(api, context);
       if (planId === undefined) return { output: [{ type: 'text', text: 'no plan id in the request: no design requested' }], isError: true };
       if (designsAsked.has(planId)) return { output: [{ type: 'text', text: 'already requested' }], isError: false };
       // The orchestrator must know before the planner's reply can end, so a late design is waited for.
@@ -121,5 +186,5 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       return { output: [{ type: 'text', text: 'requested' }], isError: false };
     },
   });
-  return defineExtension({ name: 'planner', tools: [publish, requestDesign] });
+  return defineExtension({ name: 'planner', tools: [publish, writeBrief, finishPlan, requestDesign] });
 }

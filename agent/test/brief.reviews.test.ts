@@ -6,23 +6,28 @@ test('parseReviews reads the Reviews line in order', () => {
   assert.deepEqual(parseReviews('Scope: M\nReviews: code, safety'), ['code', 'safety']);
 });
 
-test('parseReviews drops unknown names and duplicates and ignores case', () => {
-  assert.deepEqual(parseReviews('Reviews: ui, bogus, ui'), ['ui']);
+test('parseReviews ignores case and spaces', () => {
   assert.deepEqual(parseReviews('Reviews:  UX , Code'), ['ux', 'code']);
 });
 
-test('parseReviews defaults to code', () => {
-  assert.deepEqual(parseReviews('no line'), ['code']);
-  assert.deepEqual(parseReviews('Reviews: foo'), ['code']);
+test('parseReviews does not repair unknown names', () => {
+  assert.deepEqual(parseReviews('Reviews: ui, bogus'), ['ui', 'bogus']);
 });
 
-test('parsePages reads valid paths', () => {
+test('parseReviews defaults to code when there is no line', () => {
+  assert.deepEqual(parseReviews('no line'), ['code']);
+});
+
+test('parsePages reads the paths', () => {
   assert.deepEqual(parsePages('Pages: /, /settings'), ['/', '/settings']);
 });
 
 test('parsePages defaults to the root', () => {
   assert.deepEqual(parsePages('x'), ['/']);
-  assert.deepEqual(parsePages('Pages: settings'), ['/']);
+});
+
+test('parsePages does not cap the paths', () => {
+  assert.equal(parsePages('Pages: /a, /b, /c, /d, /e, /f').length, 6);
 });
 
 test('parseReviews uses the last Reviews line, not an example quoted earlier', () => {
@@ -31,13 +36,4 @@ test('parseReviews uses the last Reviews line, not an example quoted earlier', (
 
 test('parsePages uses the last Pages line, not an example quoted earlier', () => {
   assert.deepEqual(parsePages('Pages: /example\nbody\nPages: /, /settings'), ['/', '/settings']);
-});
-
-test('an invalid last line does not fall back to an earlier line', () => {
-  assert.deepEqual(parseReviews('Reviews: ui\nReviews: foo'), ['code']);
-  assert.deepEqual(parsePages('Pages: /a\nPages: nope'), ['/']);
-});
-
-test('parsePages keeps the first 5 distinct paths', () => {
-  assert.deepEqual(parsePages('Pages: /a, /b, /a, /c, /d, /e, /f, /g'), ['/a', '/b', '/c', '/d', '/e']);
 });

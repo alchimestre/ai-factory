@@ -93,13 +93,18 @@ function delivering(run: string, delivered: Record<string, string>) {
 test('a design requested over HTTP and published after the planner\'s reply ended is used; one never requested is refused at once', async () => {
   const slowDesigner = await designer();
   const tools = (plannerExtension(url, { url: slowDesigner.url, conversationOf: async (id) => history(id) as never }) as unknown as { tools: Tool[] }).tools;
-  const [publish, requestDesign] = [tools[0], tools[1]];
+  const publish = tools.find((tool) => tool.name === 'publish_brief') as Tool;
+  const requestDesign = tools.find((tool) => tool.name === 'request_design') as Tool;
+  // Only the Outline and the Shared skeleton go through publish_brief; feature briefs go through write_brief.
+  const write = tools.find((tool) => tool.name === 'write_brief') as Tool;
   const brief = 'Objective.\nDesign system: yes';
+  const fields = { feature: 'alpha', objective: 'Objective.', interface: 'none', acceptance: ['works'], boundaries: 'none', projectFacts: [], dependsOn: [], scope: 'S', reviews: ['code'], sharedSkeleton: false };
 
   // Path 1: requested, reply ends, design published afterwards.
   const delivered: Record<string, string> = {};
   const first = delivering('e2e-requested', delivered);
-  assert.equal((await publish.execute({ planId: 'e2e-requested', heading: 'alpha', text: brief })).output[0].text, 'published');
+  assert.equal((await publish.execute({ heading: 'alpha', text: brief }, { conversationId: 'e2e-requested' }, {})).output[0].text, 'publish feature briefs with write_brief');
+  assert.equal((await write.execute({ ...fields, designSystem: true }, { conversationId: 'e2e-requested' }, {})).output[0].text, 'published');
   assert.equal((await requestDesign.execute({ specification: 'A todo app' }, { conversationId: 'e2e-requested' }, {})).output[0].text, 'requested');
   first.endReply();
   await sleep(30);
@@ -113,7 +118,7 @@ test('a design requested over HTTP and published after the planner\'s reply ende
   // Path 2: no design requested, so the brief is refused without the 60 s wait.
   const refused: Record<string, string> = {};
   const second = delivering('e2e-unrequested', refused);
-  assert.equal((await publish.execute({ planId: 'e2e-unrequested', heading: 'alpha', text: brief })).output[0].text, 'published');
+  assert.equal((await write.execute({ ...fields, designSystem: true }, { conversationId: 'e2e-unrequested' }, {})).output[0].text, 'published');
   second.endReply();
   const started = Date.now();
   const text = await second.done;

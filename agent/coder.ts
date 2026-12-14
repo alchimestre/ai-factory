@@ -28,6 +28,15 @@ const runFile = promisify(execFile);
 export const QUESTION_LIMIT_TEXT = 'at most three questions per feature; build from the answers you have';
 const QUESTIONS_PER_FEATURE = 3;
 
+const PEER_ANSWER_MAX_LINES = 15;
+
+// Keeps the first `max` lines of a peer's answer, noting the cut when lines were dropped.
+export function capAnswer(text: string, max = PEER_ANSWER_MAX_LINES): string {
+  const lines = text.split('\n');
+  if (lines.length <= max) return text;
+  return [...lines.slice(0, max), `[answer cut at ${max} lines]`].join('\n');
+}
+
 // Counts one question for (conversation, feature); false once the limit is reached.
 export function countQuestion(counts: Map<string, number>, conversation: string, feature: string): boolean {
   const key = `${conversation}\0${feature}`;
@@ -202,7 +211,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
         const peerUrl = coderUrls[Number(peer.slice(peer.lastIndexOf('-') + 1))];
         if (!peerUrl) throw new Error(`${peer} is not a coder of this factory`);
         const answer = await askAgent(peerUrl, newMessageId(), `Feature: ${feature}\n\n${question}`, feature);
-        return `${peer}, on agents/${peer}/${feature}, answers:\n${answer}`;
+        return `${peer}, on agents/${peer}/${feature}, answers:\n${capAnswer(answer)}`;
       });
     },
   });

@@ -97,10 +97,30 @@ test('a refused Outline can be followed by a valid one under the same plan id, a
   assert.deepEqual(accepted, [['Outline', text]]);
 });
 
-test('the publish_brief tool returns published, or the status and body of a refusal', async () => {
-  const tool = (plannerExtension(url) as unknown as { tools: { execute: (args: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] }).tools[0];
+type Result = { output: { text: string }[]; isError: boolean };
+const withPlanId = async () => ({ entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 'Build it\n\nPlan id: run' }] }] }) });
+const noPlanId = async () => ({ entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 'Build it' }] }] }) });
+const publishTool = (conversationOf: typeof withPlanId) => (plannerExtension(url, undefined, conversationOf as never) as unknown as { tools: { name: string; parameters?: unknown; execute: (args: object, api?: object, context?: object) => Promise<Result> }[] }).tools[0];
+
+test('the publish_brief tool returns the status and body of a refusal of the route', async () => {
   // This process sends no caller headers, so the route refuses it: the tool reports that.
-  const refused = await tool.execute({ planId: 'run', heading: 'a', text: 'x' });
+  const refused = await publishTool(withPlanId).execute({ heading: 'Outline', text: 'x' }, { conversationId: 'run' }, {});
   assert.equal(refused.isError, true);
   assert.match(refused.output[0].text, /^401 /);
+});
+
+test('the publish_brief schema has no planId', () => {
+  assert.doesNotMatch(JSON.stringify(publishTool(withPlanId)), /plan.?id/i);
+});
+
+test('publish_brief refuses without a plan id in the conversation', async () => {
+  const refused = await publishTool(noPlanId).execute({ heading: 'Outline', text: 'x' }, { conversationId: 'run' }, {});
+  assert.equal(refused.isError, true);
+  assert.equal(refused.output[0].text, 'no plan id in this conversation: reply with the brief instead');
+});
+
+test('publish_brief refuses a feature heading and points at write_brief', async () => {
+  const refused = await publishTool(withPlanId).execute({ heading: 'alpha', text: 'x' }, { conversationId: 'run' }, {});
+  assert.equal(refused.isError, true);
+  assert.equal(refused.output[0].text, 'publish feature briefs with write_brief');
 });

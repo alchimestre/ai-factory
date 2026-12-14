@@ -46,8 +46,9 @@ if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'),
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report));
 const designerUrl = process.env.DESIGNER_URL;
 // The lookup runs only inside a tool call, after `harness` below is opened.
-const designer = designerUrl ? { url: designerUrl, conversationOf: (id: ConversationId, context: Parameters<typeof harness.conversation>[1]) => harness.conversation(id, context) } : undefined;
-if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL'), designer));
+const conversationOf = (id: ConversationId, context: Parameters<typeof harness.conversation>[1]) => harness.conversation(id, context);
+const designer = designerUrl ? { url: designerUrl, conversationOf } : undefined;
+if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL'), designer, conversationOf));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
 if (advisorModel && shouldUseAdvisor(role, advisorModel)) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));

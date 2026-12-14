@@ -1,5 +1,5 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { obj, str } from '@earendil-works/pi-schema';
+import { arr, obj, str } from '@earendil-works/pi-schema';
 import type { Models, Tool } from '@earendil-works/pi-ai';
 import { recordLlm, usageOf } from './telemetry.ts';
 import type { ModelSpec } from './model.ts';
@@ -7,6 +7,34 @@ import type { ModelSpec } from './model.ts';
 // Only the orchestrator, and only with an advisor model configured, gets the advisor tool.
 export function shouldUseAdvisor(role: string, advisorModel: string | undefined): boolean {
   return role === 'orchestrator' && typeof advisorModel === 'string' && advisorModel !== '';
+}
+
+const MAX_ISSUES = 10;
+
+const ISSUES_TOOL = {
+  name: 'report_issues',
+  description: `Report what is wrong with the artifact, most severe first, at most ${MAX_ISSUES} issues. Give an empty list when there is nothing wrong.`,
+  parameters: obj({
+    issues: arr(obj({
+      where: str({ description: 'Where in the artifact' }),
+      what: str({ description: 'What is wrong' }),
+      breaks: str({ description: 'Which part of the contract it breaks' }),
+    }), { maxItems: MAX_ISSUES }),
+  }),
+};
+
+// The reply text for the issues the advisor reported, or the reason they are unusable.
+function renderIssues(args: Record<string, unknown>): { text: string } | { error: string } {
+  const issues = args.issues;
+  if (!Array.isArray(issues)) return { error: 'no issues list' };
+  if (issues.length > MAX_ISSUES) return { error: `${issues.length} issues, at most ${MAX_ISSUES} allowed` };
+  const lines: string[] = [];
+  for (const issue of issues) {
+    const { where, what, breaks } = (issue ?? {}) as Record<string, unknown>;
+    if (typeof where !== 'string' || typeof what !== 'string' || typeof breaks !== 'string') return { error: 'malformed issue' };
+    lines.push(`${where}: ${what} (breaks: ${breaks})`);
+  }
+  return { text: lines.join('\n') || 'No issues found.' };
 }
 
 // The advisor is a fresh-context, different-model reviewer that the orchestrator consults; it sees only what it is given.
@@ -22,7 +50,8 @@ export function advisorExtension(models: Models, spec: ModelSpec, instructions: 
     }),
     replay: 'safe',
     execute: async ({ artifact, contract }) => {
-      const answer = await askModel(models, spec, instructions, `ARTIFACT:\n${artifact}\n\nCONTRACT:\n${contract}`, 'advisor');
+      const call = await askForCall(models, spec, instructions, `ARTIFACT:\n${artifact}\n\nCONTRACT:\n${contract}`, ISSUES_TOOL, 'advisor');
+      const answer = 'error' in call ? call : renderIssues(call.args);
       return 'error' in answer ? result(`The advisor did not answer: ${answer.error}`, true) : result(answer.text);
     },
   });
