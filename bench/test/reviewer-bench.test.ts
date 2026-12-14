@@ -52,7 +52,7 @@ test('on a clean case every blocking type is a false block', () => {
 
 function stub(onCall?: () => Promise<void>): Deps {
   return {
-    complete: async () => ({ text: 'APPROVE', cost: 0 }),
+    complete: async () => ({ args: { reviews: [] }, cost: 0 }),
     reviewAll: async (types) => {
       await onCall?.();
       const reviews = types.map((type) => ({ type, approved: true, findings: [] }));

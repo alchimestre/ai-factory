@@ -56,7 +56,8 @@ test('judge does not approve when the reviewer answers without judged, and stops
 });
 
 // The real reviewer logic in judge mode behind the orchestrator's review call.
-async function judgeDelivery(ask: () => Promise<{ text: string } | { error: string }>, judge: () => Promise<{ text: string } | { error: string }>) {
+type Answer = { args: Record<string, unknown> } | { error: string };
+async function judgeDelivery(ask: () => Promise<Answer>, judge: () => Promise<Answer>) {
   const { factory, asked } = setup('judge', []);
   Object.assign(factory, { call: () => reviewWith(['code'], { merge: 'judge' }, ask, judge, 'x') });
   const delivery = await factory.deliver('greet', 'Greet.');
@@ -64,7 +65,7 @@ async function judgeDelivery(ask: () => Promise<{ text: string } | { error: stri
 }
 
 test('a failing review judge delivers with the review-did-not-run note and no rework round', async () => {
-  const { delivery, asked } = await judgeDelivery(async () => ({ text: 'APPROVE' }), async () => ({ error: 'judge down' }));
+  const { delivery, asked } = await judgeDelivery(async () => ({ args: { reviews: [{ type: 'code', findings: [] }] } }), async () => ({ error: 'judge down' }));
   assert.equal(delivery.delivered, true);
   assert.equal(delivery.rounds, 1);
   assert.equal(asked.length, 1);
@@ -75,7 +76,7 @@ test('a failing review judge delivers with the review-did-not-run note and no re
 });
 
 test('failing type reviews in judge mode deliver with the review-did-not-run note and no rework round', async () => {
-  const { delivery, asked } = await judgeDelivery(async () => { throw new Error('model exploded'); }, async () => ({ text: 'APPROVE' }));
+  const { delivery, asked } = await judgeDelivery(async () => { throw new Error('model exploded'); }, async () => ({ args: { findings: [], disputed: [] } }));
   assert.equal(delivery.delivered, true);
   assert.equal(delivery.rounds, 1);
   assert.equal(asked.length, 1);

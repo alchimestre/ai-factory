@@ -50,10 +50,9 @@ test('a fresh instance without a plan file refuses delivery', async () => {
   assert.deepEqual(fresh.requests, []);
 });
 
-test('a failed re-planning removes the old plan file, so a restart refuses delivery', async () => {
+test('a failed planning stores no plan, so a restart refuses delivery', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'restart-'));
-  const first = instance(dir, [PLAN, new Error('down')]);
-  await first.call('deliver_plan', 'run', { specification: 's' });
+  const first = instance(dir, [new Error('down')]);
   await first.call('deliver_plan', 'run', { specification: 's' });
   const restarted = instance(dir);
   const result = await restarted.call('deliver_feature', 'run', { feature: 'beta' });

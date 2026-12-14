@@ -43,6 +43,47 @@ test('a push without a message pushes and does not end the run', async () => {
   assert.equal(await runGit('pod', remote, ['log', '-1', '--format=%s', 'main']), 'feat: add b');
 });
 
+async function withManifest(onMain: object | undefined, local: object | undefined) {
+  const { remote, git } = await workingCopy();
+  const write = (manifest: object) => writeFileSync(join(remote, '..', 'work', 'package.json'), JSON.stringify(manifest));
+  if (onMain) {
+    write(onMain);
+    await git(['add', '--all']);
+    await git(['commit', '--message', 'chore: manifest']);
+    await git(['push', 'origin', 'HEAD']);
+  }
+  if (local) write(local);
+  return { remote, git };
+}
+
+test('a push that changes an existing dependency version is refused and pushes nothing', async () => {
+  const { remote, git } = await withManifest({ dependencies: { left: '1.0.0' } }, { dependencies: { left: '2.0.0' } });
+  const head = await git(['rev-parse', 'HEAD']);
+  const result = await pushBranch(git, 'feat: bump');
+  assert.equal(result.isError, true);
+  const text = (result.output?.[0] as { text: string }).text;
+  assert.match(text, /left/);
+  assert.match(text, /1\.0\.0/);
+  assert.match(text, /2\.0\.0/);
+  assert.equal(result.control, undefined);
+  assert.equal(await git(['rev-parse', 'HEAD']), head);
+  assert.equal(await runGit('pod', remote, ['rev-parse', 'main']), head);
+});
+
+test('a push that adds a dependency succeeds and lists it', async () => {
+  const { git } = await withManifest({ dependencies: { left: '1.0.0' } }, { dependencies: { left: '1.0.0' }, devDependencies: { right: '^3.1.0' } });
+  const result = await pushBranch(git, 'feat: add right');
+  assert.notEqual(result.isError, true);
+  assert.match((result.output?.[0] as { text: string }).text, /Added dependencies: right@\^3\.1\.0/);
+});
+
+test('a package.json added on the feature branch counts every package as added', async () => {
+  const { git } = await withManifest(undefined, { dependencies: { a: '1.0.0', b: '2.0.0' } });
+  const result = await pushBranch(git, 'feat: manifest');
+  assert.notEqual(result.isError, true);
+  assert.match((result.output?.[0] as { text: string }).text, /Added dependencies: a@1\.0\.0, b@2\.0\.0/);
+});
+
 test('a failing push does not end the run', async () => {
   const { git } = await workingCopy();
   await git(['remote', 'set-url', 'origin', '/nonexistent/remote.git']);

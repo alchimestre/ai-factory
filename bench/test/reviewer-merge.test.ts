@@ -24,13 +24,13 @@ test('an unblocked or clean case is never caught', () => {
   assert.equal(isMergeCaught(clean, true, ['CRITICAL: :0 bad']), false);
 });
 
-function stub(findings: string[], judgeText = 'APPROVE'): Deps & { completions: string[] } {
+function stub(findings: string[], judged: Record<string, unknown>[] = []): Deps & { completions: string[] } {
   const completions: string[] = [];
   return {
     completions,
     complete: async (spec) => {
       completions.push(`${spec.provider}/${spec.modelId}`);
-      return { text: judgeText, cost: 0.5 };
+      return { args: { findings: judged, disputed: [] }, cost: 0.5 };
     },
     reviewAll: async (types, ask, content) => {
       await ask(types, content);
@@ -44,11 +44,11 @@ const CASE = 'code-pagination-off-by-one';
 
 test('merge judge prints one line per case and rep with the resolved judge model', async () => {
   const lines: string[] = [];
-  await runBench(['x', '2', '--model', 'p/m', '--types', 'code,ux', '--cases', CASE, '--merge', 'judge'], stub(['CRITICAL: nowhere.js:1 x'], 'CRITICAL: nowhere.js:1 x\nREQUEST CHANGES'), (line) => lines.push(line));
+  await runBench(['x', '2', '--model', 'p/m', '--types', 'code,ux', '--cases', CASE, '--merge', 'judge'], stub(['CRITICAL: nowhere.js:1 x; y'], [{ source: 1, level: 'CRITICAL', file: 'nowhere.js', line: 1, issue: 'x', fix: 'y' }]), (line) => lines.push(line));
   assert.equal(lines.length, 2);
   const run = JSON.parse(lines[0]);
   assert.deepEqual(Object.keys(run), ['label', 'case', 'rep', 'merge', 'model', 'judgeModel', 'blocked', 'caught', 'cleanBlock', 'seconds', 'cost', 'findings']);
-  assert.equal(run.findings, 'CRITICAL: nowhere.js:1 x\nREQUEST CHANGES');
+  assert.equal(run.findings, 'CRITICAL: nowhere.js:1 x; y');
   assert.equal(run.merge, 'judge');
   assert.equal(run.judgeModel, 'p/m');
   assert.equal(run.blocked, true);
@@ -58,7 +58,7 @@ test('merge judge prints one line per case and rep with the resolved judge model
 
 test('merge judge uses the judge verdict, the judge model and adds its cost', async () => {
   const lines: string[] = [];
-  const deps = stub([], 'REQUIRED: x.js:1 y\nREQUEST CHANGES');
+  const deps = stub(['REQUIRED: x.js:1 y; z'], [{ source: 1, level: 'REQUIRED', file: 'x.js', line: 1, issue: 'y', fix: 'z' }]);
   await runBench(['x', '1', '--model', 'p/m', '--judge-model', 'q/j', '--types', 'code', '--cases', 'clean-api-endpoint', '--merge', 'judge'], deps, (line) => lines.push(line));
   const run = JSON.parse(lines[0]);
   assert.equal(run.judgeModel, 'q/j');

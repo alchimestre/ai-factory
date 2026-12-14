@@ -5,17 +5,17 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parseArgs, parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { REVIEW_NAMES } from '../agent/brief.ts';
-import { instructionsFor, judgeReviews, reviewAll, type ReviewType } from '../agent/reviewer.ts';
+import { instructionsFor, JUDGE_TOOL, judgeReviews, REVIEW_TOOL, reviewAll, type ReviewType } from '../agent/reviewer.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from '../agent/model.ts';
 import { usageOf } from '../agent/telemetry.ts';
 import type { Models } from '@earendil-works/pi-ai';
 
 export type Expected = { type: ReviewType | null; file: string; lines: number[]; defect: string };
 export type TypeVerdict = { approved: boolean; findings: string[] };
-export type Completion = { text: string; cost: number } | { error: string; cost: number };
+export type Completion = { args: Record<string, unknown>; cost: number } | { error: string; cost: number };
 export type Deps = {
   reviewAll: typeof reviewAll;
-  complete: (spec: ModelSpec, instructions: string, content: string) => Promise<Completion>;
+  complete: (spec: ModelSpec, instructions: string, content: string, tool: typeof REVIEW_TOOL | typeof JUDGE_TOOL) => Promise<Completion>;
 };
 
 export const CASE_DIR = fileURLToPath(new URL('review-cases/', import.meta.url));
@@ -122,9 +122,9 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
       calls.push(call);
       const callStarted = Date.now();
       try {
-        const answer = await deps.complete(spec, instructionsFor(group, prompts, rules), text);
+        const answer = await deps.complete(spec, instructionsFor(group, prompts, rules), text, REVIEW_TOOL);
         call.cost = answer.cost;
-        return 'error' in answer ? { error: answer.error } : { text: answer.text };
+        return 'error' in answer ? { error: answer.error } : { args: answer.args };
       } finally {
         call.seconds = (Date.now() - callStarted) / 1000;
       }
@@ -144,9 +144,9 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
     }
     if (merge) {
       const judged = await judgeReviews(async (judgeContent) => {
-        const answer = await deps.complete(judgeSpec, judgePrompt, judgeContent);
+        const answer = await deps.complete(judgeSpec, judgePrompt, judgeContent, JUDGE_TOOL);
         judgeCost += answer.cost;
-        return 'error' in answer ? { error: answer.error } : { text: answer.text };
+        return 'error' in answer ? { error: answer.error } : { args: answer.args };
       }, content, review.reviews);
       const mergeSeconds = (Date.now() - started) / 1000;
       const cost = callCost + judgeCost;
@@ -185,16 +185,16 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
 }
 
 let models: Models | undefined;
-async function complete(spec: ModelSpec, instructions: string, content: string): Promise<Completion> {
+async function complete(spec: ModelSpec, instructions: string, content: string, tool: typeof REVIEW_TOOL | typeof JUDGE_TOOL): Promise<Completion> {
   models ??= factoryModels();
   const model = models.getModel(spec.provider, spec.modelId);
   if (!model) throw new Error(`no model ${spec.provider}/${spec.modelId}`);
   const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
-  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: Date.now() }] }, { reasoning });
-  const text = answer.content.filter((block) => block.type === 'text').map((block) => block.text).join('');
+  const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [{ role: 'user', content, timestamp: Date.now() }], tools: [{ name: tool.name, description: tool.description, parameters: tool.parameters }] }, { reasoning });
   const cost = usageOf(answer.usage).cost;
-  if (answer.stopReason === 'error' || !text) return { error: answer.errorMessage ?? answer.stopReason, cost };
-  return { text, cost };
+  const call = answer.content.find((block) => block.type === 'toolCall' && block.name === tool.name);
+  if (call && call.type === 'toolCall') return { args: call.arguments, cost };
+  return { error: answer.stopReason === 'error' ? answer.errorMessage ?? answer.stopReason : `no ${tool.name} call`, cost };
 }
 
 if (import.meta.main) {

@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { askModel } from './advisor.ts';
+import { defineTool } from '@earendil-works/pi-durable';
+import { arr, obj, opt, str } from '@earendil-works/pi-schema';
+import { askForCall } from './advisor.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
 import type { Models } from '@earendil-works/pi-ai';
@@ -17,14 +19,63 @@ const MAX_DIFF_CHARS = 120_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 type ReviewRequest = { feature: string; brief: string; sha: string; types: unknown; evidence?: unknown };
-type TypeReview = { type: ReviewType; approved: boolean; findings: string[] };
+export type TypeReview = { type: ReviewType; approved: boolean; findings: string[] };
 export const REVIEW_MERGES = ['advisory', 'judge'] as const;
 export type ReviewMerge = typeof REVIEW_MERGES[number];
 export type Judged = { approved: boolean; findings: string; unsure?: true; disputed?: string[] };
 export type Review = { approved: boolean; findings: string[]; reviews: TypeReview[]; judged?: Judged } | { error: string; judged?: Judged };
-type AskJudge = (content: string) => Promise<{ text: string } | { error: string }>;
+type Answer = { args: Record<string, unknown> } | { error: string };
+type AskJudge = (content: string) => Promise<Answer>;
 // One model call: the types it answers together and the content to review; evidence only for ui and ux.
-type Ask = (types: ReviewType[], content: string, evidence?: Evidence) => Promise<{ text: string } | { error: string }>;
+type Ask = (types: ReviewType[], content: string, evidence?: Evidence) => Promise<Answer>;
+type Level = typeof LEVELS[number];
+type Finding = { level: Level; file: string; line: number; issue: string; fix: string; briefQuote?: string };
+
+const LEVELS = ['CRITICAL', 'REQUIRED', 'OPTIONAL', 'NIT'] as const;
+const MAX_FINDINGS = 10;
+
+// The schema helpers have no integer, enum or nullable: these are plain JSON-schema fragments typed as the string helper's result.
+type Schema = ReturnType<typeof str>;
+const raw = (schema: Record<string, unknown>) => schema as unknown as Schema;
+const levelSchema = raw({ type: 'string', enum: [...LEVELS], description: 'CRITICAL, REQUIRED, OPTIONAL or NIT' });
+const lineSchema = raw({ type: 'integer', description: 'Line number in the new version of the file' });
+const RECEIPT = { output: [{ type: 'text' as const, text: 'recorded' }], isError: false };
+
+export const REVIEW_TOOL = defineTool({
+  name: 'submit_review',
+  description: `Submit your review. Call it exactly once. Give one entry in reviews per review type you were asked for, with at most ${MAX_FINDINGS} findings each.`,
+  parameters: obj({
+    reviews: arr(obj({
+      type: raw({ type: 'string', enum: [...REVIEW_NAMES], description: 'The review type' }),
+      findings: arr(obj({
+        level: levelSchema,
+        file: str({ description: 'Path of the file' }),
+        line: lineSchema,
+        issue: str({ description: 'What is wrong' }),
+        fix: str({ description: 'What to change' }),
+        briefQuote: opt(str({ description: 'Exact words from the brief that the diff breaks' })),
+      })),
+    })),
+  }),
+  execute: async () => RECEIPT,
+});
+
+export const JUDGE_TOOL = defineTool({
+  name: 'submit_judgement',
+  description: 'Submit your judgement. Call it exactly once. findings is the merged list; disputed holds the 0-based positions in findings of CRITICAL findings you cannot settle.',
+  parameters: obj({
+    findings: arr(obj({
+      source: raw({ type: ['integer', 'null'], description: 'Number of the reviewer finding this keeps, or null for a new finding' }),
+      level: levelSchema,
+      file: str({ description: 'Path of the file' }),
+      line: lineSchema,
+      issue: str({ description: 'What is wrong' }),
+      fix: str({ description: 'What to change' }),
+    })),
+    disputed: arr(raw({ type: 'integer' })),
+  }),
+  execute: async () => RECEIPT,
+});
 type Setup = { models: Models; spec: ModelSpec; judgeSpec: ModelSpec; prompts: Record<ReviewType, string>; rules: string; merge: ReviewMerge; judgePrompt: string };
 
 const podName = process.env.POD_NAME ?? '';
@@ -60,41 +111,114 @@ function fenced(label: string, text: string): string {
   return `${fence}${label}\n${text}\n${fence}`;
 }
 
-// One extra model call: the judge sees the brief, the diff and every type's findings, each type in its own fenced block. Only a closing APPROVE approves;
-// a failed call or an answer with no verdict does not, and the reason is returned as `error` for the log.
-export async function judgeReviews(askJudge: AskJudge, content: string, reviews: TypeReview[]): Promise<Judged & { error?: string }> {
-  const findings = reviews.map((review) => `## ${review.type}\n${fenced(review.type, review.findings.join('\n') || 'no findings')}`).join('\n\n');
-  const answer = await askJudge(`${content}\n\nFINDINGS:\n${findings}`).catch((error: unknown) => ({ error: String(error) }));
-  if ('error' in answer) return { approved: false, findings: `REQUEST CHANGES: the review judge failed: ${answer.error}`, error: answer.error };
-  const text = answer.text.trim();
-  const verdict = text.split('\n').at(-1)?.replace(/[*_`#\s]/g, '').toUpperCase();
-  if (verdict === 'APPROVE') return { approved: true, findings: text };
-  if (verdict === 'REQUESTCHANGES') return { approved: false, findings: text };
-  if (verdict === 'UNSURE') {
-    const disputed = disputedLines(text);
-    if (disputed.length) return { approved: false, unsure: true, disputed, findings: text };
-    const missing = 'the review judge answered UNSURE without findings under "## Disputed"';
-    return { approved: false, findings: `${text}\n\nREQUEST CHANGES: ${missing}`, error: missing };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// One submitted finding, or undefined when it is not an object with an issue. An unknown level counts as REQUIRED, the safe side.
+function findingOf(value: unknown): Finding | undefined {
+  if (!isRecord(value) || typeof value.issue !== 'string') return undefined;
+  const level = LEVELS.find((candidate) => candidate === value.level) ?? 'REQUIRED';
+  const line = typeof value.line === 'number' && Number.isInteger(value.line) ? value.line : 0;
+  const briefQuote = typeof value.briefQuote === 'string' ? value.briefQuote : undefined;
+  return { level, file: typeof value.file === 'string' ? value.file : '', line, issue: value.issue, fix: typeof value.fix === 'string' ? value.fix : '', briefQuote };
+}
+
+function render(finding: Finding): string {
+  return `${finding.level}: ${finding.file}:${finding.line} ${finding.issue}; ${finding.fix}`;
+}
+
+const blocks = (finding: Finding) => finding.level === 'CRITICAL' || finding.level === 'REQUIRED';
+
+// Most severe first; equal levels keep their order.
+function bySeverity<T extends { level: Level }>(items: T[]): T[] {
+  return [...items].sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
+}
+
+const REJECTED_BY = (reason: string) => `REQUIRED: ${reason}`;
+
+// The new-side line ranges of every file in a unified diff, one range per hunk.
+export function newSideRanges(diff: string): Map<string, [number, number][]> {
+  const ranges = new Map<string, [number, number][]>();
+  let file: string | undefined;
+  let oldLeft = 0;
+  let newLeft = 0;
+  for (const line of diff.split('\n')) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('-')) oldLeft--;
+      else if (line.startsWith('+')) newLeft--;
+      else if (!line.startsWith('\\')) { oldLeft--; newLeft--; }
+      continue;
+    }
+    if (line.startsWith('+++ ')) {
+      const path = line.slice(4).split('\t')[0];
+      file = path === '/dev/null' ? undefined : path.replace(/^b\//, '');
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+    newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+    const start = Number(hunk[2]);
+    if (file && newLeft > 0) ranges.set(file, [...(ranges.get(file) ?? []), [start, start + newLeft - 1]]);
   }
-  const error = 'the review judge answer ends with neither APPROVE nor REQUEST CHANGES';
-  return { approved: false, findings: `${text}\n\nREQUEST CHANGES: ${error}`, error };
+  return ranges;
 }
 
-// The non-empty lines under the `## Disputed` heading, up to the next heading or the closing verdict line.
-function disputedLines(text: string): string[] {
-  const lines = text.split('\n').slice(0, -1);
-  const start = lines.findIndex((line) => /^\s*#{1,6}\s*\**\s*disputed\s*\**\s*:?\s*$/i.test(line));
-  if (start < 0) return [];
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((line) => /^\s*#{1,6}\s/.test(line));
-  return (end < 0 ? rest : rest.slice(0, end)).map((line) => line.trim()).filter(Boolean);
+// The request content is `BRIEF:\n<brief>\n\nDIFF:\n<diff>`; without that marker there is no diff and every finding is off it.
+function splitContent(content: string): { brief: string; diff: string } {
+  const marker = '\n\nDIFF:\n';
+  const at = content.indexOf(marker);
+  return at < 0 ? { brief: content, diff: '' } : { brief: content.slice(0, at), diff: content.slice(at + marker.length) };
 }
 
-// The instructions for one call: the prompts of its types, then the shared rules once; several types also get the sectioned reply format.
+// What one type answered, as code reads it: a blocking finding off the diff's new side, or quoting words the brief does not hold, drops to OPTIONAL.
+function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: string, ranges: Map<string, [number, number][]>): TypeReview {
+  const submitted = Array.isArray(entry.findings) ? entry.findings : [];
+  const findings = submitted.map(findingOf).filter((finding): finding is Finding => finding !== undefined).map((finding) => {
+    if (!blocks(finding)) return finding;
+    const file = finding.file.replace(/^\.\//, '');
+    const onDiff = (ranges.get(file) ?? []).some(([from, to]) => finding.line >= from && finding.line <= to);
+    const quoted = finding.briefQuote === undefined || brief.includes(finding.briefQuote);
+    return onDiff && quoted ? finding : { ...finding, level: 'OPTIONAL' as const };
+  });
+  const kept = bySeverity(findings).slice(0, MAX_FINDINGS);
+  return { type, approved: !kept.some(blocks), findings: kept.map(render) };
+}
+
+// One extra model call: the judge sees the brief, the diff and every type's findings, numbered, each type in its own fenced block.
+// Code reads the verdict from the judged findings. A failed call is returned as `error` for the log; a call that never came is a plain rejection.
+export async function judgeReviews(askJudge: AskJudge, content: string, reviews: TypeReview[]): Promise<Judged & { error?: string }> {
+  let count = 0;
+  const findings = reviews.map((review) => `## ${review.type}\n${fenced(review.type, review.findings.map((finding) => `${++count}. ${finding}`).join('\n') || 'no findings')}`).join('\n\n');
+  const answer = await askJudge(`${content}\n\nFINDINGS:\n${findings}`).catch((error: unknown) => ({ error: String(error) }));
+  if ('error' in answer) {
+    if (answer.error.startsWith('no ')) return { approved: false, findings: REJECTED_BY(`the review judge returned ${answer.error}`) };
+    return { approved: false, findings: REJECTED_BY(`the review judge failed: ${answer.error}`), error: answer.error };
+  }
+  const submitted = answer.args.findings;
+  if (!Array.isArray(submitted)) return { approved: false, findings: REJECTED_BY('the review judge call has no findings list') };
+  const kept: { index: number; level: Level; finding: Finding }[] = [];
+  submitted.forEach((value, index) => {
+    const finding = findingOf(value);
+    if (!finding) return;
+    const source = isRecord(value) ? value.source : null;
+    const sourced = typeof source === 'number' && Number.isInteger(source) && source >= 1 && source <= count;
+    if (sourced || finding.level === 'CRITICAL') kept.push({ index, level: finding.level, finding });
+  });
+  const sorted = bySeverity(kept);
+  const text = sorted.map(({ finding }) => render(finding)).join('\n') || 'no findings';
+  const marked = Array.isArray(answer.args.disputed) ? answer.args.disputed : [];
+  const disputed = sorted.filter(({ index, level }) => level === 'CRITICAL' && marked.includes(index)).map(({ finding }) => render(finding));
+  if (disputed.length) return { approved: false, unsure: true, disputed, findings: text };
+  return { approved: !kept.some(({ finding }) => blocks(finding)), findings: text };
+}
+
+// The instructions for one call: the prompts of its types, then the shared rules once; several types also get the one-entry-per-type note.
 export function instructionsFor(types: ReviewType[], prompts: Record<ReviewType, string>, rules: string): string {
   if (types.length === 1) return `${prompts[types[0]]}\n\n---\n\n${rules}`;
   const sections = types.map((type) => `# Review type: ${type}\n\n${prompts[type]}`).join('\n\n---\n\n');
-  return `${sections}\n\n---\n\n${rules}\n\n---\n\nYou are doing all of the review types above in one reply. Reply with one section per type, in this order: ${types.map((type) => `"## ${type}"`).join(', ')}. Start each section with its heading line "## <type>" alone on a line, apply only that type's instructions in it, and end each section with its own final line, APPROVE or REQUEST CHANGES.`;
+  return `${sections}\n\n---\n\n${rules}\n\n---\n\nYou are doing all of the review types above in one call. Give one entry in reviews per type (${types.join(', ')}), and apply only that type's instructions in its entry.`;
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, setup: Setup) {
@@ -109,9 +233,9 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   if (typeof evidence === 'string') return reply(response, HTTP_BAD_REQUEST, { error: evidence });
   const diff = await serialized(() => diffOf(repo, sha));
   const review = await reviewWith(wanted, setup,
-    (group, content, shown) => askModel(setup.models, setup.spec, instructionsFor(group, setup.prompts, setup.rules),
-      shown ? `${content}\n\n${violationsText(shown)}` : content, 'reviewer', feature, shown ? screenshotsOf(shown) : []),
-    (content) => askModel(setup.models, setup.judgeSpec, setup.judgePrompt, content, 'reviewer', feature, []),
+    (group, content, shown) => askForCall(setup.models, setup.spec, instructionsFor(group, setup.prompts, setup.rules),
+      shown ? `${content}\n\n${violationsText(shown)}` : content, REVIEW_TOOL, 'reviewer', feature, shown ? screenshotsOf(shown) : []),
+    (content) => askForCall(setup.models, setup.judgeSpec, setup.judgePrompt, content, JUDGE_TOOL, 'reviewer', feature, []),
     `BRIEF:\n${brief}\n\nDIFF:\n${diff}`, evidence, (error) => log('judge failed', { caller, feature, sha, error }));
   log('review', { caller, feature, sha, types: wanted, merge: setup.merge, ...('approved' in review ? { approved: review.approved, ...(review.judged && { judged: review.judged.approved }) } : review) });
   reply(response, HTTP_OK, review);
@@ -155,14 +279,19 @@ export async function reviewAll(types: ReviewType[], ask: Ask, content: string, 
     group,
     answer: await (shown ? ask(group, content, shown) : ask(group, content)).catch((error: unknown) => ({ error: String(error) })),
   })));
+  const { brief, diff } = splitContent(content);
+  const ranges = newSideRanges(diff);
   const byType = new Map<ReviewType, TypeReview>();
   for (const { group, answer } of answers) {
-    if ('error' in answer) return { error: `the review model did not answer: ${answer.error}` };
-    if (group.length === 1) {
-      const { approved, findings } = verdictOf(answer.text);
-      byType.set(group[0], { type: group[0], approved, findings: findings.split('\n').filter((line) => line.trim()) });
-    } else {
-      for (const review of sectionReviews(group, answer.text)) byType.set(review.type, review);
+    // A model that answered without the call is a rejection; a model that did not answer at all is a review that did not run.
+    if ('error' in answer && !answer.error.startsWith('no ')) return { error: `the review model did not answer: ${answer.error}` };
+    const reviews = 'args' in answer ? answer.args.reviews : undefined;
+    for (const type of group) {
+      if ('error' in answer) byType.set(type, { type, approved: false, findings: [REJECTED_BY(`reviewer returned ${answer.error}`)] });
+      else {
+        const entry = Array.isArray(reviews) ? reviews.find((item) => isRecord(item) && item.type === type) : undefined;
+        byType.set(type, entry ? reviewOf(type, entry, brief, ranges) : { type, approved: false, findings: [REJECTED_BY(`no review for type ${type}`)] });
+      }
     }
   }
   const reviews = types.map((type) => byType.get(type) as TypeReview);
@@ -171,41 +300,6 @@ export async function reviewAll(types: ReviewType[], ask: Ask, content: string, 
     findings: reviews.flatMap((review) => review.findings.map((finding) => `[${review.type}] ${finding}`)),
     reviews,
   };
-}
-
-// Splits a grouped reply on its `## <type>` headings. A type with no section, or whose section does not end in a verdict line, is not approved.
-export function sectionReviews(types: ReviewType[], text: string): TypeReview[] {
-  const sections = new Map<string, string[]>();
-  const repeated = new Set<string>();
-  let current: string[] | undefined;
-  for (const line of text.split('\n')) {
-    const heading = /^\s*#{1,6}\s*\**\s*(\w+)\s*\**\s*$/.exec(line)?.[1].toLowerCase();
-    if (heading && (REVIEW_NAMES as readonly string[]).includes(heading)) {
-      current = [];
-      if (sections.has(heading)) repeated.add(heading);
-      if ((types as string[]).includes(heading)) sections.set(heading, current);
-    } else current?.push(line);
-  }
-  return types.map((type) => {
-    if (repeated.has(type)) return { type, approved: false, findings: [`the review repeated its ${type} section`] };
-    const lines = sections.get(type)?.join('\n').trim().split('\n').filter((line) => line.trim());
-    if (!lines?.length) return { type, approved: false, findings: [`REQUEST CHANGES: the reply has no "## ${type}" section`] };
-    const verdict = lines.at(-1)?.replace(/[*_`#\s]/g, '').toUpperCase();
-    if (verdict === 'APPROVE') return { type, approved: true, findings: lines };
-    if (verdict === 'REQUESTCHANGES') return { type, approved: false, findings: lines };
-    return { type, approved: false, findings: [...lines, `REQUEST CHANGES: the "## ${type}" section has no APPROVE or REQUEST CHANGES line`] };
-  });
-}
-
-// The last non-empty line must be exactly APPROVE or REQUEST CHANGES; anything else, or an empty answer, is not approved.
-// The closing verdict line wins: a reviewer may raise a finding, then withdraw it, and still approve.
-export function verdictOf(text: string): { approved: boolean; findings: string } {
-  const findings = text.trim();
-  const verdict = findings.split('\n').at(-1)?.trim();
-  if (verdict === 'APPROVE') return { approved: true, findings };
-  if (verdict === 'REQUEST CHANGES') return { approved: false, findings };
-  const error = 'REQUEST CHANGES: the review does not end with exactly APPROVE or REQUEST CHANGES';
-  return { approved: false, findings: findings ? `${findings}\n\n${error}` : error };
 }
 
 // The diff from where the branch left integration, so earlier features' code is not reviewed again.

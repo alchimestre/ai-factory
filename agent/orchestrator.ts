@@ -1,8 +1,8 @@
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defineExtension, defineTool, hook, ToolTask, type HookApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { arr, obj, opt, str } from '@earendil-works/pi-schema';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 import { askAgent, FEATURE_PATTERN, INTEGRATION } from './coder.ts';
 import { agentOf, DATA_DIR, MAX_BODY_BYTES } from './service.ts';
 import { type Evidence, fitEvidence } from './evidence.ts';
@@ -88,6 +88,22 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     return mine;
   };
   const plans = { briefs, skeletons, designs, file: planFile };
+  // The latest result of every feature of each run, the order the features were delivered in, and the features deliver_feature delivered since deliver_plan returned.
+  const results = new Map<string, Map<string, FeatureResult>>();
+  const deliveryOrder = new Map<string, string[]>();
+  const redelivered = new Map<string, Set<string>>();
+  const resultsOf = (run: string) => {
+    let mine = results.get(run);
+    if (!mine) results.set(run, (mine = new Map()));
+    return mine;
+  };
+  const record = (run: string, feature: string, result: FeatureResult) => {
+    resultsOf(run).set(feature, result);
+    let order = deliveryOrder.get(run);
+    if (!order) deliveryOrder.set(run, (order = []));
+    if (result.delivered && !order.includes(feature)) order.push(feature);
+  };
+  const isFactoryFailure = (result: FeatureResult) => result.isError && !result.delivered;
   const reportSettled = (run: string, feature: string, result: FeatureResult) => {
     const passed = result.delivered && result.integrated;
     report('feature settled', { run, feature, passed, branch: result.branch, sha: result.sha, text: result.text.slice(0, MAX_SETTLED_TEXT_CHARS) });
@@ -105,6 +121,10 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     execute: async ({ feature }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return outcome(`feature must match ${FEATURE_PATTERN.source}`, true);
       const run = String(api.conversationId);
+      const earlier = results.get(run)?.get(feature);
+      if (earlier && !isFactoryFailure(earlier)) {
+        return outcome(`deliver_feature refused ${feature}: its outcome is not a factory failure, so it stays as it is. Its outcome: ${earlier.text}`, true);
+      }
       if (!briefs.has(run)) {
         const text = await readFile(planFile(run), 'utf8').catch(() => undefined);
         const reloaded = text === undefined ? undefined : parsePlan(text);
@@ -120,6 +140,12 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       if ('error' in stored) return outcome(stored.error, true);
       const result = await deliverOne(run, String(api.taskId), feature, stored.brief);
       reportSettled(run, feature, result);
+      record(run, feature, result);
+      if (result.delivered) {
+        const mine = redelivered.get(run) ?? new Set<string>();
+        mine.add(feature);
+        redelivered.set(run, mine);
+      }
       return outcome(result.text, result.isError);
     },
   });
@@ -137,10 +163,10 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       if (!specification) return outcome('No specification found: the conversation has no user message to read it from.', true);
       const run = String(api.conversationId);
       const taskId = String(api.taskId);
-      briefs.delete(run);
-      skeletons.delete(run);
-      designs.delete(run);
-      await rm(planFile(run), { force: true });
+      if (briefs.has(run)) return outcome('deliver_plan already ran in this run; call deliver_feature for a feature whose outcome says the factory failed', true);
+      results.delete(run);
+      deliveryOrder.delete(run);
+      redelivered.delete(run);
       try {
         const request = `${specification}\n\nPlan id: ${run}`;
         const text = await deliverPlan({
@@ -154,9 +180,13 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
           store: (plan) => storePlan(plans, run, plan),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
-          settled: (feature, result) => reportSettled(run, feature, result),
+          settled: (feature, result) => {
+            reportSettled(run, feature, result);
+            record(run, feature, result);
+          },
         });
-        return outcome(text);
+        const failed = [...resultsOf(run).values()].some(isFactoryFailure);
+        return failed ? outcome(text) : { ...outcome(text), control: { terminate: true } };
       } catch (error) {
         report('planning failed', { error: String(error) });
         return outcome(`The planner failed: ${error}`, true);
@@ -167,24 +197,26 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
   });
   const integrate = defineTool({
     name: 'integrate_features',
-    description: 'Merge delivered features into the integration branch one at a time, in the order given. A merge that '
+    description: 'Call once, after deliver_feature delivered a feature whose outcome said the factory failed. Merges every delivered feature of the run into the integration branch one at a time, in delivery order. A merge that '
       + 'changes the delivered code is built and tested before integration moves; a feature that conflicts or breaks the '
       + 'build is reported and left out. Then the judge checks every integrated feature, each on a fresh build. Takes minutes.',
-    parameters: obj({
-      features: arr(obj({
-        feature: str({ description: 'Feature name' }),
-        branch: str({ description: 'Branch from the delivery outcome, agents/<pod>/<feature>' }),
-        sha: str({ description: 'Full 40-character SHA from the delivery outcome' }),
-      })),
-    }),
+    parameters: obj({}),
     replay: 'safe',
-    execute: async ({ features }, api) => {
+    execute: async (_args, api) => {
+      const run = String(api.conversationId);
+      const end = (result: ToolExecutionResult): ToolExecutionResult => ({ ...result, control: { terminate: true } });
+      if (!redelivered.get(run)?.size) return end(outcome('integrate_features refused: deliver_feature has delivered no feature since deliver_plan returned, and deliver_plan already integrated its features. Report from the deliver_plan result.', true));
+      const features: Delivered[] = [];
+      for (const feature of deliveryOrder.get(run) ?? []) {
+        const result = results.get(run)?.get(feature);
+        if (result?.delivered && result.branch && result.sha) features.push({ feature, branch: result.branch, sha: result.sha });
+      }
       const factory = new Factory(peers, `${api.taskId}-integration`, report);
       try {
-        return outcome(await runFinalIntegration(features, { factory, reviews: reviewsOf(String(api.conversationId)), reviewWaitMs }));
+        return end(outcome(await runFinalIntegration(features, { factory, reviews: reviewsOf(run), reviewWaitMs })));
       } catch (error) {
         report('integration failed', { error: String(error) });
-        return outcome(`The factory failed, not the code: ${error}`, true);
+        return end(outcome(`The factory failed, not the code: ${error}`, true));
       }
     },
   });

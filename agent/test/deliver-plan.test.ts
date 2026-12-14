@@ -214,5 +214,5 @@ test('the result lists branches, assumptions and too-large entries, and the fini
   assert.deepEqual(stored, [alpha + beta + tail]);
   assert.match(text, new RegExp(`^alpha: agents/coder-0/alpha ${'a'.repeat(40)}$`, 'm'));
   assert.match(text, /Assumptions:\n- one\n/);
-  assert.match(text, /Too large:\n- big: and$/);
+  assert.match(text, /Too large:\n- big: and\n\nReport:\n/);
 });

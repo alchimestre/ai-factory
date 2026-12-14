@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { askForCall } from '../advisor.ts';
 import { REVIEW_NAMES } from '../brief.ts';
-import { instructionsFor, parseTypes, reviewAll, sectionReviews, verdictOf, type ReviewType } from '../reviewer.ts';
+import { instructionsFor, newSideRanges, parseTypes, REVIEW_TOOL, reviewAll, type ReviewType } from '../reviewer.ts';
 
-// Answers each single-type call from `texts`; a grouped call is not expected here.
-const answering = (texts: Record<string, string>) => async (types: string[]) => ({ text: texts[types[0]] ?? 'APPROVE' });
+const DIFF = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +10,3 @@\n x\n+y\n z\n';
+const CONTENT = `BRIEF:\nThe API must answer 404.\n\nDIFF:\n${DIFF}`;
+const finding = (extra: Record<string, unknown> = {}) => ({ level: 'CRITICAL', file: 'a.ts', line: 11, issue: 'bad', fix: 'fix it', ...extra });
+const answering = (reviews: unknown[]) => async () => ({ args: { reviews } });
 
 test('a missing types list is refused by parseTypes only when it is not a non-empty list of known names', () => {
   assert.deepEqual(parseTypes(['code', 'safety']), ['code', 'safety']);
@@ -14,25 +17,98 @@ test('a missing types list is refused by parseTypes only when it is not a non-em
   assert.equal(typeof parseTypes('code'), 'string');
 });
 
-test('a code review prefixes its findings with the type and reports one review', async () => {
-  const review = await reviewAll(['code'], answering({ code: 'NIT: a.ts:1 name.\nAPPROVE' }), 'x');
-  assert.deepEqual(review, { approved: true, findings: ['[code] NIT: a.ts:1 name.', '[code] APPROVE'], reviews: [{ type: 'code', approved: true, findings: ['NIT: a.ts:1 name.', 'APPROVE'] }] });
+test('a finding on the diff keeps its level and is rendered as LEVEL: file:line issue; fix', async () => {
+  const review = await reviewAll(['code'], answering([{ type: 'code', findings: [finding()] }]), CONTENT);
+  assert.deepEqual(review, { approved: false, findings: ['[code] CRITICAL: a.ts:11 bad; fix it'], reviews: [{ type: 'code', approved: false, findings: ['CRITICAL: a.ts:11 bad; fix it'] }] });
 });
 
-test('two types give two reviews in order, and one REQUEST CHANGES blocks the whole', async () => {
-  const grouped = async () => ({ text: '## code\nAPPROVE\n\n## safety\nCRITICAL: a.ts:1 injection.\nREQUEST CHANGES' });
-  const review = await reviewAll(['code', 'safety'], grouped, 'x');
+test('findings are sorted most severe first', async () => {
+  const review = await reviewAll(['code'], answering([{ type: 'code', findings: [finding({ level: 'NIT' }), finding({ level: 'OPTIONAL' }), finding({ level: 'REQUIRED' }), finding()] }]), CONTENT);
+  assert.ok('reviews' in review);
+  assert.deepEqual(review.reviews[0].findings.map((line) => line.split(':')[0]), ['CRITICAL', 'REQUIRED', 'OPTIONAL', 'NIT']);
+});
+
+test('an answer with only text, even APPROVE, is not approved', async () => {
+  const review = await reviewAll(['code'], async () => ({ text: 'APPROVE' }) as never, CONTENT);
+  assert.ok('reviews' in review);
+  assert.equal(review.approved, false);
+  assert.match(review.findings.join('\n'), /no review for type code/);
+});
+
+test('no submit_review call gives a rejection that names the reason', async () => {
+  const review = await reviewAll(['code'], async () => ({ error: 'no submit_review call' }), CONTENT);
+  assert.ok('reviews' in review);
+  assert.equal(review.approved, false);
+  assert.match(review.findings.join('\n'), /reviewer returned no submit_review call/);
+});
+
+test('a CRITICAL finding outside the diff new side becomes OPTIONAL and the review is approved', async () => {
+  for (const place of [{ file: 'a.ts', line: 9 }, { file: 'a.ts', line: 13 }, { file: 'other.ts', line: 11 }]) {
+    const review = await reviewAll(['code'], answering([{ type: 'code', findings: [finding(place)] }]), CONTENT);
+    assert.ok('reviews' in review);
+    assert.equal(review.approved, true);
+    assert.match(review.reviews[0].findings[0], /^OPTIONAL: /);
+  }
+});
+
+test('a REQUIRED finding whose briefQuote is not in the brief does not block, one whose quote is there does', async () => {
+  const invented = await reviewAll(['code'], answering([{ type: 'code', findings: [finding({ level: 'REQUIRED', briefQuote: 'must answer 500' })] }]), CONTENT);
+  assert.equal('approved' in invented && invented.approved, true);
+  const quoted = await reviewAll(['code'], answering([{ type: 'code', findings: [finding({ level: 'REQUIRED', briefQuote: 'must answer 404' })] }]), CONTENT);
+  assert.equal('approved' in quoted && quoted.approved, false);
+});
+
+test('at most ten findings per type are kept, the most severe first', async () => {
+  const many = [...Array.from({ length: 12 }, () => finding({ level: 'NIT' })), finding()];
+  const review = await reviewAll(['code'], answering([{ type: 'code', findings: many }]), CONTENT);
+  assert.ok('reviews' in review);
+  assert.equal(review.reviews[0].findings.length, 10);
+  assert.match(review.reviews[0].findings[0], /^CRITICAL/);
+});
+
+test('a grouped call gives one review per type, and a type with no entry is not approved', async () => {
+  const calls: string[][] = [];
+  const ask = async (types: string[]) => (calls.push(types), { args: { reviews: [{ type: 'code', findings: [] }] } });
+  const review = await reviewAll(['code', 'safety'], ask, CONTENT);
+  assert.deepEqual(calls, [['code', 'safety']]);
   assert.ok('reviews' in review);
   assert.deepEqual(review.reviews.map((item) => [item.type, item.approved]), [['code', true], ['safety', false]]);
+  assert.match(review.findings.join('\n'), /\[safety\] REQUIRED: no review for type safety/);
   assert.equal(review.approved, false);
-  assert.ok(review.findings.includes('[safety] CRITICAL: a.ts:1 injection.'));
 });
 
-test('a model that throws or answers with an error gives an error', async () => {
-  const thrown = await reviewAll(['code', 'ux'], async (types) => { if (types[0] === 'ux') throw new Error('boom'); return { text: 'APPROVE' }; }, 'x');
+test('a model that throws or fails to answer gives an error', async () => {
+  const thrown = await reviewAll(['code', 'ux'], async (types) => { if (types[0] === 'ux') throw new Error('boom'); return { args: { reviews: [] } }; }, CONTENT);
   assert.ok('error' in thrown);
-  const failed = await reviewAll(['code'], async () => ({ error: 'down' }), 'x');
+  const failed = await reviewAll(['code'], async () => ({ error: 'down' }), CONTENT);
   assert.ok('error' in failed);
+});
+
+test('newSideRanges lists the new-side range of each hunk by file and skips deleted files', () => {
+  const diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-x\n+++ not a header\n z\n@@ -9 +9,0 @@\n-gone\ndiff --git a/d b/d\n--- a/d\n+++ /dev/null\n@@ -1 +0,0 @@\n-d\n';
+  assert.deepEqual([...newSideRanges(diff)], [['a', [[1, 2]]]]);
+});
+
+test('askForCall returns the arguments of the first call to the tool and sends only that tool', async () => {
+  let sent: { tools?: { name: string }[] } = {};
+  const models = {
+    getModel: () => ({}),
+    completeSimple: async (_model: unknown, context: typeof sent) => {
+      sent = context;
+      return { stopReason: 'toolUse', content: [{ type: 'text', text: 'hi' }, { type: 'toolCall', id: '1', name: 'other', arguments: { no: 1 } }, { type: 'toolCall', id: '2', name: 'submit_review', arguments: { reviews: [] } }] };
+    },
+  } as never;
+  const spec = { provider: 'p', modelId: 'm', thinkingLevel: 'off' } as never;
+  assert.deepEqual(await askForCall(models, spec, 'sys', 'x', REVIEW_TOOL, 'reviewer'), { args: { reviews: [] } });
+  assert.deepEqual(sent.tools?.map((tool) => tool.name), ['submit_review']);
+});
+
+test('askForCall returns an error when the answer has no such call or the model throws', async () => {
+  const spec = { provider: 'p', modelId: 'm', thinkingLevel: 'off' } as never;
+  const texting = { getModel: () => ({}), completeSimple: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: 'APPROVE' }] }) } as never;
+  assert.ok('error' in await askForCall(texting, spec, 's', 'x', REVIEW_TOOL, 'reviewer'));
+  const throwing = { getModel: () => ({}), completeSimple: async () => { throw new Error('boom'); } } as never;
+  assert.match((await askForCall(throwing, spec, 's', 'x', REVIEW_TOOL, 'reviewer') as { error: string }).error, /boom/);
 });
 
 test('every call holds the shared rules exactly once and each type keeps its own rules', () => {
@@ -44,38 +120,8 @@ test('every call holds the shared rules exactly once and each type keeps its own
     const text = instructionsFor(types, prompts, rules);
     assert.equal(count(text), 1, types.join());
     assert.match(text, /Severity/);
+    assert.match(text, /submit_review/);
   }
   assert.match(instructionsFor(['code'], prompts, rules), /it names the brief requirement the diff breaks/);
   assert.match(instructionsFor(['safety'], prompts, rules), /a hole a concrete input shows blocks even when the brief says nothing about it/);
-});
-
-test('the closing verdict line decides, even after a withdrawn finding', () => {
-  assert.equal(verdictOf('REQUIRED: server.js:9 no limit. On reflection this is not a blocking defect.\n\nAPPROVE  \n\n').approved, true);
-  assert.equal(verdictOf('OPTIONAL: server.js:1 naming.\nREQUEST CHANGES').approved, false);
-});
-
-test('a single-type answer whose last line is not exactly APPROVE or REQUEST CHANGES is not approved', () => {
-  for (const last of ['REQUEST CHANGES.', 'Approve', 'APPROVE!', 'LGTM', '**APPROVE**']) assert.equal(verdictOf(`NIT: a.ts:1 name.\n${last}`).approved, false, last);
-  assert.equal(verdictOf('REQUEST CHANGES\n\n').approved, false);
-});
-
-test('an empty or whitespace-only single-type answer is not approved', () => {
-  assert.equal(verdictOf('').approved, false);
-  assert.equal(verdictOf(' \n\t\n').approved, false);
-});
-
-test('a grouped answer repeating a section rejects that type only', () => {
-  const text = '## code\nAPPROVE\n## safety\nAPPROVE\n## code\nAPPROVE';
-  assert.deepEqual(sectionReviews(['code', 'safety'], text), [
-    { type: 'code', approved: false, findings: ['the review repeated its code section'] },
-    { type: 'safety', approved: true, findings: ['APPROVE'] },
-  ]);
-});
-
-test('a review blocks on a CRITICAL or REQUIRED finding and approves with only OPTIONAL or NIT ones', () => {
-  assert.deepEqual(verdictOf('REQUIRED: test/a.test.js:3 asserts nothing.\nNIT: x\nREQUEST CHANGES'), { approved: false, findings: 'REQUIRED: test/a.test.js:3 asserts nothing.\nNIT: x\nREQUEST CHANGES' });
-  assert.equal(verdictOf('  CRITICAL: server.js:9 no body limit.').approved, false);
-  assert.equal(verdictOf('1. **Required:** server.js:9 no body limit.').approved, false);
-  assert.equal(verdictOf('- CRITICAL: server.js:9 no body limit.').approved, false);
-  assert.equal(verdictOf('OPTIONAL: server.js:1 the REQUIRED: header check could be shared.\nAPPROVE').approved, true);
 });

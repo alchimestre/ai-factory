@@ -1,0 +1,21 @@
+#!/bin/sh
+# Blocks a commit whose staged architecture.svg does not render.
+# Enable once per clone: git config core.hooksPath .githooks
+
+if ! git diff --cached --name-only --diff-filter=ACMR | grep -qx 'architecture.svg'; then
+  exit 0
+fi
+
+if ! command -v rsvg-convert >/dev/null 2>&1; then
+  echo "rsvg-convert not found: install librsvg (e.g. \`apt install librsvg2-bin\` or \`brew install librsvg\`)" >&2
+  exit 1
+fi
+
+tmp=$(mktemp) || exit 1
+trap 'rm -f "$tmp"' EXIT
+
+if ! git show :architecture.svg | rsvg-convert -o "$tmp" >&2; then
+  echo "architecture.svg does not render: fix it before committing" >&2
+  exit 1
+fi
+exit 0

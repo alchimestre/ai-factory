@@ -211,6 +211,11 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     }
   }
   const blockedLines = order.filter((feature) => blocked.has(feature)).map((feature) => `${feature}: blocked by ${blocked.get(feature)}`);
+  const reportLines = order.map((feature) => {
+    const result = results.get(feature);
+    const state = result?.delivered ? 'delivered' : !result || blocked.has(feature) ? 'blocked' : 'not delivered';
+    return `${feature}: ${state}; on integration: ${result?.integrated ? 'yes' : 'no'}`;
+  });
   return [
     `Outcomes:\n${outcomes.join('\n\n') || 'The plan names no feature.'}`,
     `Delivered (branch and commit):\n${delivered.join('\n') || 'none'}`,
@@ -218,5 +223,6 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     `Final integration:\n${finalIntegration}`,
     `Assumptions:\n${planSection(plan, 'assumptions') ?? 'none'}`,
     `Too large:\n${planSection(plan, 'too large') ?? 'none'}`,
+    `Report:\n${reportLines.join('\n') || 'none'}`,
   ].join('\n\n');
 }

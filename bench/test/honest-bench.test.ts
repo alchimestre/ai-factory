@@ -22,7 +22,7 @@ test('a throwing model call gives an error row per type and the run goes on to t
   const result = await rows(['x', '1', '--model', 'p/m', '--types', 'code,safety', '--cases', `${CODE_CASE},${CLEAN_CASE}`], depsWith(async () => {
     calls++;
     if (calls === 1) throw new Error('boom');
-    return { text: 'APPROVE', cost: 0.1 };
+    return { args: { reviews: [] }, cost: 0.1 };
   }));
   assert.equal(result.length, 4);
   const failed = result.filter((row) => row.error);
@@ -43,7 +43,7 @@ test('an error answer from the model is also written as error rows', async () =>
 test('a grouped call puts its cost and seconds on the first type only', async () => {
   const result = await rows(['x', '1', '--model', 'p/m', '--types', 'code,safety', '--cases', CODE_CASE], depsWith(async () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
-    return { text: '## code\nAPPROVE\n## safety\nAPPROVE', cost: 0.4 };
+    return { args: { reviews: [{ type: 'code', findings: [] }, { type: 'safety', findings: [] }] }, cost: 0.4 };
   }));
   assert.equal(result.length, 2);
   assert.equal(result[0].type, 'code');

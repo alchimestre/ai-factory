@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { integrationBranch, listFilesUnder, resolveInWorkingCopy, runGit, WorkDirEnv } from '../coder.ts';
+import { countQuestion, deleteRefusal, integrationBranch, listFilesUnder, resolveInWorkingCopy, runGit, WorkDirEnv } from '../coder.ts';
 
 // A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -73,6 +73,34 @@ test('list_files filters by path, and refuses paths outside the working copy', a
   assert.deepEqual(await list(':!agent'), { error: false, files: [] });
   assert.deepEqual(await list('../x'), { error: true, files: ['only files of the working copy, outside .git'] });
   assert.equal((await list('/etc')).error, true);
+});
+
+test('the fourth question about one feature in a conversation is refused; others count separately', () => {
+  const counts = new Map<string, number>();
+  const ask = (conversation: string, feature: string) => countQuestion(counts, conversation, feature);
+  assert.deepEqual([1, 2, 3, 4].map(() => ask('c1', 'auth')), [true, true, true, false]);
+  assert.equal(ask('c1', 'billing'), true);
+  assert.equal(ask('c2', 'auth'), true);
+});
+
+test('delete refuses files that exist on integration and allows feature-only files', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'delete-'));
+  const origin = join(root, 'origin.git');
+  const clone = join(root, 'clone');
+  const git = (args: string[]) => runGit('test-coder', clone, args);
+  await runGit('test-coder', root, ['init', '--bare', '--initial-branch=main', origin]);
+  await runGit('test-coder', root, ['clone', origin, clone]);
+  await git(['checkout', '-B', 'main']);
+  writeFileSync(join(clone, 'delivered.txt'), 'x');
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'init']);
+  await git(['push', 'origin', 'HEAD']);
+  writeFileSync(join(clone, 'mine.txt'), 'y');
+  assert.equal(
+    await deleteRefusal(git, 'delivered.txt', 'delivered.txt'),
+    'delivered.txt exists on integration: it belongs to delivered work; change it instead of deleting it',
+  );
+  assert.equal(await deleteRefusal(git, 'mine.txt', 'mine.txt'), undefined);
 });
 
 test('integration falls back to main until the integration branch exists', async () => {

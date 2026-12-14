@@ -10,7 +10,7 @@ test('ui and ux calls get the evidence, code and safety calls do not', async () 
   const calls: Array<{ types: string[]; shown: unknown }> = [];
   const ask = async (types: string[], _content: string, shown?: unknown) => {
     calls.push({ types, shown });
-    return { text: types.map((type) => `## ${type}\nAPPROVE`).join('\n') };
+    return { args: { reviews: types.map((type) => ({ type, findings: [] })) } };
   };
   await reviewAll(['code', 'ui', 'safety', 'ux'], ask as never, 'x', EVIDENCE);
   assert.deepEqual(calls.map((call) => [call.types, call.shown !== undefined]).sort(), [[['code', 'safety'], false], [['ui', 'ux'], true]]);

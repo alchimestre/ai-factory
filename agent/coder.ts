@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync, realpathSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
@@ -25,7 +25,86 @@ const GIT_MAX_OUTPUT_BYTES = 1_000_000;
 const AGENT_BRANCH = /^agents\/[a-z0-9-]+\/[a-z0-9-]+$/;
 const runFile = promisify(execFile);
 
+export const QUESTION_LIMIT_TEXT = 'at most three questions per feature; build from the answers you have';
+const QUESTIONS_PER_FEATURE = 3;
+
+// Counts one question for (conversation, feature); false once the limit is reached.
+export function countQuestion(counts: Map<string, number>, conversation: string, feature: string): boolean {
+  const key = `${conversation}\0${feature}`;
+  const asked = counts.get(key) ?? 0;
+  if (asked >= QUESTIONS_PER_FEATURE) return false;
+  counts.set(key, asked + 1);
+  return true;
+}
+
+// The refusal text when `relativePath` exists on the integration branch, else undefined.
+export async function deleteRefusal(git: (args: string[]) => Promise<string>, relativePath: string, shown: string): Promise<string | undefined> {
+  const source = await integrationBranch(git);
+  try {
+    await git(['cat-file', '-e', `origin/${source}:${relativePath.split(sep).join('/')}`]);
+  } catch {
+    return undefined;
+  }
+  return `${shown} exists on integration: it belongs to delivered work; change it instead of deleting it`;
+}
+
+// Merges origin/<source> into HEAD: undefined when clean, else the conflicted files.
+async function mergeSource(git: (args: string[]) => Promise<string>, source: string): Promise<string | undefined> {
+  try {
+    await git(['merge', '--no-ff', '--message', `Merge ${source}`, `origin/${source}`]);
+    return undefined;
+  } catch {
+    const conflicted = await git(['diff', '--name-only', '--diff-filter=U']);
+    if (!conflicted) throw new Error(`could not merge ${source}`);
+    return conflicted;
+  }
+}
+
+function mergeReport(conflicted: string | undefined): string {
+  return conflicted === undefined
+    ? 'Merged integration cleanly.'
+    : `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
+}
+
+type Dependencies = Record<string, string>;
+
+async function dependenciesOf(read: () => Promise<string | undefined>): Promise<Dependencies | undefined> {
+  const text = await read();
+  if (text === undefined) return undefined;
+  const manifest = JSON.parse(text) as { dependencies?: Dependencies; devDependencies?: Dependencies };
+  return { ...manifest.dependencies, ...manifest.devDependencies };
+}
+
+// Refusal text when an existing package changed version, else the added packages (possibly none).
+async function checkDependencies(git: (args: string[]) => Promise<string>): Promise<{ refusal?: string; added: string[] }> {
+  await git(['fetch', '--prune', 'origin']);
+  const source = await integrationBranch(git);
+  const root = await git(['rev-parse', '--show-toplevel']);
+  const mine = await dependenciesOf(async () => {
+    try {
+      return await readFile(join(root, 'package.json'), 'utf8');
+    } catch {
+      return undefined;
+    }
+  });
+  if (!mine) return { added: [] };
+  const theirs = (await dependenciesOf(async () => {
+    try {
+      return await git(['show', `origin/${source}:package.json`]);
+    } catch {
+      return undefined;
+    }
+  })) ?? {};
+  const changed = Object.keys(mine).filter((name) => name in theirs && theirs[name] !== mine[name]);
+  if (changed.length > 0) {
+    const list = changed.map((name) => `${name} (${theirs[name]} on integration, ${mine[name]} here)`).join(', ');
+    return { refusal: `Nothing was committed or pushed: the version of an existing dependency changed: ${list}. Restore the integration version in package.json.`, added: [] };
+  }
+  return { added: Object.keys(mine).filter((name) => !(name in theirs)).map((name) => `${name}@${mine[name]}`) };
+}
+
 export function coderExtension(podName: string, repoUrl: string, coderUrls: string[]) {
+  const questions = new Map<string, number>();
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
@@ -53,7 +132,9 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
         await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${start}`]);
         // Pushed at once so other coders find who works on this feature (ask_coder) before the first commit.
         if (!remoteBranch) await git(cwd, ['push', 'origin', `HEAD:refs/heads/${branch}`]);
-        return `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${start})`}.`;
+        const where = `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${start})`}.`;
+        if (!remoteBranch) return where;
+        return `${where} ${mergeReport(await mergeSource((args) => git(cwd, args), await integrationBranch((args) => git(cwd, args))))}`;
       });
     },
   });
@@ -90,14 +171,9 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
       return attempt(async () => {
         await git(cwd, ['fetch', '--prune', 'origin']);
         const source = branch === INTEGRATION ? await integrationBranch((args) => git(cwd, args)) : branch;
-        try {
-          await git(cwd, ['merge', '--no-ff', '--message', `Merge ${source}`, `origin/${source}`]);
-          return `Merged ${source} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
-        } catch {
-          const conflicted = await git(cwd, ['diff', '--name-only', '--diff-filter=U']);
-          if (!conflicted) throw new Error(`could not merge ${source}`);
-          return `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
-        }
+        const conflicted = await mergeSource((args) => git(cwd, args), source);
+        if (conflicted) return mergeReport(conflicted);
+        return `Merged ${source} cleanly at ${await git(cwd, ['rev-parse', '--short', 'HEAD'])}.`;
       });
     },
   });
@@ -116,8 +192,9 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
       feature: str({ description: 'The other feature' }),
       question: str({ description: 'One specific question' }),
     }),
-    execute: async ({ feature, question }) => {
+    execute: async ({ feature, question }, api) => {
       if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
+      if (!countQuestion(questions, String(api.conversationId), feature)) return failure(QUESTION_LIMIT_TEXT);
       return attempt(async () => {
         const peer = await coderOf(git, feature, podName);
         if (!peer) return `No coder has started ${feature} yet. Build from your brief; once ${feature} is delivered, git_merge integration.`;
@@ -164,6 +241,8 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
       const resolved = await resolveInWorkingCopy(path, context, env);
       if (!resolved.ok) return failure(resolved.error.message);
       return attempt(async () => {
+        const refusal = await deleteRefusal((args) => git(env.cwd, args), resolved.value, path);
+        if (refusal) throw new Error(refusal);
         await rm(join(env.cwd, resolved.value), { force: true });
         return `Deleted ${path}.`;
       });
@@ -181,12 +260,24 @@ async function commitAll(git: (args: string[]) => Promise<string>, message: stri
 
 // Only the final push, the one with a commit message, ends the run; a failed commit or push never does.
 export async function pushBranch(git: (args: string[]) => Promise<string>, message?: string): Promise<ToolExecutionResult> {
+  let added: string[] = [];
+  if (message !== undefined) {
+    const checked = await attempt(async () => {
+      const check = await checkDependencies(git);
+      added = check.added;
+      return check.refusal ?? '';
+    });
+    if (checked.isError) return checked;
+    const refusal = (checked.output?.[0] as { text: string }).text;
+    if (refusal) return failure(refusal);
+  }
   const result = await attempt(async () => {
     // A clean tree has nothing to commit; the push still goes ahead.
     if (message !== undefined && (await git(['status', '--porcelain']))) await commitAll(git, message);
     await git(['push', 'origin', 'HEAD']);
     const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
-    return `Pushed ${branch} at ${await git(['rev-parse', 'HEAD'])}.`;
+    const pushed = `Pushed ${branch} at ${await git(['rev-parse', 'HEAD'])}.`;
+    return added.length > 0 ? `${pushed}\nAdded dependencies: ${added.join(', ')}` : pushed;
   });
   return result.isError || message === undefined ? result : { ...result, control: { terminate: true } };
 }

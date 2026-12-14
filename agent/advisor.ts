@@ -1,6 +1,6 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
-import type { Models } from '@earendil-works/pi-ai';
+import type { Models, Tool } from '@earendil-works/pi-ai';
 import { recordLlm, usageOf } from './telemetry.ts';
 import type { ModelSpec } from './model.ts';
 
@@ -41,6 +41,24 @@ export async function askModel(models: Models, spec: ModelSpec, instructions: st
   recordLlm(call, feature);
   if (answer.stopReason === 'error' || !text) return { error: answer.errorMessage ?? answer.stopReason };
   return { text };
+}
+
+// One fresh-context completion that must answer through `tool`: the arguments of its first call, or the reason there is none.
+export async function askForCall(models: Models, spec: ModelSpec, instructions: string, content: string, tool: Pick<Tool, 'name' | 'description' | 'parameters'>, role: string, feature?: string, images: string[] = []): Promise<{ args: Record<string, unknown> } | { error: string }> {
+  try {
+    const model = models.getModel(spec.provider, spec.modelId);
+    if (!model) throw new Error(`no model ${spec.provider}/${spec.modelId}`);
+    const reasoning = spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel;
+    const started = Date.now();
+    const message = { role: 'user' as const, content: images.length ? [{ type: 'text' as const, text: content }, ...images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' }))] : content, timestamp: started };
+    const answer = await models.completeSimple(model, { systemPrompt: instructions, messages: [message], tools: [{ name: tool.name, description: tool.description, parameters: tool.parameters }] }, { reasoning });
+    recordLlm({ role, provider: spec.provider, model: spec.modelId, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) }, feature);
+    const call = answer.content.find((block) => block.type === 'toolCall' && block.name === tool.name);
+    if (call && call.type === 'toolCall') return { args: call.arguments };
+    return { error: answer.stopReason === 'error' ? answer.errorMessage ?? answer.stopReason : `no ${tool.name} call` };
+  } catch (error) {
+    return { error: String(error) };
+  }
 }
 
 function result(text: string, isError = false): ToolExecutionResult {

@@ -20,7 +20,7 @@ Reply with the design system only, as markdown. No preamble, no closing remarks,
 
 Give every token as a CSS custom property in one `:root` block, with a light value, and a dark value in a `prefers-color-scheme: dark` block when the app needs one.
 
-- **Colour**: background, surface, border, text, muted text, accent, accent text, and the success, warning and danger colours. Give the hex value of each.
+- **Colour**: these ten tokens are required, each as a 3- or 6-digit hex value in the one `:root` block: `--color-background`, `--color-surface`, `--color-border`, `--color-text`, `--color-text-muted`, `--color-accent`, `--color-accent-text`, `--color-success`, `--color-warning`, `--color-danger`. Existing repository styles may stay as extra tokens. A dark block sets only the tokens that change; the others keep their `:root` value. The design is checked: text, muted text on background and surface, and accent text on accent need 4.5:1; border on background needs 3:1.
 - **Type**: font stacks (system fonts unless the specification says otherwise), a size scale, weights and line heights.
 - **Spacing**: a scale on a fixed step, for example 4, 8, 12, 16, 24, 32, 48 px.
 - **Radius**: small, medium and large radii, and a full radius for pills.
@@ -53,7 +53,7 @@ For each action the app offers (create, save, delete, submit, and others the spe
 
 ### 5. Accessibility, WCAG 2.2 AA
 
-State these as rules the build must meet, and check your own tokens against them:
+State these as rules the build must meet. The contrast targets guide your choice of colours:
 
 - **Contrast**: body text at least 4.5:1, large text (24 px, or 19 px bold) and interface boundaries and icons at least 3:1, in every state and in both colour schemes. Colour is never the only signal.
 - **Focus**: every interactive element has a visible focus indicator of at least 2 px with 3:1 contrast against its surroundings, and focus is never hidden by sticky headers or dialogs.

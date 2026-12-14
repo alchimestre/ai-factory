@@ -5,7 +5,12 @@ import test, { mock } from 'node:test';
 process.env.FACTORY_TOKEN = 'designer-test-token';
 // service.ts reads FACTORY_TOKEN when loaded, so both modules are imported after the variable is set.
 const { createServer } = await import('../service.ts');
-const { handle } = await import('../designer.ts');
+const { handle, checkDesign } = await import('../designer.ts');
+
+const TOKENS = `--color-background: #ffffff; --color-surface: #f5f5f5; --color-border: #767676; --color-text: #111111; --color-text-muted: #444444;
+  --color-accent: #0000aa; --color-accent-text: #ffffff; --color-success: #080; --color-warning: #a60; --color-danger: #c00;`;
+const HEADINGS = '## Tokens\n\n## Layout\n\n## Components\n\n## Feedback\n\n## Accessibility\n';
+const VALID = `Summary\n\n${HEADINGS}\n:root {\n  ${TOKENS}\n}\n`;
 
 type Answer = { text: string } | { error: string };
 
@@ -28,10 +33,10 @@ async function serving(answer: () => Promise<Answer>, caller = 'planner-0') {
 }
 
 test('a specification gets the model markdown as the design', async () => {
-  const designer = await serving(async () => ({ text: '# Design' }));
+  const designer = await serving(async () => ({ text: VALID }));
   const result = await designer.send('/designs', 'POST', JSON.stringify({ specification: 'A todo app' }));
   designer.close();
-  assert.deepEqual(result, { status: 200, body: { design: '# Design' } });
+  assert.deepEqual(result, { status: 200, body: { design: VALID } });
   assert.deepEqual(designer.received, ['A todo app']);
 });
 
@@ -77,18 +82,68 @@ test('a caller other than the planner is refused and never reaches the model', a
 });
 
 test('a design over 20,000 characters is cut to 20,000 with a note; 20,000 or less is unchanged', async () => {
-  const long = 'x'.repeat(20_001);
+  const long = VALID + 'x'.repeat(20_001 - VALID.length);
   const cut = await serving(async () => ({ text: long }));
   const { body } = await cut.send('/designs', 'POST', '{"specification":"a"}');
   cut.close();
   const text = body.design as string;
-  assert.ok(text.startsWith('x'.repeat(20_000)));
+  assert.ok(text.startsWith(long.slice(0, 20_000)));
   assert.ok(text.length > 20_000 && text.length < 20_300);
   assert.match(text.slice(20_000), /cut/);
-  const exact = 'y'.repeat(20_000);
+  const exact = VALID + 'y'.repeat(20_000 - VALID.length);
   const kept = await serving(async () => ({ text: exact }));
   assert.equal((await kept.send('/designs', 'POST', '{"specification":"a"}')).body.design, exact);
   kept.close();
+});
+
+test('checkDesign passes a complete design and one with a dark block that sets only safe overrides', () => {
+  assert.deepEqual(checkDesign(VALID), []);
+  assert.deepEqual(checkDesign(`${VALID}@media (prefers-color-scheme: dark) {\n:root { --color-background: #000; --color-surface: #111; --color-text: #fff; --color-text-muted: #ccc; --color-border: #888; }\n}\n`), []);
+});
+
+test('checkDesign names missing and out-of-order headings, :root counts and bad tokens', () => {
+  assert.deepEqual(checkDesign(VALID.replace('## Feedback', 'Feedback')), ['missing heading Feedback']);
+  assert.deepEqual(checkDesign(VALID.replace('## Tokens\n\n## Layout', '## Layout\n\n## Tokens')), ['headings out of order: Layout before Tokens']);
+  assert.deepEqual(checkDesign(`${VALID}:root { --extra: 1px; }\n`), ['expected one :root block, found 2']);
+  assert.deepEqual(checkDesign(VALID.replace('--color-danger: #c00', '--color-danger: red')), ['--color-danger missing or not a hex value']);
+});
+
+test('checkDesign reports a contrast failure for grey on grey', () => {
+  const reasons = checkDesign(VALID.replace('--color-text: #111111', '--color-text: #777777').replace('--color-background: #ffffff', '--color-background: #888888'));
+  assert.ok(reasons.some((reason) => reason.startsWith('--color-text on --color-background is 1.')));
+});
+
+test('checkDesign checks a dark block against inherited light tokens', () => {
+  const reasons = checkDesign(`${VALID}@media (prefers-color-scheme: dark) { :root { --color-background: #000000; } }\n`);
+  assert.ok(reasons.some((reason) => /^dark: --color-text on --color-background is 1\.\d\d:1, needs 4\.5:1$/.test(reason)), reasons.join('|'));
+  assert.ok(reasons.every((reason) => reason.startsWith('dark: ')));
+});
+
+test('a design that fails is asked for again with the reasons, and the second design is published when it passes', async () => {
+  const bad = VALID.replace('## Tokens\n\n## Layout', '## Layout\n\n## Tokens');
+  const answers = [bad, VALID];
+  const designer = await serving(async () => ({ text: answers.shift() as string }));
+  const result = await designer.send('/designs', 'POST', '{"specification":"a"}');
+  designer.close();
+  assert.deepEqual(result, { status: 200, body: { design: VALID } });
+  assert.equal(designer.received.length, 2);
+  assert.match(designer.received[1], /The previous design failed these checks:\nheadings out of order: Layout before Tokens/);
+});
+
+test('a design that fails twice is a 502 listing the second attempt reasons', async () => {
+  const answers = [VALID.replace('## Feedback', 'Feedback'), VALID.replace('## Layout', 'Layout')];
+  const designer = await serving(async () => ({ text: answers.shift() as string }));
+  const result = await designer.send('/designs', 'POST', '{"specification":"a"}');
+  designer.close();
+  assert.deepEqual(result, { status: 502, body: { error: 'design failed its checks: missing heading Layout' } });
+  assert.equal(designer.received.length, 2);
+});
+
+test('a design that passes is asked for only once', async () => {
+  const designer = await serving(async () => ({ text: VALID }));
+  await designer.send('/designs', 'POST', '{"specification":"a"}');
+  designer.close();
+  assert.equal(designer.received.length, 1);
 });
 
 test('other paths and methods are a 404', async () => {
