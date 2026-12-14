@@ -2,4 +2,4 @@ resources: [viewer.yaml]
 configMapGenerator:
   - name: viewer-code
     namespace: factory-viewer
-    files: [server.ts, state.ts, commands.ts, index.html]
+    files: [server.ts, state.ts, commands.ts, index.html, geometry.js]

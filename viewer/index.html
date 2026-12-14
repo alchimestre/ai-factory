@@ -24,7 +24,7 @@
   .sheet { overflow-x: auto; flex: 1; min-width: 0; }
   .features { flex: none; width: 26ch; margin-top: 12px; border: 1.5px solid var(--faint); padding: 8px; }
   .features h3 { font-size: 12px; margin: 0 0 6px; letter-spacing: 0.1em; text-transform: uppercase; }
-  .features ol { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+  .features ol { list-style: none; margin: 0; padding: 0; padding-right: 8px; max-height: 40vh; overflow-y: auto; }
   .features li { padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
   .features li:hover { background: var(--grid); }
   .features .tally { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--faint); }
@@ -41,7 +41,7 @@
   svg { display: block; }
   text { fill: var(--ink); font-size: 12px; }
   text.detail { fill: var(--faint); font-size: 11px; }
-  text.label { fill: var(--live); font-size: 11px; text-anchor: middle; paint-order: stroke; stroke: var(--paper); stroke-width: 5px; }
+  text.label { fill: var(--live); font-size: 11px; paint-order: stroke; stroke: var(--paper); stroke-width: 5px; }
   .node rect { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
   .node.virtual rect { stroke-dasharray: 2 4; }
   .node.down rect { stroke: var(--down); stroke-dasharray: 6 4; }
@@ -67,6 +67,13 @@
   .log-event { color: var(--live); }
   .log-error { color: var(--down); }
   @media (prefers-reduced-motion: reduce) { path.live, path.pulse, .node.flash rect { animation: none; } }
+  .features ol, .sheet, .logs { scrollbar-width: thin; scrollbar-color: var(--faint) transparent; }
+  .features ol::-webkit-scrollbar, .sheet::-webkit-scrollbar, .logs::-webkit-scrollbar { width: 6px; height: 6px; }
+  .features ol::-webkit-scrollbar-track, .sheet::-webkit-scrollbar-track, .logs::-webkit-scrollbar-track { background: transparent; }
+  .features ol::-webkit-scrollbar-thumb, .sheet::-webkit-scrollbar-thumb, .logs::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 0; }
+  .features ol::-webkit-scrollbar-thumb:hover, .sheet::-webkit-scrollbar-thumb:hover, .logs::-webkit-scrollbar-thumb:hover { background: var(--live); }
+  .features ol::-webkit-scrollbar-button, .sheet::-webkit-scrollbar-button, .logs::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  .features ol::-webkit-scrollbar-corner, .sheet::-webkit-scrollbar-corner, .logs::-webkit-scrollbar-corner { background: transparent; }
 </style>
 </head>
 <body>
@@ -84,16 +91,10 @@
 <pre id="logs" class="logs" role="log" aria-live="off" hidden></pre>
 <noscript>This page needs JavaScript.</noscript>
 <script type="module">
+import { NODE_WIDTH, NODE_HEIGHT, MARGIN, ROW_HEIGHT, TOP, SAME_COLUMN_REACH, callLabelSpot, columnX, topOf } from './geometry.js';
 const SVG = 'http://www.w3.org/2000/svg';
-const NODE_WIDTH = 190;
-const NODE_HEIGHT = 56;
-const MARGIN = 16;
-const COLUMN_STEP = 300;
 const CODERS_PER_COLUMN = 8;
 const SANDBOXES_PER_COLUMN = 4;
-const ROW_HEIGHT = 72;
-const TOP = 12;
-const SAME_COLUMN_REACH = 48;
 const PULSE_MS = 1600;
 const FLOW_CYCLE_MS = 1000;
 const TICK_MS = 1000;
@@ -416,7 +417,8 @@ function diagram(factory) {
   const mine = pulses.filter((pulse) => pulse.factory === factory.name);
   for (const [from, to] of staticWires(nodes)) svg.append(svgElement('path', { class: 'wire', d: wirePath(from, to) }));
   for (const pulse of mine) svg.append(...pulseWire(pulse, nodes));
-  const live = callGroups(factory.calls, nodes).map(liveWire);
+  const used = new Map();
+  const live = callGroups(factory.calls, nodes).map((group) => liveWire(group, nodes, used));
   svg.append(...live.map(([wire]) => wire));
   const busy = new Set(factory.calls.flatMap((call) => [call.from, call.to]));
   for (const node of nodes.values()) {
@@ -476,10 +478,12 @@ function callGroups(calls, nodes) {
   return [...groups.values()];
 }
 
-function liveWire({ from, to, whats, since }) {
+function liveWire({ from, to, whats, since }, nodes, used) {
   const wire = svgElement('path', { class: 'live', d: wirePath(from, to) });
-  const [x, y] = wireMiddle(from, to);
-  return [wire, svgElement('text', { class: 'label', x, y: y - 6 }, `${clip([...whats].join(', '))} ${elapsed(since)}`)];
+  const spot = callLabelSpot(from, to, nodes, `${[...whats].join(', ')} ${elapsed(since)}`, used);
+  const label = svgElement('text', { class: 'label', x: spot.x, y: spot.y, 'text-anchor': spot.anchor }, spot.text);
+  label.append(svgElement('title', {}, spot.fullText));
+  return [wire, label];
 }
 
 function pulseWire(pulse, nodes) {
@@ -513,12 +517,6 @@ function wirePath(from, to) {
   return `M${x1},${y1} C${bend},${y1} ${bend},${y2} ${x2},${y2}`;
 }
 
-function wireMiddle(from, to) {
-  const [x1, y1, x2, y2] = wireEnds(from, to);
-  const x = from.column === to.column ? x1 + SAME_COLUMN_REACH : (x1 + x2) / 2;
-  return [x, (y1 + y2) / 2];
-}
-
 // Wires leave and enter on the facing sides; two boxes of one column are joined around their right sides.
 function wireEnds(from, to) {
   const left = (node) => columnX(node.column);
@@ -526,14 +524,6 @@ function wireEnds(from, to) {
   const middle = (node) => topOf(node) + NODE_HEIGHT / 2;
   if (from.column === to.column) return [right(from), middle(from), right(to), middle(to)];
   return from.column < to.column ? [right(from), middle(from), left(to), middle(to)] : [left(from), middle(from), right(to), middle(to)];
-}
-
-function columnX(column) {
-  return MARGIN + column * COLUMN_STEP;
-}
-
-function topOf(node) {
-  return TOP + node.row * ROW_HEIGHT;
 }
 
 function clip(text) {

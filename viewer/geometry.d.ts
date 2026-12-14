@@ -1,0 +1,16 @@
+export const NODE_WIDTH: number;
+export const NODE_HEIGHT: number;
+export const MARGIN: number;
+export const COLUMN_STEP: number;
+export const ROW_HEIGHT: number;
+export const TOP: number;
+export const SAME_COLUMN_REACH: number;
+export const LABEL_FONT_SIZE: number;
+export const CHAR_WIDTH: number;
+export const LABEL_GAP: number;
+export const LABEL_LINE: number;
+export type PlacedNode = { column: number; row: number };
+export type LabelSpot = { x: number; y: number; anchor: 'start' | 'end'; maxChars: number; text: string; fullText: string };
+export function columnX(column: number): number;
+export function topOf(node: { row: number }): number;
+export function callLabelSpot(from: PlacedNode, to: PlacedNode, nodes: Map<string, PlacedNode>, text: string, used?: Map<string, number>): LabelSpot;

@@ -39,6 +39,7 @@ const HTTP_REDIRECT_START = 300;
 const HTTP_NOT_FOUND = 404;
 const HTTP_BAD_GATEWAY = 502;
 const PAGE = readFileSync(new URL('index.html', import.meta.url));
+const GEOMETRY = readFileSync(new URL('geometry.js', import.meta.url));
 const LOCAL_REPO = process.env.FACTORY_REPO ?? '';
 const NOT_RUNNING = 'not running';
 
@@ -90,9 +91,13 @@ export function parseContainerName(name: string): { id: string; phase: 'fetch' |
   return { id: name.slice(0, dash), phase };
 }
 
-function serve(request: IncomingMessage, response: ServerResponse): void {
+export function serve(request: IncomingMessage, response: ServerResponse): void {
   if (request.method === 'GET' && request.url === '/') {
     response.writeHead(HTTP_OK, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(PAGE);
+    return;
+  }
+  if (request.method === 'GET' && request.url === '/geometry.js') {
+    response.writeHead(HTTP_OK, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }).end(GEOMETRY);
     return;
   }
   if (request.method === 'GET' && request.url === '/events') {
