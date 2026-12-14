@@ -37,8 +37,14 @@ test('parseOutline reads names and dependencies and skips other lines', () => {
 });
 
 test('an outline and dependenciesOf read the same Depends on value the same way', () => {
-  for (const value of ['none', ' None ', 'a,  b', 'a, , b', '`a`, **b**', ' , ']) {
+  for (const value of ['none', ' None ', 'a,  b', '`a`, **b**']) {
     assert.deepEqual(parseOutline(`- x — Depends on: ${value}`)[0].dependsOn, dependenciesOf(`Depends on: ${value}`), value);
+  }
+});
+
+test('an outline line with an empty entry or trailing text is skipped', () => {
+  for (const value of ['a, , b', ' , ', 'alpha and gamma', 'alpha (later)']) {
+    assert.deepEqual(parseOutline(`- x — Depends on: ${value}`), [], value);
   }
 });
 

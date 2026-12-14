@@ -52,6 +52,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const codeRepo = value('CODE_REPO_URL', at.codeRepo);
   const coderUrls = value('CODER_URLS', Array.from({ length: coderReplicas }, (_, index) => at.agentUrl('coder', index)).join(','));
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
+  humanTimeoutOf(config);
   const merge = reviewMergeOf(config);
   const mergeEnv = value('REVIEW_MERGE', merge);
   const judgeModel = config.review?.judgeModel;
@@ -123,10 +124,14 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
   return env;
 }
 
-// review.merge, advisory when the factory leaves it out; any other value is refused.
-function reviewMergeOf(config: FactoryConfig): string {
+// humanTimeoutSeconds, when present, must be a non-negative integer; anything else is refused.
+export function humanTimeoutOf(config: FactoryConfig): void {
   const human = config.humanTimeoutSeconds;
   if (human !== undefined && !(Number.isInteger(human) && human >= 0)) throw new Error(`humanTimeoutSeconds: unsupported value ${JSON.stringify(human)} (expected a non-negative integer)`);
+}
+
+// review.merge, advisory when the factory leaves it out; any other value is refused.
+function reviewMergeOf(config: FactoryConfig): string {
   const merge = config.review?.merge;
   if (merge === undefined) return 'advisory';
   if (!(REVIEW_MERGES as readonly string[]).includes(merge)) throw new Error(`review.merge: unsupported value ${JSON.stringify(merge)} (expected ${REVIEW_MERGES.join(' or ')})`);

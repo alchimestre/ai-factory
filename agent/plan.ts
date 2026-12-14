@@ -75,6 +75,8 @@ const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on
 export function parseOutlineLine(line: string): { name: string; dependsOn: string[] } | null {
   const match = OUTLINE_LINE.exec(line);
   if (!match) return null;
+  const entries = match[2].split(',').map((part) => part.trim().replace(/^[`*_]+|[`*_]+$/g, '').trim());
+  if (!entries.every((entry) => /^[a-z0-9-]+$/i.test(entry))) return null;
   return { name: match[1], dependsOn: splitDependencies(match[2]) };
 }
 

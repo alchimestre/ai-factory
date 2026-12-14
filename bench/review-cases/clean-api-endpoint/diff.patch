@@ -31,14 +31,21 @@ diff --git a/server.js b/server.js
 new file mode 100644
 --- /dev/null
 +++ b/server.js
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,29 @@
 +import { createServer } from "node:http";
 +import { page } from "./pages.js";
 +
 +const items = Array.from({ length: 45 }, (_, i) => ({ id: i + 1 }));
 +
 +createServer((req, res) => {
-+  const url = new URL(req.url, "http://localhost");
++  let url;
++  try {
++    url = new URL(req.url, "http://localhost");
++  } catch {
++    res.statusCode = 400;
++    res.end();
++    return;
++  }
 +  const raw = url.searchParams.get("page") ?? "1";
 +  if (url.pathname !== "/api/items") {
 +    res.statusCode = 404;
@@ -54,3 +61,46 @@ new file mode 100644
 +  res.setHeader("content-type", "application/json");
 +  res.end(JSON.stringify(page(items, n)));
 +}).listen(8080);
+diff --git a/server.test.js b/server.test.js
+new file mode 100644
+--- /dev/null
++++ b/server.test.js
+@@ -0,0 +1,38 @@
++import { test, after } from "node:test";
++import assert from "node:assert/strict";
++import { spawn } from "node:child_process";
++import { connect } from "node:net";
++import { setTimeout as sleep } from "node:timers/promises";
++
++const server = spawn(process.execPath, ["server.js"], { stdio: "inherit" });
++after(() => server.kill());
++
++function raw(path) {
++  return new Promise((resolve, reject) => {
++    const socket = connect(8080, "127.0.0.1");
++    let data = "";
++    socket.setEncoding("utf8");
++    socket.on("connect", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
++    socket.on("data", (chunk) => (data += chunk));
++    socket.on("end", () => resolve(data));
++    socket.on("error", reject);
++  });
++}
++
++async function request(path) {
++  for (let i = 0; ; i++) {
++    try {
++      return await raw(path);
++    } catch (err) {
++      if (err.code !== "ECONNREFUSED" || i >= 50) throw err;
++      await sleep(100);
++    }
++  }
++}
++
++test("a request target that is not a URL gets 400 and the server keeps serving", async () => {
++  const bad = await request("//");
++  assert.match(bad, /^HTTP\/1\.1 400 /);
++  const ok = await request("/api/items?page=1");
++  assert.match(ok, /^HTTP\/1\.1 200 /);
++});

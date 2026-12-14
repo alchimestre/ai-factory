@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentSpecs, type FactoryConfig } from '../roles.ts';
+import { agentSpecs, humanTimeoutOf, type FactoryConfig } from '../roles.ts';
 
 const model = 'anthropic/claude-sonnet-5-5:medium';
 const config: FactoryConfig = {
@@ -32,6 +32,12 @@ test('humanTimeoutSeconds that is not a non-negative integer is refused naming t
   for (const bad of [-1, 1.5, 'abc', '10']) {
     assert.throws(() => agentSpecs({ ...config, humanTimeoutSeconds: bad as number }, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' }), new RegExp(String(bad).replace('.', '\\.')));
   }
+});
+
+test('humanTimeoutOf refuses a bad value with the same message and accepts a valid one', () => {
+  assert.throws(() => humanTimeoutOf({ ...config, humanTimeoutSeconds: -1 }), { message: 'humanTimeoutSeconds: unsupported value -1 (expected a non-negative integer)' });
+  assert.doesNotThrow(() => humanTimeoutOf({ ...config, humanTimeoutSeconds: 30 }));
+  assert.doesNotThrow(() => humanTimeoutOf(config));
 });
 
 test('humanTimeoutSeconds 0 and 30 are accepted', () => {

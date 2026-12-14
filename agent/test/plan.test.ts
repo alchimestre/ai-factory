@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { completeSections, dependenciesOf, parsePlan } from '../plan.ts';
+import { completeSections, dependenciesOf, parseOutlineLine, parsePlan } from '../plan.ts';
+
+test('parseOutlineLine refuses a dependency entry with trailing text or an empty entry', () => {
+  assert.equal(parseOutlineLine('- beta — Depends on: alpha and gamma'), null);
+  assert.equal(parseOutlineLine('- beta — Depends on: alpha (later)'), null);
+  assert.equal(parseOutlineLine('- beta — Depends on: alpha,'), null);
+  assert.equal(parseOutlineLine('- beta — Depends on: '), null);
+});
+
+test('parseOutlineLine accepts none, names and emphasised names', () => {
+  assert.deepEqual(parseOutlineLine('- beta — Depends on: none'), { name: 'beta', dependsOn: [] });
+  assert.deepEqual(parseOutlineLine('- beta — Depends on: `alpha`, gamma'), { name: 'beta', dependsOn: ['alpha', 'gamma'] });
+  assert.deepEqual(parseOutlineLine('- beta — Depends on: **alpha**, _gamma_'), { name: 'beta', dependsOn: ['alpha', 'gamma'] });
+});
 
 test('dependenciesOf ignores an Objective sentence and reads none as empty', () => {
   assert.deepEqual(dependenciesOf('Objective: it depends on the cache.\nDepends on: none'), []);
