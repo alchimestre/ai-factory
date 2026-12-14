@@ -4,7 +4,7 @@ import { applyLine, dropCallsFrom, type FactoryActivity } from '../state.ts';
 
 const TIME = '2026-01-01T00:00:00.000Z';
 const line = (fields: object) => JSON.stringify({ time: TIME, ...fields });
-const empty = (): FactoryActivity => ({ calls: [], activity: {} });
+const empty = (): FactoryActivity => ({ calls: [], activity: {}, features: [] });
 
 test('a call is open from its calling line to its called line', () => {
   const factory = empty();
@@ -51,4 +51,15 @@ test('output that is not a JSON log line is ignored', () => {
   assert.equal(applyLine(factory, 'coder-0', 'Error: boom\n    at file.ts:1'), undefined);
   assert.equal(applyLine(factory, 'coder-0', '"text"'), undefined);
   assert.deepEqual(factory, empty());
+});
+
+test('a feature settled again replaces its outcome, and a new run starts an empty list', () => {
+  const factory = empty();
+  const settled = (run: string, feature: string, passed: boolean) => line({ component: 'orchestrator', event: 'feature settled', run, feature, passed, text: `${feature} ${passed}` });
+  applyLine(factory, 'orchestrator-0', settled('r1', 'alpha', false));
+  applyLine(factory, 'orchestrator-0', settled('r1', 'beta', true));
+  applyLine(factory, 'orchestrator-0', settled('r1', 'alpha', true));
+  assert.deepEqual(factory.features.map((outcome) => `${outcome.feature} ${outcome.passed}`), ['beta true', 'alpha true']);
+  applyLine(factory, 'orchestrator-0', settled('r2', 'gamma', false));
+  assert.deepEqual(factory.features.map((outcome) => outcome.text), ['gamma false']);
 });
