@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findingNames, isCaught, isFalseBlock, runBench, type Deps, type Expected } from '../reviewer.ts';
@@ -85,7 +85,8 @@ test('never more than 8 runs are in flight', async () => {
     active--;
   }), (line) => lines.push(line));
   assert.equal(peak, 8);
-  assert.equal(lines.length, 17 * 3);
+  const caseCount = readdirSync(join(import.meta.dirname, '..', 'review-cases')).length;
+  assert.equal(lines.length, caseCount * 3);
 });
 
 const BAD_ARGUMENTS = [

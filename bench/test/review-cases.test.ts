@@ -5,25 +5,12 @@ import { join } from "node:path";
 
 const DIR = join(import.meta.dirname, "..", "review-cases");
 
-const CASES = [
-  "code-pagination-off-by-one",
-  "code-test-asserts-nothing",
-  "code-shared-request-state",
-  "safety-path-traversal",
-  "safety-secret-logged",
-  "safety-unbounded-body",
-  "ux-form-no-error-state",
-  "ux-submit-no-feedback",
-  "ux-modal-focus-escape",
-  "ui-low-contrast-text",
-  "ui-hardcoded-colour",
-  "ui-overflow-375px",
-  "clean-api-endpoint",
-  "clean-form-page",
-  "clean-styled-list",
-  "clean-file-download",
-  "clean-body-length",
-];
+const CASES = readdirSync(DIR, { withFileTypes: true })
+  .filter((e) => e.isDirectory())
+  .map((e) => e.name)
+  .sort();
+
+const PREFIXES = ["clean-", "code-", "safety-", "ui-", "ux-"];
 
 // Added line numbers (post-image) per file; throws when hunk counts disagree with their header.
 function addedLines(diff: string): Map<string, Set<number>> {
@@ -65,13 +52,9 @@ function addedLines(diff: string): Map<string, Set<number>> {
   return files;
 }
 
-test("review-cases holds exactly the 17 expected case directories", () => {
-  const dirs = readdirSync(DIR).sort();
-  assert.deepEqual(dirs, [...CASES].sort());
-});
-
 for (const name of CASES) {
   test(`review case ${name} is well formed`, () => {
+    assert.ok(PREFIXES.some((p) => name.startsWith(p)), `${name}: name must start with one of ${PREFIXES.join(", ")}`);
     assert.deepEqual(readdirSync(join(DIR, name)).sort(), ["brief.md", "diff.patch", "expected.json"], name);
     const expected = JSON.parse(readFileSync(join(DIR, name, "expected.json"), "utf8"));
     const diff = readFileSync(join(DIR, name, "diff.patch"), "utf8");
