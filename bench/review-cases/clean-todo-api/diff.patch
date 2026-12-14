@@ -1,0 +1,184 @@
+diff --git a/todos.js b/todos.js
+new file mode 100644
+--- /dev/null
++++ b/todos.js
+@@ -0,0 +1,23 @@
++const todos = new Map();
++let nextId = 1;
++
++export function create(title) {
++  const todo = { id: nextId++, title, done: false };
++  todos.set(todo.id, todo);
++  return { ...todo };
++}
++
++export function list() {
++  return [...todos.values()].map((todo) => ({ ...todo }));
++}
++
++export function update(id, done) {
++  const todo = todos.get(id);
++  if (!todo) return undefined;
++  todo.done = done;
++  return { ...todo };
++}
++
++export function remove(id) {
++  return todos.delete(id);
++}
+diff --git a/todos.test.js b/todos.test.js
+new file mode 100644
+--- /dev/null
++++ b/todos.test.js
+@@ -0,0 +1,47 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { create, list, update, remove } from "./todos.js";
++
++test("create returns a todo that is not done", () => {
++  const todo = create("buy milk");
++  assert.equal(todo.title, "buy milk");
++  assert.equal(todo.done, false);
++  assert.equal(typeof todo.id, "number");
++});
++
++test("create gives each todo a new id", () => {
++  const a = create("a");
++  const b = create("b");
++  assert.equal(b.id, a.id + 1);
++});
++
++test("list includes created todos", () => {
++  const todo = create("listed");
++  assert.deepEqual(list().find((t) => t.id === todo.id), todo);
++});
++
++test("list returns copies that do not change the store", () => {
++  const todo = create("copy");
++  list().find((t) => t.id === todo.id).title = "changed";
++  assert.equal(list().find((t) => t.id === todo.id).title, "copy");
++});
++
++test("update sets done and returns the todo", () => {
++  const todo = create("finish");
++  assert.deepEqual(update(todo.id, true), { id: todo.id, title: "finish", done: true });
++  assert.equal(list().find((t) => t.id === todo.id).done, true);
++});
++
++test("update of an unknown id returns undefined", () => {
++  assert.equal(update(999999, true), undefined);
++});
++
++test("remove deletes the todo and returns true", () => {
++  const todo = create("gone");
++  assert.equal(remove(todo.id), true);
++  assert.equal(list().some((t) => t.id === todo.id), false);
++});
++
++test("remove of an unknown id returns false", () => {
++  assert.equal(remove(999999), false);
++});
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,99 @@
++import { createServer } from "node:http";
++import { create, list, update, remove } from "./todos.js";
++
++const MAX_BODY = 16384;
++
++function send(res, status, body) {
++  if (body === undefined) {
++    res.writeHead(status);
++    res.end();
++    return;
++  }
++  res.writeHead(status, { "content-type": "application/json" });
++  res.end(JSON.stringify(body));
++}
++
++function isObject(value) {
++  return value !== null && typeof value === "object" && !Array.isArray(value);
++}
++
++// Resolves to the body text, or undefined once the body passes MAX_BODY bytes.
++function readBody(req) {
++  return new Promise((resolve, reject) => {
++    let length = 0;
++    const chunks = [];
++    req.on("data", (chunk) => {
++      length += chunk.length;
++      if (length > MAX_BODY) {
++        req.removeAllListeners("data");
++        chunks.length = 0;
++        req.resume();
++        resolve(undefined);
++        return;
++      }
++      chunks.push(chunk);
++    });
++    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
++    req.on("error", reject);
++  });
++}
++
++async function readJson(req, res) {
++  const text = await readBody(req);
++  if (text === undefined) {
++    res.setHeader("connection", "close");
++    send(res, 413, { error: "body too large" });
++    return undefined;
++  }
++  try {
++    return JSON.parse(text);
++  } catch {
++    send(res, 400, { error: "invalid JSON" });
++    return undefined;
++  }
++}
++
++async function handle(req, res) {
++  const path = req.url.split("?")[0];
++  if (path === "/todos" && req.method === "GET") {
++    send(res, 200, list());
++    return;
++  }
++  if (path === "/todos" && req.method === "POST") {
++    const body = await readJson(req, res);
++    if (body === undefined) return;
++    const title = isObject(body) ? body.title : undefined;
++    if (typeof title !== "string" || title.length < 1 || title.length > 200) {
++      send(res, 400, { error: "title must be 1 to 200 characters" });
++      return;
++    }
++    send(res, 201, create(title));
++    return;
++  }
++  const match = /^\/todos\/(\d+)$/.exec(path);
++  if (match && req.method === "PATCH") {
++    const body = await readJson(req, res);
++    if (body === undefined) return;
++    if (!isObject(body) || typeof body.done !== "boolean") {
++      send(res, 400, { error: "done must be a boolean" });
++      return;
++    }
++    const todo = update(Number(match[1]), body.done);
++    if (todo) send(res, 200, todo);
++    else send(res, 404, { error: "not found" });
++    return;
++  }
++  if (match && req.method === "DELETE") {
++    if (remove(Number(match[1]))) send(res, 204);
++    else send(res, 404, { error: "not found" });
++    return;
++  }
++  send(res, 404, { error: "not found" });
++}
++
++createServer((req, res) => {
++  handle(req, res).catch(() => {
++    if (!res.headersSent) send(res, 500, { error: "internal error" });
++    else res.end();
++  });
++}).listen(8080);

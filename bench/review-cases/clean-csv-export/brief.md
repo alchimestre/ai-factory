@@ -1,0 +1,1 @@
+`GET /export.csv` answers the orders as CSV with a header line `id,customer,total`, `text/csv; charset=utf-8`, and `content-disposition: attachment; filename="orders.csv"`. Fields follow RFC 4180: a field containing a comma, a double quote, a CR or a LF is wrapped in double quotes, and inner double quotes are doubled. Lines end with CRLF. Cover the quoting with tests.

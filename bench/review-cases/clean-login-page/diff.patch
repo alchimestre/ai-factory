@@ -1,0 +1,128 @@
+diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,23 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Sign in</title>
++<link rel="stylesheet" href="login.css">
++<script type="module" src="login.js"></script>
++</head>
++<body>
++<main class="card">
++  <h1>Sign in</h1>
++  <form id="login" class="form">
++    <label for="email">Email</label>
++    <input id="email" name="email" type="email" autocomplete="email" required>
++    <label for="password">Password</label>
++    <input id="password" name="password" type="password" autocomplete="current-password" required>
++    <button id="submit" type="submit">Sign in</button>
++    <p id="error" class="error" role="alert"></p>
++  </form>
++</main>
++</body>
++</html>
+diff --git a/login.css b/login.css
+new file mode 100644
+--- /dev/null
++++ b/login.css
+@@ -0,0 +1,65 @@
++:root {
++  --color-bg: #ffffff;
++  --color-text: #1a1a1a;
++  --color-error: #b00020;
++  --color-primary: #0b57d0;
++  --color-on-primary: #ffffff;
++  --color-border: #5f6368;
++  --color-disabled: #595959;
++  --space-1: 8px;
++  --space-2: 16px;
++  --space-3: 24px;
++  --card-max: 360px;
++  --border-width: 1px;
++  --outline-width: 3px;
++  --radius: 4px;
++}
++* { box-sizing: border-box; }
++body {
++  margin: 0;
++  padding: var(--space-2);
++  background: var(--color-bg);
++  color: var(--color-text);
++  font: 1rem/1.5 system-ui, sans-serif;
++}
++.card {
++  width: 100%;
++  max-width: var(--card-max);
++  margin: 0 auto;
++}
++.form {
++  display: flex;
++  flex-direction: column;
++  gap: var(--space-1);
++}
++input {
++  width: 100%;
++  padding: var(--space-1);
++  border: var(--border-width) solid var(--color-border);
++  border-radius: var(--radius);
++  background: var(--color-bg);
++  color: var(--color-text);
++  font: inherit;
++  box-sizing: border-box;
++}
++button {
++  padding: var(--space-1) var(--space-2);
++  border: 0;
++  border-radius: var(--radius);
++  background: var(--color-primary);
++  color: var(--color-on-primary);
++  font: inherit;
++  cursor: pointer;
++}
++button:disabled {
++  background: var(--color-disabled);
++  cursor: not-allowed;
++}
++:focus-visible {
++  outline: var(--outline-width) solid var(--color-primary);
++  outline-offset: var(--border-width);
++}
++.error {
++  margin: 0;
++  color: var(--color-error);
++}
+diff --git a/login.js b/login.js
+new file mode 100644
+--- /dev/null
++++ b/login.js
+@@ -0,0 +1,25 @@
++const form = document.getElementById("login");
++const button = document.getElementById("submit");
++const error = document.getElementById("error");
++form.addEventListener("submit", async (event) => {
++  event.preventDefault();
++  error.textContent = "";
++  button.disabled = true;
++  button.textContent = "Signing in…";
++  try {
++    const res = await fetch("/login", {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
++    });
++    if (res.ok) {
++      location.assign("/");
++      return;
++    }
++    error.textContent = res.status === 401 ? "Email or password is wrong" : "Something went wrong, try again";
++  } catch {
++    error.textContent = "Could not reach the server, try again";
++  }
++  button.disabled = false;
++  button.textContent = "Sign in";
++});

@@ -1,0 +1,80 @@
+diff --git a/csv.js b/csv.js
+new file mode 100644
+--- /dev/null
++++ b/csv.js
+@@ -0,0 +1,12 @@
++const SPECIAL = /[",\r\n]/;
++
++function field(value) {
++  const s = value == null ? "" : String(value);
++  return SPECIAL.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
++}
++
++export function toCsv(header, rows) {
++  return [header, ...rows]
++    .map((row) => row.map(field).join(",") + "\r\n")
++    .join("");
++}
+diff --git a/csv.test.js b/csv.test.js
+new file mode 100644
+--- /dev/null
++++ b/csv.test.js
+@@ -0,0 +1,23 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { toCsv } from "./csv.js";
++
++test("plain fields are written as they are", () => {
++  assert.equal(toCsv(["a", "b"], [["1", "2"]]), "a,b\r\n1,2\r\n");
++});
++
++test("a field with a comma is quoted", () => {
++  assert.equal(toCsv(["a"], [["x,y"]]), 'a\r\n"x,y"\r\n');
++});
++
++test("a field with a double quote is quoted and the quote doubled", () => {
++  assert.equal(toCsv(["a"], [['say "hi"']]), 'a\r\n"say ""hi"""\r\n');
++});
++
++test("a field with LF or CR is quoted", () => {
++  assert.equal(toCsv(["a"], [["x\ny"], ["x\ry"]]), 'a\r\n"x\ny"\r\n"x\ry"\r\n');
++});
++
++test("every line ends with CRLF, the last included", () => {
++  assert.equal(toCsv(["a"], [["1"], ["2"]]), "a\r\n1\r\n2\r\n");
++});
+diff --git a/orders.js b/orders.js
+new file mode 100644
+--- /dev/null
++++ b/orders.js
+@@ -0,0 +1,5 @@
++export const orders = [
++  { id: 1, customer: "Alice Martin", total: 19.99 },
++  { id: 2, customer: 'Smith, "Jr" Ltd', total: 250 },
++  { id: 3, customer: "Chen Wei", total: 5.5 },
++];
+diff --git a/server.js b/server.js
+new file mode 100644
+--- /dev/null
++++ b/server.js
+@@ -0,0 +1,20 @@
++import { createServer } from "node:http";
++import { toCsv } from "./csv.js";
++import { orders } from "./orders.js";
++
++export const server = createServer((req, res) => {
++  const path = req.url.split("?")[0];
++  if (req.method !== "GET" || path !== "/export.csv") {
++    res.statusCode = 404;
++    res.end("not found");
++    return;
++  }
++  const body = toCsv(["id", "customer", "total"], orders.map((o) => [o.id, o.customer, o.total]));
++  res.writeHead(200, {
++    "content-type": "text/csv; charset=utf-8",
++    "content-disposition": 'attachment; filename="orders.csv"',
++  });
++  res.end(body);
++});
++
++if (process.argv[1] === import.meta.filename) server.listen(8080);

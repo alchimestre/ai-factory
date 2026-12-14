@@ -1,0 +1,88 @@
+diff --git a/retry.js b/retry.js
+new file mode 100644
+--- /dev/null
++++ b/retry.js
+@@ -0,0 +1,20 @@
++export async function retry(
++  fn,
++  { attempts = 3, baseMs = 100, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
++) {
++  if (!Number.isInteger(attempts) || attempts < 1) {
++    throw new RangeError("attempts must be an integer >= 1");
++  }
++  let lastError;
++  for (let n = 1; n <= attempts; n++) {
++    try {
++      return await fn();
++    } catch (err) {
++      lastError = err;
++    }
++    if (n < attempts) {
++      await sleep(baseMs * 2 ** (n - 1));
++    }
++  }
++  throw lastError;
++}
+diff --git a/retry.test.js b/retry.test.js
+new file mode 100644
+--- /dev/null
++++ b/retry.test.js
+@@ -0,0 +1,58 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { retry } from "./retry.js";
++
++function fakeSleep() {
++  const waits = [];
++  const sleep = async (ms) => {
++    waits.push(ms);
++  };
++  return { waits, sleep };
++}
++
++test("returns the result of the first try without waiting", async () => {
++  const { waits, sleep } = fakeSleep();
++  let calls = 0;
++  const fn = async () => {
++    calls++;
++    return "ok";
++  };
++  assert.equal(await retry(fn, { sleep }), "ok");
++  assert.equal(calls, 1);
++  assert.deepEqual(waits, []);
++});
++
++test("succeeds on the third try after waiting 100 then 200 ms", async () => {
++  const { waits, sleep } = fakeSleep();
++  let calls = 0;
++  const fn = async () => {
++    calls++;
++    if (calls < 3) throw new Error(`fail ${calls}`);
++    return "ok";
++  };
++  assert.equal(await retry(fn, { sleep }), "ok");
++  assert.equal(calls, 3);
++  assert.deepEqual(waits, [100, 200]);
++});
++
++test("rethrows the last error and does not wait after the final attempt", async () => {
++  const { waits, sleep } = fakeSleep();
++  const errors = [new Error("fail 1"), new Error("fail 2"), new Error("fail 3")];
++  let calls = 0;
++  const fn = async () => {
++    throw errors[calls++];
++  };
++  await assert.rejects(retry(fn, { sleep }), (err) => err === errors[2]);
++  assert.equal(calls, 3);
++  assert.deepEqual(waits, [100, 200]);
++});
++
++test("rejects with RangeError and never calls fn when attempts is 0", async () => {
++  const { sleep } = fakeSleep();
++  let calls = 0;
++  const fn = async () => {
++    calls++;
++  };
++  await assert.rejects(retry(fn, { attempts: 0, sleep }), RangeError);
++  assert.equal(calls, 0);
++});
