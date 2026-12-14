@@ -85,27 +85,62 @@ test('a published feature starts before the reply ends, one whose dependency is 
   assert.deepEqual(startedBeforeEnd, ['alpha', 'beta']);
 });
 
-test('a published brief that relies on the skeleton waits for the skeleton section', async () => {
-  const planner = publishing();
-  const briefs: Record<string, string> = {};
-  const done = deliverPlan({
-    designRequested: () => false,
-    reply: planner.reply,
-    subscribe: planner.subscribe,
-    deliver: async (feature, brief) => {
-      briefs[feature] = brief;
-      return ok(feature);
+// Skeleton files handed over like the planner does, with the calls the installer and the deliveries make in order.
+function skeletonDeps(planner: ReturnType<typeof publishing>, install: (files: unknown[]) => Promise<void>, calls: string[]) {
+  let accept: (files: { path: string; content: string }[]) => void = () => {};
+  return {
+    publishFiles: (files: { path: string; content: string }[]) => accept(files),
+    deps: {
+      designRequested: () => false,
+      reply: planner.reply,
+      subscribe: planner.subscribe,
+      subscribeSkeleton: (callback: typeof accept) => {
+        accept = callback;
+        return () => {};
+      },
+      installSkeleton: async (files: unknown[]) => {
+        calls.push('install');
+        await install(files);
+      },
+      deliver: async (feature: string, brief: string) => {
+        calls.push(`deliver ${feature}: ${brief}`);
+        return ok(feature);
+      },
+      store: async () => {},
     },
-    store: async () => {},
-  });
+  };
+}
+
+test('a published brief that relies on the skeleton waits for the files, which are installed before it starts', async () => {
+  const planner = publishing();
+  const calls: string[] = [];
+  const { deps, publishFiles } = skeletonDeps(planner, () => sleep(20), calls);
+  const done = deliverPlan(deps);
   planner.publish('alpha', 'Objective A.\nShared skeleton: yes');
   await sleep(10);
-  assert.deepEqual(briefs, {});
-  planner.publish('Shared skeleton', 'SKELETON');
-  await sleep(10);
-  assert.match(briefs.alpha, /SKELETON/);
+  assert.deepEqual(calls, []);
+  publishFiles([{ path: 'server.js', content: 'X' }]);
+  await sleep(5);
+  assert.deepEqual(calls, ['install']);
+  await sleep(40);
+  assert.deepEqual(calls, ['install', 'deliver alpha: Objective A.\nThe shared files server.js exist on integration; never edit them.']);
   planner.release();
   await done;
+});
+
+test('when the skeleton cannot be installed no feature starts and the error is reported', async () => {
+  const planner = publishing();
+  const calls: string[] = [];
+  const { deps, publishFiles } = skeletonDeps(planner, async () => {
+    throw new Error('integrator down');
+  }, calls);
+  const done = deliverPlan(deps);
+  publishFiles([{ path: 'server.js', content: 'X' }]);
+  planner.publish('alpha', 'Objective A.\nShared skeleton: yes');
+  planner.release();
+  const text = await done;
+  assert.deepEqual(calls, ['install']);
+  assert.match(text, /integrator down/);
 });
 
 test('the stored plan is the union: published sections win, unpublished reply sections are added', async () => {

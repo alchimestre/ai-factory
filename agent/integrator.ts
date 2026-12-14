@@ -1,6 +1,9 @@
 import { mkdirSync } from 'node:fs';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
+import { skeletonProblem, type SkeletonFile } from './skeleton.ts';
 import { BadRequest, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
@@ -16,6 +19,7 @@ type MergeRequest = { feature: string; branch: string; sha: string };
 type MergeResult =
   | { status: 'merged'; candidate: string; base: string; sameTree: boolean }
   | { status: 'conflict'; files: string[] }
+  | { status: 'skeleton'; paths: string[] }
   | { status: 'already integrated'; integration: string };
 type Git = (args: string[]) => Promise<string>;
 export type Repo = { dir: string; url: string; podName: string };
@@ -53,6 +57,15 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     }
     const result = await mergeFeature(repo, { feature, branch, sha });
     log('merge', { caller, feature, branch, sha, ...result });
+    if (result.status === 'skeleton') return reply(response, HTTP_CONFLICT, { error: `the candidate changes shared skeleton files: ${result.paths.join(', ')}`, paths: result.paths });
+    return reply(response, HTTP_OK, result);
+  }
+  if (request.method === 'POST' && request.url === '/skeleton') {
+    const files = (body as { files?: unknown }).files;
+    const problem = skeletonProblem(files);
+    if (problem) return reply(response, HTTP_BAD_REQUEST, { error: problem });
+    const result = await installSkeleton(repo, files as SkeletonFile[]);
+    log('skeleton', { caller, ...result });
     return reply(response, HTTP_OK, result);
   }
   if (request.method === 'POST' && request.url === '/promotions') {
@@ -61,7 +74,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     log('promotion', { caller, candidate: body.candidate, ...result });
     return reply(response, 'error' in result ? HTTP_CONFLICT : HTTP_OK, result);
   }
-  reply(response, HTTP_NOT_FOUND, { error: 'POST /merges or POST /promotions only' });
+  reply(response, HTTP_NOT_FOUND, { error: 'POST /merges, POST /promotions or POST /skeleton only' });
 }
 
 // Merges `sha` from the feature branch onto integration (main while integration does not exist) and pushes the
@@ -85,10 +98,65 @@ export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRe
     const { stderr, message } = failure as { stderr?: string; message: string };
     throw new Error(`git merge of ${sha} failed without conflicts: ${stderr?.trim() || message}`);
   }
+  const touched = (await git(['diff', '--no-renames', '--name-only', base, 'HEAD'])).split('\n').filter(Boolean);
+  const recorded = await recordedSkeleton(repo);
+  const protectedPaths = touched.filter((path) => recorded.has(path));
+  if (protectedPaths.length) return { status: 'skeleton', paths: protectedPaths };
   const candidate = await git(['rev-parse', 'HEAD']);
   await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, 12)}`]);
   const sameTree = (await git(['rev-parse', 'HEAD^{tree}'])) === (await git(['rev-parse', `${sha}^{tree}`]));
   return { status: 'merged', candidate, base: await git(['rev-parse', base]), sameTree };
+}
+
+// The skeleton paths are kept inside .git, which `freshBase` neither resets nor cleans.
+const skeletonRecord = (repo: Repo) => join(repo.dir, '.git', 'skeleton-paths.json');
+
+async function recordedSkeleton(repo: Repo): Promise<Set<string>> {
+  try {
+    return new Set(JSON.parse(await readFile(skeletonRecord(repo), 'utf8')) as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+// Writes every skeleton file that is absent on integration in one commit pushed to integration, and records all the paths as untouchable.
+export async function installSkeleton(repo: Repo, files: SkeletonFile[]): Promise<{ written: string[]; unchanged: string[] }> {
+  const git = gitIn(repo);
+  const base = await freshBase(repo);
+  await git(['checkout', '--detach', base]);
+  const root = resolve(repo.dir);
+  const written: string[] = [];
+  const unchanged: string[] = [];
+  for (const { path, content } of files) {
+    const exists = await git(['cat-file', '-e', `${base}:${path}`]).then(() => true, () => false);
+    if (exists) {
+      unchanged.push(path);
+      continue;
+    }
+    const target = resolve(root, path);
+    if (!target.startsWith(root + sep)) throw new BadRequest(`path ${path} is outside the repository`);
+    // A symlink or a file in the way would send the write outside the repository or make mkdir fail.
+    let walked = root;
+    for (const part of path.split('/').filter(Boolean)) {
+      walked = join(walked, part);
+      const info = await lstat(walked).catch(() => undefined);
+      if (!info) break;
+      if (info.isSymbolicLink()) throw new BadRequest(`path ${path} goes through a symlink`);
+      if (!info.isDirectory() && walked !== target) throw new BadRequest(`path ${path} goes through a file`);
+    }
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, content);
+    written.push(path);
+  }
+  if (written.length) {
+    await git(['--literal-pathspecs', 'add', '--', ...written]);
+    await git(['commit', '--message', 'chore: shared skeleton']);
+    await git(['push', 'origin', `HEAD:refs/heads/${INTEGRATION}`]);
+  }
+  const recorded = await recordedSkeleton(repo);
+  for (const { path } of files) recorded.add(path);
+  await writeFile(skeletonRecord(repo), JSON.stringify([...recorded]));
+  return { written, unchanged };
 }
 
 // A failed abort is ignored only when no merge is in progress, which is what `git merge --abort` complains about.

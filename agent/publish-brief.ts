@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseOutline, parseOutlineLine } from './plan.ts';
+import { skeletonProblem, type SkeletonFile } from './skeleton.ts';
 import { BadRequest, HTTP_NOT_FOUND, readJson, reply, requireCaller } from './service.ts';
 
 const HTTP_NO_CONTENT = 204;
@@ -9,6 +10,11 @@ export const PLANNER = /^planner-\d+$/;
 // Receives a published section of the plan; one per `deliver_plan` that is waiting, keyed by its plan id (the run's conversation id).
 export type AcceptSection = (heading: string, text: string) => void;
 export const waitingPlans = new Map<string, AcceptSection>();
+
+// Receives the skeleton files of a plan; one per `deliver_plan` that is waiting, keyed like `waitingPlans`.
+export type AcceptSkeleton = (files: SkeletonFile[]) => void;
+export const waitingSkeletons = new Map<string, AcceptSkeleton>();
+export const SKELETON_HEADING_REFUSAL = 'publish the shared skeleton with publish_skeleton';
 
 // The plans, by plan id, whose planner requested a design system; the orchestrator drops an id when that plan's delivery ends.
 export const requestedDesigns = new Set<string>();
@@ -47,9 +53,23 @@ export async function publishBrief(request: IncomingMessage, response: ServerRes
     if (typeof value !== 'string' || value.trim() === '') throw new BadRequest(`${name} must be a non-empty string`);
   }
   if (/[\r\n]/.test(heading as string)) throw new BadRequest('heading must be one line');
+  if ((heading as string).trim().toLowerCase() === 'shared skeleton') throw new BadRequest(SKELETON_HEADING_REFUSAL);
   const accept = waitingPlans.get(planId as string);
   if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
   if ((heading as string).trim().toLowerCase() === 'outline') refuseUnreadableOutline(text as string);
   accept((heading as string).trim(), text as string);
+  response.writeHead(HTTP_NO_CONTENT).end();
+}
+
+// POST /plan/skeleton: a planner hands over the shared files of the plan being written.
+export async function publishSkeleton(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  if (requireCaller(request, response, PLANNER) === undefined) return;
+  const { planId, files } = await readJson<{ planId: unknown; files: unknown }>(request, MAX_BRIEF_BODY_BYTES);
+  if (typeof planId !== 'string' || planId.trim() === '') throw new BadRequest('planId must be a non-empty string');
+  const problem = skeletonProblem(files);
+  if (problem) throw new BadRequest(problem);
+  const accept = waitingSkeletons.get(planId);
+  if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
+  accept(files as SkeletonFile[]);
   response.writeHead(HTTP_NO_CONTENT).end();
 }

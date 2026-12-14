@@ -96,7 +96,7 @@ flowchart LR
 ### Planning
 
 1. Given a `Plan id:` line, the planner publishes one shared `Outline` (every feature with its dependencies, then the shared contracts) to the orchestrator with `publish_brief`, which posts to `POST /plan/brief` on `ORCHESTRATOR_URL` (planner callers only). Its reply holds only the assumptions and the features too large to build.
-2. When several features extend an application whose shared files (`server.js`, `package.json`) do not exist yet, the planner also publishes a `## Shared skeleton`: those files written once, with a loader over a per-feature module directory. The orchestrator inserts it into each brief marked `Shared skeleton: yes`, so those features run in one wave without merge conflicts.
+2. When several features extend an application whose shared files (`server.js`, `package.json`) do not exist yet, the planner also publishes the shared files with `publish_skeleton`: a loader over a per-feature module directory. Before the first feature starts, the orchestrator has the integrator commit those absent on integration (`POST /skeleton`, one `chore: shared skeleton` commit) and the integrator then refuses (409) any candidate that changes them. Each brief marked `Shared skeleton: yes` names the files instead of carrying them, so those features run in one wave without merge conflicts.
 3. The orchestrator asks the planner for every feature's brief concurrently, each in its own A2A conversation (`Feature: <name>` plus the outline), and retries a failed request once.
 4. Each feature starts as soon as its brief arrives (published, or found in the planner's reply) and its dependencies are integrated.
 

@@ -76,6 +76,7 @@
   <path d="M140,380 L140,430" class="call" marker-end="url(#c)"/><text x="148" y="410" class="edge">inspections (ui, ux)</text>
   <path d="M500,380 L500,430" class="line" marker-end="url(#a)"/>
   <path d="M700,380 L700,430" class="line" marker-end="url(#a)"/>
+  <path d="M700,380 L750,380 L750,430" class="line" marker-end="url(#a)"/><text x="758" y="410" class="edge">POST /skeleton</text>
 
   <rect x="20" y="430" width="160" height="56" rx="8" class="box"/>
   <text x="100" y="455" text-anchor="middle" font-weight="600">Launcher</text>

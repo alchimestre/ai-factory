@@ -13,8 +13,10 @@ test('the Design system line is replaced by the section body verbatim', () => {
 });
 
 test('the Shared skeleton line still works alone and together with the Design system line', () => {
-  assert.deepEqual(briefFor(briefs('A\nShared skeleton: yes'), 'alpha', 'SKEL'), { brief: 'A\nSKEL' });
-  assert.deepEqual(briefFor(briefs('A\n- Shared skeleton: yes\n- Design system: yes'), 'alpha', 'SKEL', 'DESIGN'), { brief: 'A\nSKEL\nDESIGN' });
+  const skeleton = [{ path: 'server.js', content: 'SECRET' }, { path: 'package.json', content: '{}' }];
+  const sentence = 'The shared files server.js, package.json exist on integration; never edit them.';
+  assert.deepEqual(briefFor(briefs('A\nShared skeleton: yes'), 'alpha', skeleton), { brief: `A\n${sentence}` });
+  assert.deepEqual(briefFor(briefs('A\n- Shared skeleton: yes\n- Design system: yes'), 'alpha', skeleton, 'DESIGN'), { brief: `A\n${sentence}\nDESIGN` });
 });
 
 test('usesDesign recognizes the line plain, as a list item and with stray spaces, and nothing else', () => {
@@ -25,7 +27,7 @@ test('usesDesign recognizes the line plain, as a list item and with stray spaces
 });
 
 test('a brief relying on a missing design system is refused with the feature named; others are not', () => {
-  const refused = briefFor(briefs('A\nDesign system: yes'), 'alpha', 'SKEL');
+  const refused = briefFor(briefs('A\nDesign system: yes'), 'alpha', [{ path: 'a', content: 'b' }]);
   assert.ok('error' in refused && refused.error.includes('alpha') && /Design system/.test(refused.error));
   assert.deepEqual(briefFor(briefs('A'), 'alpha'), { brief: 'A' });
 });

@@ -13,7 +13,7 @@ import { coderEnv, coderExtension } from './coder.ts';
 import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
 import { plannerExtension, plannerInstructions } from './planner.ts';
 import { parseReviewMerge } from './reviewer.ts';
-import { publishBrief, recordDesignRequest } from './publish-brief.ts';
+import { publishBrief, publishSkeleton, recordDesignRequest } from './publish-brief.ts';
 import { questionsRoute } from './questions.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
@@ -98,6 +98,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/brief') return publishBrief(request, response);
+  if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/skeleton') return publishSkeleton(request, response);
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/design-requested') return recordDesignRequest(request, response);
   if (role === 'orchestrator' && await questionsRoute(request, response)) return;
   if (await a2a(request, response)) return;

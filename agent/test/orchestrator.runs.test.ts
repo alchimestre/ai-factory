@@ -3,11 +3,22 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, test } from 'node:test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { after, afterEach, test } from 'node:test';
 import { CoderPool, codersOf } from '../coder-pool.ts';
 import { orchestratorExtension } from '../orchestrator.ts';
+import { waitingSkeletons } from '../publish-brief.ts';
+import type { SkeletonFile } from '../skeleton.ts';
 
-const SKELETON = '`server.js`:\n```js\nconst a = 1;\n```';
+// The integrator: it accepts every skeleton.
+const integrator = createServer((_request, response) => response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"written":[],"unchanged":[]}'));
+await new Promise<void>((resolve) => integrator.listen(0, '127.0.0.1', resolve));
+after(() => {
+  integrator.closeAllConnections();
+  integrator.close();
+});
 const repo = join(mkdtempSync(join(tmpdir(), 'runs-')), 'code.git');
 execFileSync('git', ['init', '--bare', repo]);
 
@@ -19,18 +30,22 @@ afterEach(() => {
 
 // The planner answers with `plans[taskId prefix]`; a coder call is recorded. The empty repository makes every
 // delivery end at once with "no new commit", so only the request the coder received matters.
-function setup(plans: Record<string, string | Error>) {
+function setup(plans: Record<string, string | Error>, skeletons: Record<string, SkeletonFile[]> = {}) {
   const requests: string[] = [];
   const ask = async (url: string, id: string, text: string) => {
     if (url === 'planner') {
-      const plan = plans[id.replace(/-plan(-whole)?$/, '')];
+      const run = id.replace(/-plan(-whole)?$/, '');
+      // The planner publishes its skeleton files while its reply is still pending.
+      await sleep(5);
+      if (skeletons[run]) waitingSkeletons.get(run)?.(skeletons[run]);
+      const plan = plans[run];
       if (plan instanceof Error) throw plan;
       return plan;
     }
     requests.push(text);
     return 'Pushed.';
   };
-  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: `http://127.0.0.1:${(integrator.address() as AddressInfo).port}`, judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
   const dataDir = mkdtempSync(join(tmpdir(), 'runs-data-'));
   dataDirs.push(dataDir);
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
@@ -70,16 +85,20 @@ test('a run that plans after another run finished delivers its own brief', async
   assert.match(await firstRequest('B', 'alpha'), /Brief of B/);
 });
 
-test('a run inserts its own skeleton in place of the marker line', async () => {
+test('a run names its own skeleton paths in place of the marker line, without file contents', async () => {
   const { firstRequest, plan } = setup({
-    A: `## alpha\nObjective.\n- Shared skeleton: yes\n\n## Shared skeleton\n${SKELETON}`,
-    B: '## alpha\nObjective.\n- Shared skeleton: yes\n\n## Shared skeleton\nOther skeleton',
+    A: '## alpha\nObjective.\n- Shared skeleton: yes',
+    B: '## alpha\nObjective.\n- Shared skeleton: yes',
+  }, {
+    A: [{ path: 'server.js', content: 'SECRET-CONTENT' }, { path: 'package.json', content: '{}' }],
+    B: [{ path: 'other.js', content: 'x' }],
   });
   await plan('A');
   await plan('B');
   const request = await firstRequest('A', 'alpha');
-  assert.ok(request.includes(`Objective.\n${SKELETON}`));
-  assert.ok(!request.includes('Other skeleton'));
+  assert.ok(request.includes('Objective.\nThe shared files server.js, package.json exist on integration; never edit them.'));
+  assert.ok(!request.includes('other.js'));
+  assert.ok(!request.includes('SECRET-CONTENT'));
   assert.ok(!request.includes('Shared skeleton: yes'));
 });
 

@@ -9,11 +9,12 @@ import { type Evidence, fitEvidence } from './evidence.ts';
 import { tracked } from './telemetry.ts';
 import { branchTip } from './branch-tip.ts';
 import { type Review, type ReviewMerge } from './reviewer.ts';
-import { parsePlan, planDesign, planSkeleton } from './plan.ts';
+import { parsePlan, planDesign } from './plan.ts';
+import type { SkeletonFile } from './skeleton.ts';
 import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
 
-import { briefFor, parsePages, parseReviews, storePlan } from './brief.ts';
-import { requestedDesigns, waitingPlans } from './publish-brief.ts';
+import { briefFor, parsePages, parseReviews, skeletonFile, storePlan } from './brief.ts';
+import { requestedDesigns, waitingPlans, waitingSkeletons } from './publish-brief.ts';
 import { askPerson, humanTimeoutMs, type About, type PersonAnswer } from './questions.ts';
 import { firstUserText } from './conversation.ts';
 import type { Coder, CoderPool } from './coder-pool.ts';
@@ -80,7 +81,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
   const reviews = new Map<string, Map<string, Promise<ReviewOutcome>>>();
   // The briefs and skeleton of each run's latest plan.
   const briefs = new Map<string, Map<string, string>>();
-  const skeletons = new Map<string, string>();
+  const skeletons = new Map<string, SkeletonFile[]>();
   const designs = new Map<string, string>();
   const reviewsOf = (run: string) => {
     let mine = reviews.get(run);
@@ -130,8 +131,8 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
         const reloaded = text === undefined ? undefined : parsePlan(text);
         if (text !== undefined && reloaded?.size) {
           briefs.set(run, reloaded);
-          const skeleton = planSkeleton(text);
-          if (skeleton !== undefined) skeletons.set(run, skeleton);
+          const files = await readFile(skeletonFile(plans, run), 'utf8').then((json) => JSON.parse(json) as SkeletonFile[], () => []);
+          if (files.length) skeletons.set(run, files);
           const design = planDesign(text);
           if (design !== undefined) designs.set(run, design);
         }
@@ -175,10 +176,15 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             waitingPlans.set(run, accept);
             return () => void (waitingPlans.get(run) === accept && waitingPlans.delete(run));
           },
+          subscribeSkeleton: (accept) => {
+            waitingSkeletons.set(run, accept);
+            return () => void (waitingSkeletons.get(run) === accept && waitingSkeletons.delete(run));
+          },
+          installSkeleton: (files) => new Factory(peers, `${taskId}-skeleton`, report).installSkeleton(files),
           designRequested: () => requestedDesigns.has(run),
           brief: (feature, outline, attempt) => ask(peers.plannerUrl, `${taskId}-brief-${feature}${attempt ? `-retry${attempt}` : ''}`, `${specification}\n\nOutline:\n${outline}\n\nFeature: ${feature}`, 'brief'),
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
-          store: (plan) => storePlan(plans, run, plan),
+          store: (plan, skeleton) => storePlan(plans, run, plan, skeleton),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
           settled: (feature, result) => {
             reportSettled(run, feature, result);
@@ -482,6 +488,12 @@ export class Factory {
     return { outcome, review: { ran: true, approved, findings }, ...(rework !== undefined && { rework }), ...(disputed && { disputed }) };
   }
 
+  // Puts the plan's shared files on integration; throws when the integrator refuses or fails.
+  async installSkeleton(files: SkeletonFile[]): Promise<void> {
+    const result = await this.call<{ written: string[]; unchanged: string[] }>(this.peers.integratorUrl, '/skeleton', { method: 'POST', body: JSON.stringify({ files }) });
+    this.report('skeleton', result);
+  }
+
   async integrate(features: Delivered[]): Promise<Integration> {
     const { lines, rework, integrated, head } = await this.merge(features);
     if (!head) return { text: lines.join('\n'), rework };
@@ -506,7 +518,15 @@ export class Factory {
   private async integrateOne(delivered: Delivered): Promise<{ text: string; integration?: string; rework?: string }> {
     let refusal = '';
     for (let attempt = 1; attempt <= MERGE_ATTEMPTS; attempt++) {
-      const merge = await this.call<Merge>(this.peers.integratorUrl, '/merges', { method: 'POST', body: JSON.stringify(delivered) });
+      let merge: Merge;
+      try {
+        merge = await this.call<Merge>(this.peers.integratorUrl, '/merges', { method: 'POST', body: JSON.stringify(delivered) });
+      } catch (error) {
+        // A 409 names the shared skeleton files the candidate changes: the coder restores them.
+        const { status, reply } = error as { status?: number; reply?: { error?: unknown } };
+        if (status !== 409 || typeof reply?.error !== 'string') throw error;
+        return { text: `the integrator refused it: ${reply.error}`, rework: `${reply.error}. Restore them to their content on integration (call \`git_merge\` with integration, then check out their integration version) and commit.` };
+      }
       this.report('merge', { ...delivered, ...merge });
       if (merge.status === 'already integrated') return { text: 'already on integration.', integration: merge.integration };
       if (merge.status === 'conflict') return conflictRework(merge.files);

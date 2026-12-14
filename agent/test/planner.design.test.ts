@@ -40,7 +40,7 @@ const prompt = readFileSync(new URL('../prompts/planner.md', import.meta.url), '
 
 test('with a designer the planner has request_design and its prompt carries the design rules', () => {
   const names = allToolsOf(plannerExtension('http://orchestrator', { url: 'http://designer', conversationOf: history })).map((tool) => tool.name);
-  assert.deepEqual(names, ['publish_brief', 'write_brief', 'finish_plan', 'request_design']);
+  assert.deepEqual(names, ['publish_brief', 'publish_skeleton', 'write_brief', 'finish_plan', 'request_design']);
   const text = plannerInstructions(prompt, true);
   assert.match(text, /request_design/);
   assert.match(text, /Design system: yes/);
@@ -48,7 +48,7 @@ test('with a designer the planner has request_design and its prompt carries the 
 });
 
 test('without a designer there is no request_design tool and the prompt names neither it nor the design system', () => {
-  assert.deepEqual(allToolsOf(plannerExtension('http://orchestrator')).map((tool) => tool.name), ['publish_brief', 'write_brief', 'finish_plan']);
+  assert.deepEqual(allToolsOf(plannerExtension('http://orchestrator')).map((tool) => tool.name), ['publish_brief', 'publish_skeleton', 'write_brief', 'finish_plan']);
   const text = plannerInstructions(prompt, false);
   assert.doesNotMatch(text, /request_design/);
   assert.doesNotMatch(text, /Design system/);

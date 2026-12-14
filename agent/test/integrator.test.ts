@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { freshBase, mergeFeature, promote, type Repo } from '../integrator.ts';
+import { freshBase, installSkeleton, mergeFeature, promote, type Repo } from '../integrator.ts';
 
 // A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -79,6 +79,29 @@ test('a merge that fails without conflicts aborts the merge in progress and thro
   await assert.rejects(mergeFeature(repo, branches.greet), /hook says no/);
   assert.equal(git(repo.dir, 'status', '--porcelain'), '');
   assert.throws(() => git(repo.dir, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD'));
+});
+
+test('the skeleton writes absent files in one commit, leaves existing ones and commits nothing the second time', async () => {
+  const { origin } = makeOrigin();
+  const repo: Repo = { dir: mkdtempSync(join(tmpdir(), 'integrator-')), url: origin, podName: 'integrator-0' };
+  const files = [{ path: 'server.js', content: 'listen();\n' }, { path: 'README.md', content: 'replaced\n' }, { path: 'features/a.js', content: 'a\n' }];
+  assert.deepEqual(await installSkeleton(repo, files), { written: ['server.js', 'features/a.js'], unchanged: ['README.md'] });
+  assert.equal(git(origin, 'log', '-1', '--format=%s', 'integration'), 'chore: shared skeleton');
+  assert.equal(git(origin, 'show', 'integration:server.js'), 'listen();');
+  assert.equal(git(origin, 'show', 'integration:features/a.js'), 'a');
+  assert.equal(git(origin, 'show', 'integration:README.md'), 'app');
+  const head = git(origin, 'rev-parse', 'integration');
+  assert.deepEqual(await installSkeleton(repo, files), { written: [], unchanged: ['server.js', 'README.md', 'features/a.js'] });
+  assert.equal(git(origin, 'rev-parse', 'integration'), head);
+});
+
+test('a candidate that changes a skeleton path is refused with the path, one that leaves them alone merges', async () => {
+  const { origin, branches } = makeOrigin();
+  const repo: Repo = { dir: mkdtempSync(join(tmpdir(), 'integrator-')), url: origin, podName: 'integrator-0' };
+  await installSkeleton(repo, [{ path: 'server.js', content: 'listen();\n' }, { path: 'README.md', content: 'x\n' }]);
+  assert.deepEqual(await mergeFeature(repo, branches.greet), { status: 'skeleton', paths: ['README.md'] });
+  assert.equal(git(origin, 'for-each-ref', 'refs/candidates'), '');
+  assert.equal((await mergeFeature(repo, branches.count)).status, 'merged');
 });
 
 function makeOrigin() {

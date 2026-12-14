@@ -5,6 +5,7 @@ import { renderBrief, REVIEW_NAMES, SCOPES } from './brief.ts';
 import { capDesign, DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { type EntriesApi, firstUserText } from './conversation.ts';
 import { logger } from './service.ts';
+import { skeletonProblem, type SkeletonFile } from './skeleton.ts';
 
 // `conversationOf`: the planner conversation a tool call runs in, looked up by its id (the harness's `conversation`).
 export type DesignerAccess = { url: string; conversationOf(id: ConversationId, context: unknown): Promise<EntriesApi | undefined> };
@@ -15,7 +16,7 @@ type Schema = ReturnType<typeof str>;
 const raw = (schema: Record<string, unknown>) => schema as unknown as Schema;
 const reply = (text: string, isError: boolean) => ({ output: [{ type: 'text' as const, text }], isError });
 const NO_PLAN_ID = 'no plan id in this conversation: reply with the brief instead';
-const PLAN_HEADINGS = ['outline', 'shared skeleton'];
+const PLAN_HEADINGS = ['outline'];
 
 // The plan id of the run this planner conversation serves: the last `Plan id: <id>` line of its first user message,
 // where the orchestrator put it. It is never taken from the model.
@@ -68,18 +69,44 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
   };
   const publish = defineTool({
     name: 'publish_brief',
-    description: 'Publish the `Outline` or the `Shared skeleton` of the plan to the orchestrator. Feature briefs are published with write_brief. '
+    description: 'Publish the `Outline` of the plan to the orchestrator. Feature briefs are published with write_brief, the shared files with publish_skeleton. '
       + 'Use only for a plan run, not a brief request. Returns `published`, or the error.',
     parameters: obj({
-      heading: str({ description: '`Outline` or `Shared skeleton`' }),
+      heading: str({ description: '`Outline`' }),
       text: str({ description: 'The section body, without the `## <heading>` line' }),
     }),
     replay: 'safe',
     execute: async ({ heading, text }, api, context) => {
       const planId = await planIdFor(api, context);
       if (planId === undefined) return reply(NO_PLAN_ID, true);
+      if (heading.trim().toLowerCase() === 'shared skeleton') return reply('publish the shared files with publish_skeleton', true);
       if (!PLAN_HEADINGS.includes(heading.trim().toLowerCase())) return reply('publish feature briefs with write_brief', true);
       return publishSection(planId, heading, text);
+    },
+  });
+  const publishSkeleton = defineTool({
+    name: 'publish_skeleton',
+    description: 'Publish the shared files of the plan (entry file, package.json, loader) to the orchestrator, which puts those that are absent on the integration branch '
+      + 'before the first feature starts and refuses every later change to them. Call it once, right after the outline. Returns `published`, or the error.',
+    parameters: obj({
+      files: arr(obj({
+        path: str({ description: 'Relative path, without a leading / or .. segments' }),
+        content: str({ description: 'The full file content' }),
+      })),
+    }),
+    replay: 'safe',
+    execute: async ({ files }, api, context) => {
+      const planId = await planIdFor(api, context);
+      if (planId === undefined) return reply(NO_PLAN_ID, true);
+      const problem = skeletonProblem(files);
+      if (problem) return reply(problem, true);
+      try {
+        const response = await post('/plan/skeleton', { planId, files: files as SkeletonFile[] });
+        if (response.ok) return reply('published', false);
+        return reply(`${response.status} ${(await response.text()).slice(0, PUBLISH_ERROR_CHARS)}`, true);
+      } catch (error) {
+        return reply(`not published: ${error}`, true);
+      }
     },
   });
   const writeBrief = defineTool({
@@ -126,7 +153,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       return { ...reply(parts.join('\n\n'), false), control: { terminate: true as const } };
     },
   });
-  if (!designer) return defineExtension({ name: 'planner', tools: [publish, writeBrief, finishPlan] });
+  if (!designer) return defineExtension({ name: 'planner', tools: [publish, publishSkeleton, writeBrief, finishPlan] });
 
   // Asks the designer, then publishes its answer, or NO_DESIGN when it fails, so briefs waiting on the section go on.
   const design = async (planId: string, specification: string) => {
@@ -186,5 +213,5 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       return { output: [{ type: 'text', text: 'requested' }], isError: false };
     },
   });
-  return defineExtension({ name: 'planner', tools: [publish, writeBrief, finishPlan, requestDesign] });
+  return defineExtension({ name: 'planner', tools: [publish, publishSkeleton, writeBrief, finishPlan, requestDesign] });
 }

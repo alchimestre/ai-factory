@@ -6,7 +6,7 @@ const TOKEN = 'factory-test-token';
 process.env.FACTORY_TOKEN = TOKEN;
 // service.ts reads FACTORY_TOKEN when loaded, so everything that imports it is loaded after the variable is set.
 const { createServer } = await import('../service.ts');
-const { MAX_BRIEF_BODY_BYTES, publishBrief, waitingPlans } = await import('../publish-brief.ts');
+const { MAX_BRIEF_BODY_BYTES, publishBrief, publishSkeleton, waitingPlans, waitingSkeletons } = await import('../publish-brief.ts');
 const { plannerExtension } = await import('../planner.ts');
 
 const server = createServer((request, response) => publishBrief(request, response));
@@ -117,6 +117,43 @@ test('publish_brief refuses without a plan id in the conversation', async () => 
   const refused = await publishTool(noPlanId).execute({ heading: 'Outline', text: 'x' }, { conversationId: 'run' }, {});
   assert.equal(refused.isError, true);
   assert.equal(refused.output[0].text, 'no plan id in this conversation: reply with the brief instead');
+});
+
+const skeletonTool = (conversationOf: typeof withPlanId) => (plannerExtension(url, undefined, conversationOf as never) as unknown as { tools: { name: string; execute: (args: object, api?: object, context?: object) => Promise<Result> }[] }).tools.find((tool) => tool.name === 'publish_skeleton')!;
+
+test('publish_brief refuses the Shared skeleton heading and names publish_skeleton', async () => {
+  const refused = await publishTool(withPlanId).execute({ heading: 'Shared skeleton', text: 'x' }, { conversationId: 'run' }, {});
+  assert.equal(refused.isError, true);
+  assert.match(refused.output[0].text, /publish_skeleton/);
+});
+
+test('publish_skeleton refuses no files, 11 files, an absolute path, a .. path and a missing plan id', async () => {
+  const file = (path: string) => ({ path, content: 'x' });
+  const eleven = Array.from({ length: 11 }, (_, index) => file(`f${index}.js`));
+  for (const files of [[], eleven, [file('/abs')], [file('a/../b')]]) {
+    const refused = await skeletonTool(withPlanId).execute({ files }, { conversationId: 'run' }, {});
+    assert.equal(refused.isError, true, JSON.stringify(files));
+  }
+  const noPlan = await skeletonTool(noPlanId).execute({ files: [file('a.js')] }, { conversationId: 'run' }, {});
+  assert.equal(noPlan.isError, true);
+});
+
+test('the skeleton route hands the files of a waiting plan on and refuses a bad body', async () => {
+  const files = [{ path: 'server.js', content: 'x' }];
+  const received: unknown[] = [];
+  waitingSkeletons.set('run', (given) => void received.push(given));
+  const route = createServer((request, response) => publishSkeleton(request, response));
+  await new Promise<void>((resolve) => route.listen(0, '127.0.0.1', resolve));
+  const send = (body: unknown) => fetch(`http://127.0.0.1:${(route.address() as AddressInfo).port}/plan/skeleton`, { method: 'POST', headers: { 'x-factory-caller': 'planner-0', 'x-factory-token': TOKEN }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await send({ planId: 'run', files })).status, 204);
+    assert.deepEqual(received, [files]);
+    assert.equal((await send({ planId: 'run', files: [] })).status, 400);
+    assert.equal((await send({ planId: 'other', files })).status, 404);
+  } finally {
+    route.closeAllConnections();
+    route.close();
+  }
 });
 
 test('publish_brief refuses a feature heading and points at write_brief', async () => {

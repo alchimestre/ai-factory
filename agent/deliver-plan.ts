@@ -1,6 +1,7 @@
 import { briefFor, usesDesign } from './brief.ts';
 import { DESIGNER_TIMEOUT_MS } from './designer.ts';
-import { completeSections, dependenciesOf, parseOutline, parsePlan, planDesign, planSection, planSkeleton } from './plan.ts';
+import { completeSections, dependenciesOf, parseOutline, parsePlan, planDesign, planSection } from './plan.ts';
+import type { SkeletonFile } from './skeleton.ts';
 
 // The outcome of delivering and integrating one feature, as `deliver_feature` words it.
 export type FeatureResult = { text: string; isError: boolean; delivered: boolean; integrated: boolean; branch?: string; sha?: string };
@@ -9,7 +10,11 @@ export type PlanDeps = {
   reply: Promise<string>;
   deliver: (feature: string, brief: string) => Promise<FeatureResult>;
   // Keeps the plan so `deliver_feature` can deliver one feature again.
-  store: (plan: string) => Promise<void>;
+  store: (plan: string, skeleton?: SkeletonFile[]) => Promise<void>;
+  // Registers where the planner's skeleton files go; returns the call that stops them. Without it none are published.
+  subscribeSkeleton?: (accept: (files: SkeletonFile[]) => void) => () => void;
+  // Puts the skeleton files on integration. Called once, before the first feature starts; a rejection keeps every feature from starting.
+  installSkeleton?: (files: SkeletonFile[]) => Promise<void>;
   // The final integration check over the delivered features; without it none runs.
   integrate?: (features: { feature: string; branch: string; sha: string }[]) => Promise<string>;
   // Registers where the planner's published sections go; returns the call that stops them. Without it nothing is published.
@@ -64,11 +69,21 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     return found;
   };
 
+  // The skeleton files of the plan and the outcome of putting them on integration: undefined when it worked or there is none.
+  let skeleton: SkeletonFile[] = [];
+  let skeletonInstall: Promise<string | undefined> | undefined;
+
   const run = async (feature: string, brief: string, needs: string[]) => {
     const verdicts = await Promise.all(needs.map((need) => slot(need).promise));
     const bad = needs.find((_, index) => verdicts[index] !== 'ok');
     if (bad !== undefined) {
       blocked.set(feature, bad);
+      slot(feature).settle('bad');
+      return;
+    }
+    const skeletonFailure = await skeletonInstall;
+    if (skeletonFailure !== undefined) {
+      results.set(feature, { text: `Not started: the shared skeleton could not be put on integration: ${skeletonFailure}`, isError: true, delivered: false, integrated: false });
       slot(feature).settle('bad');
       return;
     }
@@ -97,7 +112,6 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   const launch = () => {
     const plan = assemble();
     const briefs = parsePlan(plan);
-    const skeleton = planSkeleton(plan);
     const design = planDesign(plan);
     for (const [feature, raw] of briefs) {
       if (started.has(feature)) continue;
@@ -156,6 +170,12 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     for (const { name } of features) briefRequests.push(requestBrief(name, outline));
   };
 
+  const unsubscribeSkeleton = io.subscribeSkeleton?.((files) => {
+    if (ended || skeletonInstall) return;
+    skeleton = files;
+    skeletonInstall = (io.installSkeleton?.(files) ?? Promise.resolve()).then(() => undefined, (error) => String(error));
+    launch();
+  });
   const unsubscribe = io.subscribe?.((heading, body) => {
     const key = heading.toLowerCase();
     if (ended || published.has(key)) return;
@@ -169,9 +189,10 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     launch();
   } catch (error) {
     unsubscribe?.();
+    unsubscribeSkeleton?.();
     await Promise.all(briefRequests);
     settleRest();
-    if (started.size) await io.store(assemble());
+    if (started.size) await io.store(assemble(), skeleton);
     await Promise.all(runs);
     throw error;
   }
@@ -184,11 +205,12 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     clearTimeout(timer);
   }
   unsubscribe?.();
+  unsubscribeSkeleton?.();
   ended = true;
   launch();
   settleRest();
   const plan = assemble();
-  await io.store(plan);
+  await io.store(plan, skeleton);
   await Promise.all(runs);
 
   const order = [...new Set([...outlineNames, ...parsePlan(plan).keys()])];
@@ -216,7 +238,9 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     const state = result?.delivered ? 'delivered' : !result || blocked.has(feature) ? 'blocked' : 'not delivered';
     return `${feature}: ${state}; on integration: ${result?.integrated ? 'yes' : 'no'}`;
   });
+  const skeletonFailure = await skeletonInstall;
   return [
+    ...(skeletonFailure === undefined ? [] : [`Shared skeleton: not put on integration, no feature started: ${skeletonFailure}`]),
     `Outcomes:\n${outcomes.join('\n\n') || 'The plan names no feature.'}`,
     `Delivered (branch and commit):\n${delivered.join('\n') || 'none'}`,
     `Blocked:\n${blockedLines.join('\n') || 'none'}`,

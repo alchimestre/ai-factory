@@ -1,19 +1,23 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { parsePlan, planDesign, planSkeleton } from './plan.ts';
+import { parsePlan, planDesign } from './plan.ts';
+import type { SkeletonFile } from './skeleton.ts';
 
-// Where a run's plan lives: the briefs and skeleton in memory, keyed by run, and the plan file of a run.
-export type PlanStore = { briefs: Map<string, Map<string, string>>; skeletons: Map<string, string>; designs?: Map<string, string>; file: (run: string) => string };
+// Where a run's plan lives: the briefs and skeleton files in memory, keyed by run, and the plan file of a run.
+export type PlanStore = { briefs: Map<string, Map<string, string>>; skeletons: Map<string, SkeletonFile[]>; designs?: Map<string, string>; file: (run: string) => string };
 
-// Saves a run's plan to memory and to its plan file.
-export async function storePlan(store: PlanStore, run: string, text: string): Promise<void> {
+// Beside the plan file, so a restarted process can still tell its briefs which shared files exist.
+export const skeletonFile = (store: Pick<PlanStore, 'file'>, run: string) => `${store.file(run)}.skeleton.json`;
+
+// Saves a run's plan, with the skeleton files published for it, to memory and to its plan file.
+export async function storePlan(store: PlanStore, run: string, text: string, skeleton: SkeletonFile[] = []): Promise<void> {
   store.briefs.set(run, parsePlan(text));
-  const skeleton = planSkeleton(text);
-  if (skeleton !== undefined) store.skeletons.set(run, skeleton);
+  if (skeleton.length) store.skeletons.set(run, skeleton);
   const design = planDesign(text);
   if (design !== undefined) store.designs?.set(run, design);
   await mkdir(dirname(store.file(run)), { recursive: true });
   await writeFile(store.file(run), text);
+  if (skeleton.length) await writeFile(skeletonFile(store, run), JSON.stringify(skeleton));
 }
 
 export const REVIEW_NAMES = ['code', 'ux', 'ui', 'safety'] as const;
@@ -98,17 +102,17 @@ export function renderBrief(args: unknown): { brief: string } | { error: string 
 }
 
 // The stored brief for a feature, or the error text naming the feature and the ones the plan does name.
-// A line `Shared skeleton: yes` in the brief is replaced by the plan's skeleton; a plan without one refuses the brief.
+// A line `Shared skeleton: yes` in the brief is replaced by a sentence naming the skeleton paths; a plan without a skeleton refuses the brief.
 // A line `Design system: yes` is replaced the same way by the plan's design system.
-export function briefFor(briefs: Map<string, string> | undefined, feature: string, skeleton?: string, design?: string): { brief: string } | { error: string } {
+export function briefFor(briefs: Map<string, string> | undefined, feature: string, skeleton?: SkeletonFile[], design?: string): { brief: string } | { error: string } {
   const brief = briefs?.get(feature);
   if (brief !== undefined) {
     const lines = brief.split('\n');
     const skeletonAt = lines.findIndex((line) => isLine(line, 'Shared skeleton: yes'));
     const designAt = usesDesign(brief) ? lines.findIndex(isDesignLine) : -1;
-    if (skeletonAt >= 0 && skeleton === undefined) return { error: `The brief of ${feature} relies on the shared skeleton, but the plan has no Shared skeleton section; nothing was delivered.` };
+    if (skeletonAt >= 0 && !skeleton?.length) return { error: `The brief of ${feature} relies on the shared skeleton, but the plan published no skeleton files; nothing was delivered.` };
     if (designAt >= 0 && design === undefined) return { error: `The brief of ${feature} relies on the design system, but the plan has no Design system section; nothing was delivered.` };
-    if (skeletonAt >= 0) lines[skeletonAt] = skeleton as string;
+    if (skeletonAt >= 0) lines[skeletonAt] = `The shared files ${(skeleton as SkeletonFile[]).map(({ path }) => path).join(', ')} exist on integration; never edit them.`;
     if (designAt >= 0) lines[designAt] = design as string;
     return { brief: lines.join('\n') };
   }
