@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 925" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 875" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
   <title>ai-factory: agents, services and the calls between them</title>
   <style>
     text { fill: #1f2328; }
@@ -31,59 +31,51 @@
   <rect x="730" y="12" width="14" height="14" rx="3" class="box"/><text x="750" y="24" class="muted">service, no LLM</text>
   <path d="M850,19 L890,19" class="call" marker-end="url(#c)"/><text x="896" y="23" class="muted">call</text>
 
-  <rect x="20" y="50" width="160" height="56" rx="8" class="box"/>
-  <text x="100" y="75" text-anchor="middle" font-weight="600">Operator</text>
-  <text x="100" y="93" text-anchor="middle" class="muted">sends a specification</text>
+  <rect x="20" y="50" width="150" height="56" rx="8" class="box"/>
+  <text x="95" y="75" text-anchor="middle" font-weight="600">Operator</text>
+  <text x="95" y="93" text-anchor="middle" class="muted">sends a specification</text>
 
-  <rect x="250" y="50" width="180" height="56" rx="8" class="llm"/>
-  <text x="340" y="75" text-anchor="middle" font-weight="600">Orchestrator</text>
-  <text x="340" y="93" text-anchor="middle" class="muted">Claude Sonnet · low</text>
+  <rect x="270" y="50" width="220" height="72" rx="8" class="llm"/>
+  <text x="380" y="73" text-anchor="middle" font-weight="600">Orchestrator</text>
+  <text x="380" y="90" text-anchor="middle" class="muted">Claude Sonnet · low</text>
+  <rect x="280" y="98" width="200" height="16" rx="4" class="llm"/>
+  <text x="380" y="110" text-anchor="middle" class="muted">advisor · Sonnet · medium · optional</text>
 
-  <rect x="500" y="50" width="180" height="56" rx="8" class="llm"/>
-  <text x="590" y="75" text-anchor="middle" font-weight="600">Planner</text>
-  <text x="590" y="93" text-anchor="middle" class="muted">Claude Opus · low</text>
+  <rect x="570" y="50" width="150" height="56" rx="8" class="llm"/>
+  <text x="645" y="75" text-anchor="middle" font-weight="600">Planner</text>
+  <text x="645" y="93" text-anchor="middle" class="muted">Claude Opus · low</text>
 
-  <rect x="760" y="50" width="180" height="56" rx="8" class="llm"/>
-  <text x="850" y="75" text-anchor="middle" font-weight="600">Advisor</text>
-  <text x="850" y="93" text-anchor="middle" class="muted">Claude Sonnet · medium · one-shot · optional</text>
+  <rect x="790" y="50" width="150" height="56" rx="8" class="llm"/>
+  <text x="865" y="75" text-anchor="middle" font-weight="600">Designer</text>
+  <text x="865" y="93" text-anchor="middle" class="muted">optional, once per spec</text>
 
-  <path d="M100,106 L100,150 L330,150 L330,106" class="call" marker-end="url(#c)"/><text x="110" y="144" class="edge">GET/POST /questions</text>
-  <rect x="760" y="150" width="180" height="30" rx="8" class="llm"/>
-  <text x="850" y="170" text-anchor="middle" font-weight="600">Designer <tspan class="muted">· optional</tspan></text>
-  <path d="M680,96 L690,96 L690,165 L760,165" class="call" marker-end="url(#c)"/>
+  <path d="M170,70 L270,70" class="line" marker-end="url(#a)"/><text x="220" y="63" text-anchor="middle" class="edge">spec</text>
+  <path d="M170,96 L270,96" class="call" marker-end="url(#c)"/><text x="220" y="89" text-anchor="middle" class="edge">/questions</text>
+  <path d="M490,70 L570,70" class="line" marker-end="url(#a)"/><text x="530" y="63" text-anchor="middle" class="edge">plan, briefs</text>
+  <path d="M570,96 L490,96" class="call" marker-end="url(#c)"/><text x="530" y="89" text-anchor="middle" class="edge">publish_brief</text><text x="494" y="116" class="edge">design-requested</text>
+  <path d="M720,78 L790,78" class="call" marker-end="url(#c)"/><text x="755" y="71" text-anchor="middle" class="edge">design</text>
 
-  <path d="M180,78 L250,78" class="line" marker-end="url(#a)"/><text x="215" y="70" text-anchor="middle" class="edge">spec</text>
-  <path d="M430,78 L500,78" class="line" marker-start="url(#a)" marker-end="url(#a)"/><text x="465" y="70" text-anchor="middle" class="edge">spec / plan</text>
-  <path d="M500,100 L430,100" class="call" marker-end="url(#c)"/><text x="465" y="96" text-anchor="middle" class="edge">publish_brief</text>
-  <path d="M430,58 L500,58" class="call" marker-end="url(#c)"/><text x="465" y="42" text-anchor="middle" class="edge">brief per feature, concurrent</text>
+  <rect x="330" y="170" width="440" height="130" rx="10" class="pool"/>
+  <text x="550" y="190" text-anchor="middle" class="muted">coders in parallel, one feature each on agents/&lt;pod&gt;/&lt;feature&gt;</text>
+  <rect x="350" y="205" width="170" height="70" rx="8" class="llm"/>
+  <text x="435" y="233" text-anchor="middle" font-weight="600">coder-0</text>
+  <text x="435" y="251" text-anchor="middle" class="muted">Claude Sonnet · medium</text>
+  <rect x="580" y="205" width="170" height="70" rx="8" class="llm"/>
+  <text x="665" y="233" text-anchor="middle" font-weight="600">coder-1 … coder-n</text>
+  <text x="665" y="251" text-anchor="middle" class="muted">same model, one pod per feature</text>
+  <path d="M520,240 L580,240" class="call" marker-start="url(#c)" marker-end="url(#c)"/>
+  <text x="550" y="232" text-anchor="middle" class="edge">ask_coder</text>
 
-  <rect x="300" y="170" width="460" height="150" rx="10" class="pool"/>
-  <text x="530" y="190" text-anchor="middle" class="muted">coders in parallel, one feature each on agents/&lt;pod&gt;/&lt;feature&gt;</text>
-  <rect x="320" y="215" width="180" height="70" rx="8" class="llm"/>
-  <text x="410" y="243" text-anchor="middle" font-weight="600">coder-0</text>
-  <text x="410" y="261" text-anchor="middle" class="muted">Claude Sonnet · medium</text>
-  <rect x="560" y="215" width="180" height="70" rx="8" class="llm"/>
-  <text x="650" y="243" text-anchor="middle" font-weight="600">coder-1 … coder-n</text>
-  <text x="650" y="261" text-anchor="middle" class="muted">same model, one pod per feature</text>
-  <path d="M500,240 L560,240" class="call" marker-start="url(#c)" marker-end="url(#c)"/>
-  <text x="530" y="232" text-anchor="middle" class="edge">ask_coder</text>
+  <path d="M420,122 L420,170" class="line" marker-end="url(#a)"/><text x="428" y="150" class="edge">brief, rework (A2A)</text>
+  <path d="M770,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>
 
-  <path d="M380,106 L380,170" class="line" marker-end="url(#a)"/><text x="388" y="145" class="edge">brief when dependencies are integrated, rework (A2A)</text>
-  <path d="M420,106 L420,128 L850,128 L850,106" class="call" fill="none" marker-end="url(#c)"/><text x="720" y="122" text-anchor="middle" class="edge">consult</text>
-
-  <path d="M270,106 L270,380" class="line"/>
+  <path d="M300,122 L300,430" class="line" marker-end="url(#a)"/>
   <path d="M100,380 L700,380" class="line"/>
-  <text x="280" y="372" class="edge">deliver_feature: build, judge, merge</text>
+  <text x="310" y="372" class="edge">deliver_feature: build, judge, review, merge</text>
   <path d="M100,380 L100,430" class="line" marker-end="url(#a)"/>
-  <path d="M140,380 L140,430" class="call" marker-end="url(#c)"/><text x="148" y="408" class="edge">inspections (ui, ux)</text>
-  <path d="M300,380 L300,430" class="line" marker-end="url(#a)"/>
+  <path d="M140,380 L140,430" class="call" marker-end="url(#c)"/><text x="148" y="410" class="edge">inspections (ui, ux)</text>
   <path d="M500,380 L500,430" class="line" marker-end="url(#a)"/>
   <path d="M700,380 L700,430" class="line" marker-end="url(#a)"/>
-
-  <rect x="800" y="430" width="140" height="56" rx="8" class="box"/>
-  <text x="870" y="455" text-anchor="middle" font-weight="600">Forgejo or git</text>
-  <text x="870" y="473" text-anchor="middle" class="muted">code, scenarios</text>
-  <path d="M760,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>
 
   <rect x="20" y="430" width="160" height="56" rx="8" class="box"/>
   <text x="100" y="455" text-anchor="middle" font-weight="600">Launcher</text>
@@ -96,59 +88,54 @@
   <rect x="420" y="430" width="160" height="56" rx="8" class="llm"/>
   <text x="500" y="447" text-anchor="middle" font-weight="600">Reviewer</text>
   <text x="500" y="461" text-anchor="middle" class="muted">Sonnet · medium · 4 types</text>
-  <rect x="440" y="466" width="120" height="16" rx="4" class="llm"/>
-  <text x="500" y="478" text-anchor="middle" class="muted">review-judge</text>
-  <path d="M460,430 L460,322" class="call" marker-end="url(#c)"/><text x="468" y="350" class="edge">judge</text>
+  <rect x="430" y="466" width="140" height="16" rx="4" class="llm"/>
+  <text x="500" y="478" text-anchor="middle" class="muted">review-judge · optional</text>
 
   <rect x="620" y="430" width="160" height="56" rx="8" class="box"/>
   <text x="700" y="455" text-anchor="middle" font-weight="600">Integrator</text>
   <text x="700" y="473" text-anchor="middle" class="muted">merges onto integration</text>
+
+  <rect x="800" y="430" width="140" height="56" rx="8" class="box"/>
+  <text x="870" y="455" text-anchor="middle" font-weight="600">Forgejo or git</text>
+  <text x="870" y="473" text-anchor="middle" class="muted">code, scenarios</text>
   <path d="M780,458 L800,458" class="line" marker-end="url(#a)"/>
 
-  <path d="M340,486 L340,520 L900,520 L900,486" class="line" marker-end="url(#a)"/>
-  <path d="M540,486 L540,520" class="line"/>
-  <text x="550" y="536" class="edge">judge reads scenarios, reviewer reads each delivered diff</text>
-  <text x="550" y="552" class="edge">advisory findings return with the final integration result; judge sends the feature back</text>
+  <path d="M340,486 L340,510 L870,510 L870,486" class="line" marker-end="url(#a)"/>
+  <path d="M540,486 L540,510" class="line"/>
+  <text x="600" y="526" class="edge">judge reads scenarios, reviewer reads diffs</text>
 
   <rect x="20" y="560" width="160" height="56" rx="8" class="box"/>
   <text x="100" y="585" text-anchor="middle" font-weight="600">Sandbox</text>
-  <text x="100" y="603" text-anchor="middle" class="muted">build, npm test, run app</text>
+  <text x="100" y="603" text-anchor="middle" class="muted">build, test, run app, browser</text>
   <path d="M100,486 L100,560" class="line" marker-end="url(#a)"/>
   <path d="M260,486 L260,588 L180,588" class="line" marker-end="url(#a)"/><text x="268" y="575" class="edge">scenarios over HTTP</text>
 
-  <rect x="20" y="626" width="160" height="46" rx="8" class="box"/>
-  <text x="100" y="646" text-anchor="middle" font-weight="600">Local launcher</text>
-  <text x="100" y="662" text-anchor="middle" class="muted">launcher/docker.ts</text>
+  <rect x="420" y="560" width="520" height="56" rx="8" class="box"/>
+  <text x="680" y="585" text-anchor="middle" font-weight="600">Factories view</text>
+  <text x="680" y="603" text-anchor="middle" class="muted">Kubernetes and local factories: pods or processes, calls in flight, agent and sandbox logs</text>
 
-  <rect x="620" y="610" width="320" height="68" rx="8" class="box"/>
-  <text x="780" y="635" text-anchor="middle" font-weight="600">Factories view</text>
-  <text x="780" y="653" text-anchor="middle" class="muted">Kubernetes and local factories: pods or processes,</text>
-  <text x="780" y="668" text-anchor="middle" class="muted">calls in flight, agent and sandbox logs</text>
-  <path d="M620,638 L400,638" class="call" marker-end="url(#c)"/>
-  <text x="410" y="630" class="edge">reads pods, agent and sandbox logs</text>
-
-  <rect x="20" y="690" width="920" height="220" rx="10" class="box"/>
-  <text x="40" y="714" font-weight="600">Bindings: where the same roles run</text>
-  <text x="920" y="714" text-anchor="end" class="muted">roles, callers and settings: deploy/roles.ts</text>
-  <text x="220" y="742" font-weight="600">Kubernetes · deploy/up.sh</text>
-  <text x="590" y="742" font-weight="600">Local · /factory · deploy/local.ts</text>
-  <path d="M40,752 L920,752" class="line"/>
-  <text x="40" y="772" font-weight="600">Agents</text>
-  <text x="220" y="772" class="muted">one pod each</text>
-  <text x="590" y="772" class="muted">one process each on localhost:&lt;port&gt;</text>
-  <text x="40" y="798" font-weight="600">Caller identity</text>
-  <text x="220" y="798" class="muted">mTLS client certificate from cert-manager</text>
-  <text x="590" y="798" class="muted">caller header and a per-factory token</text>
-  <text x="40" y="824" font-weight="600">Code, scenarios</text>
-  <text x="220" y="824" class="muted">Forgejo repositories and push rules</text>
-  <text x="590" y="824" class="muted">bare repositories and update hooks</text>
-  <text x="40" y="850" font-weight="600">Sandboxes</text>
-  <text x="220" y="850" class="muted">pods in &lt;name&gt;-sandboxes, NetworkPolicy</text>
-  <text x="590" y="850" class="muted">Docker containers on 127.0.0.1 · launcher/docker.ts</text>
-  <text x="40" y="876" font-weight="600">Durable state</text>
-  <text x="220" y="876" class="muted">pi-durable SQLite on each pod's volume</text>
-  <text x="590" y="876" class="muted">pi-durable SQLite in .factory/&lt;name&gt;/agents</text>
-  <text x="40" y="902" font-weight="600">Observing</text>
-  <text x="220" y="902" class="muted">factories view</text>
-  <text x="590" y="902" class="muted">logs in .factory/&lt;name&gt;/logs</text>
+  <rect x="20" y="640" width="920" height="220" rx="10" class="box"/>
+  <text x="40" y="664" font-weight="600">Bindings: where the same roles run</text>
+  <text x="920" y="664" text-anchor="end" class="muted">roles, callers and settings: deploy/roles.ts</text>
+  <text x="220" y="692" font-weight="600">Kubernetes · deploy/up.sh</text>
+  <text x="590" y="692" font-weight="600">Local · /factory · deploy/local.ts</text>
+  <path d="M40,702 L920,702" class="line"/>
+  <text x="40" y="722" font-weight="600">Agents</text>
+  <text x="220" y="722" class="muted">one pod each</text>
+  <text x="590" y="722" class="muted">one process each on localhost:&lt;port&gt;</text>
+  <text x="40" y="748" font-weight="600">Caller identity</text>
+  <text x="220" y="748" class="muted">mTLS client certificate from cert-manager</text>
+  <text x="590" y="748" class="muted">caller header and a per-factory token</text>
+  <text x="40" y="774" font-weight="600">Code, scenarios</text>
+  <text x="220" y="774" class="muted">Forgejo repositories and push rules</text>
+  <text x="590" y="774" class="muted">bare repositories and update hooks</text>
+  <text x="40" y="800" font-weight="600">Sandboxes</text>
+  <text x="220" y="800" class="muted">pods in &lt;name&gt;-sandboxes, NetworkPolicy</text>
+  <text x="590" y="800" class="muted">Docker containers on 127.0.0.1 · launcher/docker.ts</text>
+  <text x="40" y="826" font-weight="600">Durable state</text>
+  <text x="220" y="826" class="muted">pi-durable SQLite on each pod's volume</text>
+  <text x="590" y="826" class="muted">pi-durable SQLite in .factory/&lt;name&gt;/agents</text>
+  <text x="40" y="852" font-weight="600">Observing</text>
+  <text x="220" y="852" class="muted">factories view</text>
+  <text x="590" y="852" class="muted">logs in .factory/&lt;name&gt;/logs</text>
 </svg>
