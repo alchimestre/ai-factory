@@ -1,7 +1,9 @@
 // What the agents' log lines say is happening in one factory. The line shapes come from agent/telemetry.ts and agent/service.ts.
 export type Call = { id: string; from: string; to: string; what: string; since: string };
 export type Activity = { text: string; time: string; model?: string };
-export type FactoryActivity = { calls: Call[]; activity: Record<string, Activity> };
+export type FeatureOutcome = { feature: string; passed: boolean; time: string; text: string; branch?: string; sha?: string };
+// `features` holds the outcomes of the latest run, `run`, oldest first.
+export type FactoryActivity = { calls: Call[]; activity: Record<string, Activity>; features: FeatureOutcome[]; run?: string };
 export type Pulse = { pod: string; from?: string; to?: string };
 
 type Line = {
@@ -16,6 +18,11 @@ type Line = {
   model?: string;
   tool?: string;
   feature?: string;
+  run?: string;
+  passed?: boolean;
+  text?: string;
+  branch?: string;
+  sha?: string;
 };
 
 const ADVISOR = 'advisor';
@@ -35,6 +42,7 @@ export function applyLine(factory: FactoryActivity, pod: string, text: string): 
     return undefined;
   }
   if (line.event === 'started') dropCallsFrom(factory, pod);
+  if (line.event === 'feature settled') settleFeature(factory, line);
   const ownModel = line.component === 'llm' && line.role === roleOf(pod);
   factory.activity[pod] = { text: described(line), time: line.time ?? '', model: ownModel ? line.model : factory.activity[pod]?.model };
   return { pod, ...connectionOf(pod, line) };
@@ -43,6 +51,14 @@ export function applyLine(factory: FactoryActivity, pod: string, text: string): 
 // A restarted pod never logs the end of the calls it had open.
 export function dropCallsFrom(factory: FactoryActivity, pod: string): void {
   factory.calls = factory.calls.filter((call) => call.from !== pod);
+}
+
+function settleFeature(factory: FactoryActivity, line: Line): void {
+  const { feature, passed } = line;
+  if (!feature || typeof passed !== 'boolean') return;
+  if (line.run !== factory.run) Object.assign(factory, { run: line.run, features: [] });
+  const outcome = { feature, passed, time: line.time ?? '', text: line.text ?? '', branch: line.branch, sha: line.sha };
+  factory.features = [...factory.features.filter((settled) => settled.feature !== feature), outcome];
 }
 
 export function roleOf(pod: string): string {

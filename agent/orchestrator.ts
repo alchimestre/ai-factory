@@ -59,6 +59,7 @@ export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] 
 // `review` is the review of the delivered commit; it always resolves, and only in judge mode was it waited on.
 type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome> };
 const MAX_REVIEW_ERROR_CHARS = 500;
+const MAX_SETTLED_TEXT_CHARS = 2000;
 export const REVIEW_WAIT_MS = 600_000;
 
 function failedReview(error: unknown): ReviewOutcome {
@@ -115,6 +116,10 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     return mine;
   };
   const plans = { briefs, skeletons, designs, file: planFile };
+  const reportSettled = (run: string, feature: string, result: FeatureResult) => {
+    const passed = result.delivered && result.integrated;
+    report('feature settled', { run, feature, passed, branch: result.branch, sha: result.sha, text: result.text.slice(0, MAX_SETTLED_TEXT_CHARS) });
+  };
   const deliver = defineTool({
     name: 'deliver_feature',
     description: `Deliver one feature: the coder implements the brief, the sandbox builds and tests it, the judge checks it, `
@@ -142,6 +147,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       const stored = briefFor(briefs.get(run), feature, skeletons.get(run), designs.get(run));
       if ('error' in stored) return outcome(stored.error, true);
       const result = await deliverOne(run, String(api.taskId), feature, stored.brief);
+      reportSettled(run, feature, result);
       return outcome(result.text, result.isError);
     },
   });
@@ -178,6 +184,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
           store: (plan, ended) => storePlan(plans, run, plan, ended),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
+          settled: (feature, result) => reportSettled(run, feature, result),
         });
         return outcome(text);
       } catch (error) {

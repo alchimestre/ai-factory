@@ -21,6 +21,8 @@ export type PlanDeps = {
   designRequested(): boolean;
   // How long a finished reply waits for that design system; DESIGNER_TIMEOUT_MS by default.
   designWaitMs?: number;
+  // Called once per planned feature when its outcome is final: delivered and integrated, failed, blocked or never started.
+  settled?: (feature: string, result: FeatureResult) => void;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
 const DESIGN_LINE = /^\s*(?:- )?Design system: yes\s*$/m;
@@ -40,6 +42,11 @@ export function parseOutline(text: string): { name: string; dependsOn: string[] 
 }
 type Slot = { promise: Promise<Verdict>; settle: (verdict: Verdict) => void };
 
+function notStarted(blocker: string | undefined): FeatureResult {
+  const text = blocker ? `Not started: blocked by ${blocker}.` : 'Not started: its dependencies form a cycle.';
+  return { text, isError: false, delivered: false, integrated: false };
+}
+
 export async function deliverPlan(io: PlanDeps): Promise<string> {
   let text = '';
   let ended = false;
@@ -58,8 +65,14 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   const slot = (name: string): Slot => {
     let found = slots.get(name);
     if (!found) {
-      let settle: (verdict: Verdict) => void = () => undefined;
-      const promise = new Promise<Verdict>((resolve) => (settle = resolve));
+      const { promise, resolve } = Promise.withResolvers<Verdict>();
+      let open = true;
+      const settle = (verdict: Verdict) => {
+        resolve(verdict);
+        if (!open || verdict === 'absent') return;
+        open = false;
+        io.settled?.(name, results.get(name) ?? notStarted(blocked.get(name)));
+      };
       slots.set(name, (found = { promise, settle }));
     }
     return found;

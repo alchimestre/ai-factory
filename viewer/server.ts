@@ -1,6 +1,6 @@
 // Usage: node viewer/server.ts   serves the factories view. Runs in the cluster as the `viewer` service account of viewer/viewer.yaml.
 //        FACTORY_REPO=. PORT=8091 node viewer/server.ts   serves the local factories of deploy/local.ts declared in a repository instead.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readSync, openSync, closeSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -9,6 +9,7 @@ import https from 'node:https';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { CONTROL_HEADER, commandArgs, isLocalCaller, runnableProjects, setupArgs, STOPPING_COMMANDS, type CommandRequest } from './commands.ts';
 import { applyLine, dropCallsFrom, roleOf, type FactoryActivity } from './state.ts';
 
 const PORT = Number(process.env.PORT ?? '8080');
@@ -27,6 +28,13 @@ const LOG_LINES_KEPT = 40;
 const LOG_LINE_CHARS = 400;
 const SANDBOX_PHASES = ['fetch', 'build', 'run'];
 const HTTP_OK = 200;
+const HTTP_ACCEPTED = 202;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_FORBIDDEN = 403;
+const HTTP_CONFLICT = 409;
+const MAX_COMMAND_BODY_BYTES = 4_096;
+const SETUP_TIMEOUT_MS = 30_000;
+const LOCAL_SCRIPT = new URL('../deploy/local.ts', import.meta.url).pathname;
 const HTTP_REDIRECT_START = 300;
 const HTTP_NOT_FOUND = 404;
 const HTTP_BAD_GATEWAY = 502;
@@ -37,9 +45,13 @@ const NOT_RUNNING = 'not running';
 type ContainerStatus = { name: string; ready: boolean; containerID?: string; state?: { running?: object } };
 type Pod = { metadata: { name: string; labels?: Record<string, string> }; status?: { phase?: string; containerStatuses?: ContainerStatus[] } };
 type List<T> = { items: T[] };
-type PodView = { name: string; role: string; ready: boolean };
+// `pid` and `url` are a local factory's.
+type PodView = { name: string; role: string; ready: boolean; pid?: number; url?: string };
 type SandboxView = { id: string; phases: Record<string, string> };
-type Factory = FactoryActivity & { name: string; pods: PodView[]; sandboxes: SandboxView[]; error?: string };
+// The latest deploy/local.ts command started from the page, with its last output lines.
+type CommandView = { name: string; project?: string; started: string; ended?: string; exit?: number; output: string[] };
+// `projects` is set for local factories only: the page offers commands for those.
+type Factory = FactoryActivity & { name: string; pods: PodView[]; sandboxes: SandboxView[]; error?: string; projects?: string[]; command?: CommandView };
 type Tail = { factory: Factory; pod: string; container: string; containerId: string; lastStamp: string; request?: ClientRequest };
 type PhaseLines = (phase: string) => Promise<string[]>;
 
@@ -49,6 +61,7 @@ const clients = new Set<ServerResponse>();
 let sentState = '';
 const logOffsets = new Map<string, number>();
 const recentLines = new Map<string, string[]>();
+const factoryFiles = new Map<string, string>();
 const execFileAsync = promisify(execFile);
 
 const server = http.createServer(serve).listen(PORT, process.env.LISTEN_HOST, () => {
@@ -79,7 +92,75 @@ function serve(request: IncomingMessage, response: ServerResponse): void {
     serveLogs(url.searchParams.get('factory') ?? '', url.searchParams.get('node') ?? '', response);
     return;
   }
+  if (LOCAL_REPO && request.method === 'POST' && (url.pathname === '/commands' || url.pathname === '/setup')) {
+    serveCommand(request, response, url.pathname).catch((error) => reply(response, HTTP_BAD_GATEWAY, { error: String(error) }));
+    return;
+  }
   response.writeHead(HTTP_NOT_FOUND).end();
+}
+
+async function serveCommand(request: IncomingMessage, response: ServerResponse, path: string): Promise<void> {
+  if (!isLocalCaller(request.socket.remoteAddress, request.headers.host, request.headers[CONTROL_HEADER])) {
+    return reply(response, HTTP_FORBIDDEN, { error: 'commands are taken from this machine only' });
+  }
+  const body = await commandRequest(request);
+  if (!body) return reply(response, HTTP_BAD_REQUEST, { error: 'the body must be a JSON object' });
+  if (path === '/setup') {
+    const args = setupArgs(body);
+    if ('error' in args) return reply(response, HTTP_BAD_REQUEST, args);
+    return reply(response, HTTP_OK, await runToEnd(args));
+  }
+  const args = commandArgs(body, factoryFiles, runnableProjects(LOCAL_REPO));
+  if ('error' in args) return reply(response, HTTP_BAD_REQUEST, args);
+  const factory = factories.get(String(body.factory));
+  if (!factory) return reply(response, HTTP_BAD_REQUEST, { error: `no factory ${String(body.factory)}` });
+  const running = factory.command && !factory.command.ended ? factory.command.name : undefined;
+  if (running && !STOPPING_COMMANDS.has(args[0])) return reply(response, HTTP_CONFLICT, { error: `${running} is still running` });
+  startCommand(factory, args);
+  reply(response, HTTP_ACCEPTED, { ok: true });
+}
+
+async function commandRequest(request: IncomingMessage): Promise<CommandRequest | undefined> {
+  let text = '';
+  for await (const chunk of request) {
+    text += chunk;
+    if (text.length > MAX_COMMAND_BODY_BYTES) return undefined;
+  }
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function runToEnd(args: string[]): Promise<{ code: number; output: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [LOCAL_SCRIPT, ...args], { cwd: LOCAL_REPO, timeout: SETUP_TIMEOUT_MS });
+    return { code: 0, output: `${stdout}${stderr}`.trim() };
+  } catch (error) {
+    const failed = error as { code?: unknown; stdout?: string; stderr?: string };
+    return { code: typeof failed.code === 'number' ? failed.code : 1, output: `${failed.stdout ?? ''}${failed.stderr || String(error)}`.trim() };
+  }
+}
+
+// shortcut: the command dies with the viewer once it writes again; detach it if long runs must outlive the page.
+function startCommand(factory: Factory, args: string[]): void {
+  const command: CommandView = { name: args[0], project: args[2], started: new Date().toISOString(), output: [] };
+  factory.command = command;
+  const child = spawn(process.execPath, [LOCAL_SCRIPT, ...args], { cwd: LOCAL_REPO, stdio: ['ignore', 'pipe', 'pipe'] });
+  const keep = (line: string) => {
+    command.output.push(line.slice(0, LOG_LINE_CHARS));
+    if (command.output.length > LOG_LINES_KEPT) command.output.shift();
+  };
+  createInterface({ input: child.stdout }).on('line', keep);
+  createInterface({ input: child.stderr }).on('line', keep);
+  child.on('error', (error) => keep(String(error)));
+  child.on('close', (code) => Object.assign(command, { ended: new Date().toISOString(), exit: code ?? 1 }));
+}
+
+function reply(response: ServerResponse, status: number, body: object): void {
+  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' }).end(JSON.stringify(body));
 }
 
 async function serveLogs(factoryName: string, node: string, response: ServerResponse): Promise<void> {
@@ -155,7 +236,7 @@ async function poll(): Promise<void> {
 }
 
 async function observe(name: string): Promise<void> {
-  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {} };
+  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {}, features: [] };
   factories.set(name, factory);
   try {
     const [pods, sandboxPods] = await Promise.all([podsIn(name), podsIn(`${name}-sandboxes`)]);
@@ -170,41 +251,47 @@ async function observe(name: string): Promise<void> {
 }
 
 async function observeRepo(repo: string): Promise<void> {
-  const homes = await declaredHomes(repo);
+  const declared = await declaredFactories(repo);
   for (const name of factories.keys()) {
-    if (!homes.has(name)) factories.delete(name);
+    if (!declared.has(name)) factories.delete(name);
   }
-  for (const [name, home] of homes) observeLocal(name, home);
+  factoryFiles.clear();
+  const projects = runnableProjects(repo);
+  for (const [name, { home, file }] of declared) {
+    factoryFiles.set(name, file);
+    observeLocal(name, home, projects);
+  }
 }
 
 // A repository declares its factories in factory.yaml and factories/*.yaml; deploy/local.ts keeps each one's data in
 // .factory/<name> beside the file's target. Two files naming one factory share its containers: the running one is shown.
-async function declaredHomes(repo: string): Promise<Map<string, string>> {
+async function declaredFactories(repo: string): Promise<Map<string, { home: string; file: string }>> {
   // The cluster runs this file from a ConfigMap without node_modules: a static import of yaml would break it there.
   const { parse } = await import('yaml');
   const dir = join(repo, 'factories');
   const listed = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.yaml')).map((file) => join(dir, file)) : [];
-  const homes = new Map<string, string>();
+  const declared = new Map<string, { home: string; file: string }>();
   for (const file of [join(repo, 'factory.yaml'), ...listed].filter((file) => existsSync(file))) {
     const { name } = parse(readFileSync(file, 'utf8')) as { name: string };
     const home = join(dirname(realpathSync(file)), '.factory', name);
-    if (!homes.has(name) || existsSync(join(home, 'state.json'))) homes.set(name, home);
+    if (!declared.has(name) || existsSync(join(home, 'state.json'))) declared.set(name, { home, file });
   }
-  return homes;
+  return declared;
 }
 
 // A local factory's pods are its processes, their logs its log files, its sandboxes the Docker containers of launcher/docker.ts.
-function observeLocal(name: string, home: string): void {
-  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {} };
+function observeLocal(name: string, home: string, projects: string[]): void {
+  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {}, features: [] };
   factories.set(name, factory);
+  factory.projects = projects;
   const statePath = join(home, 'state.json');
   if (!existsSync(statePath)) {
     Object.assign(factory, { pods: [], sandboxes: [], calls: [], error: NOT_RUNNING });
     return;
   }
   try {
-    const { pids } = JSON.parse(readFileSync(statePath, 'utf8')) as { pids: Record<string, number> };
-    factory.pods = Object.entries(pids).map(([pod, pid]) => ({ name: pod, role: roleOf(pod), ready: isAlive(pid) }));
+    const { pids, ports } = JSON.parse(readFileSync(statePath, 'utf8')) as { pids: Record<string, number>; ports: Record<string, number> };
+    factory.pods = Object.entries(pids).map(([pod, pid]) => ({ name: pod, role: roleOf(pod), ready: isAlive(pid), pid, url: `http://localhost:${ports[pod]}` }));
     factory.sandboxes = localSandboxes(name);
     factory.error = undefined;
     for (const pod of Object.keys(pids)) readNewLines(factory, pod, join(home, 'logs', `${pod}.log`));

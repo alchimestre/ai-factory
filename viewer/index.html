@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Factories</title>
 <style>
-  :root { --paper: #0a3566; --grid: #164a85; --ink: #e8f2ff; --faint: #86acd9; --live: #ffd866; --down: #ff9a9a; --key: #8fd0ff; --string: #a8e6a1; --number: #ffb86b; --literal: #d7a6ff; }
+  :root { --paper: #0a3566; --grid: #164a85; --ink: #e8f2ff; --faint: #86acd9; --live: #ffd866; --down: #ff9a9a; --pass: #7ee787; --key: #8fd0ff; --string: #a8e6a1; --number: #ffb86b; --literal: #d7a6ff; }
   body {
     margin: 0; padding: 16px 24px; color: var(--ink); font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     background-color: var(--paper);
@@ -17,9 +17,27 @@
   h2 { font-size: 15px; margin: 0; letter-spacing: 0.1em; text-transform: uppercase; }
   .muted { color: var(--faint); }
   .down { color: var(--down); }
+  .pass { color: var(--pass); }
   .key-live { color: var(--live); }
   section { margin-top: 24px; border: 1.5px solid var(--faint); padding: 12px; }
-  .sheet { overflow-x: auto; }
+  .factory-body { display: flex; gap: 16px; align-items: flex-start; }
+  .sheet { overflow-x: auto; flex: 1; min-width: 0; }
+  .features { flex: none; width: 26ch; margin-top: 12px; border: 1.5px solid var(--faint); padding: 8px; }
+  .features h3 { font-size: 12px; margin: 0 0 6px; letter-spacing: 0.1em; text-transform: uppercase; }
+  .features ol { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+  .features li { padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+  .features li:hover { background: var(--grid); }
+  .features .tally { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--faint); }
+  .controls { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  button, select, input { font: inherit; color: var(--ink); background: var(--paper); border: 1.5px solid var(--faint); padding: 2px 8px; }
+  select { -webkit-appearance: none; appearance: none; border-radius: 0; }
+  button:hover:not(:disabled) { border-color: var(--live); }
+  button:disabled, select:disabled { opacity: 0.5; }
+  button.danger { color: var(--down); border-color: var(--down); }
+  .status-square { width: 18px; height: 18px; border: 1.5px solid var(--faint); background: var(--paper); cursor: default; }
+  .status-square.ok { background: var(--pass); border-color: var(--pass); }
+  .status-square.busy { background: var(--live); border-color: var(--live); }
+  .status-square.bad { background: var(--down); border-color: var(--down); }
   svg { display: block; }
   text { fill: var(--ink); font-size: 12px; }
   text.detail { fill: var(--faint); font-size: 11px; }
@@ -56,6 +74,11 @@
   <h1>Factories</h1>
   <span id="link" class="muted" role="status">connecting</span>
   <span class="muted">solid: ready · <span class="down">dashed: not ready</span> · <span class="key-live">moving: call in flight</span> · flash: activity</span>
+  <span id="setup" class="controls" hidden>
+    <span id="setup-result" class="muted" role="status"></span>
+    <input id="setup-file" value="factories/new.yaml" aria-label="Factory file to write">
+    <button id="setup-button" type="button">setup</button>
+  </span>
 </header>
 <main id="factories"><p class="muted">Waiting for the first state.</p></main>
 <pre id="logs" class="logs" role="log" aria-live="off" hidden></pre>
@@ -66,7 +89,7 @@ const NODE_WIDTH = 190;
 const NODE_HEIGHT = 56;
 const MARGIN = 16;
 const COLUMN_STEP = 300;
-const CODERS_PER_COLUMN = 4;
+const CODERS_PER_COLUMN = 8;
 const SANDBOXES_PER_COLUMN = 4;
 const ROW_HEIGHT = 72;
 const TOP = 12;
@@ -83,21 +106,31 @@ const ERROR_WORDS = /\b(error|err!|failed|fail|fatal)\b/i;
 // A string, and the colon that makes it a key; a number; a literal.
 const JSON_TOKEN = /("(?:[^"\\]|\\.)*")(\s*:)?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b/g;
 const VALUE_CLASSES = { time: 'log-time', event: 'log-event', error: 'log-error' };
-const SERVICE_ROLES = ['planner', 'coder', 'integrator', 'reviewer', 'judge', 'launcher'];
-const PLACED_ROLES = [...SERVICE_ROLES, 'operator', 'orchestrator', 'forgejo', 'npm-cache'];
+// The lines of architecture.svg, each read left to right; each line is one column, read top to bottom.
+const CONTROL_ROLES = ['operator', 'orchestrator', 'advisor', 'planner', 'designer'];
+const SERVICE_ROLES = ['launcher', 'judge', 'reviewer', 'integrator', 'forgejo'];
+const PLACED_ROLES = [...CONTROL_ROLES, 'coder', ...SERVICE_ROLES, 'npm-cache'];
 const EDGE_ROLES = ['operator', 'sandbox'];
 const WIRES = [
-  ['operator', 'orchestrator'], ['orchestrator', 'advisor'], ['orchestrator', 'planner'], ['orchestrator', 'coder'],
+  ['operator', 'orchestrator'], ['orchestrator', 'advisor'], ['orchestrator', 'planner'], ['planner', 'designer'], ['orchestrator', 'coder'],
   ['orchestrator', 'integrator'], ['orchestrator', 'reviewer'], ['orchestrator', 'judge'], ['orchestrator', 'launcher'],
   ['coder', 'forgejo'], ['integrator', 'forgejo'], ['launcher', 'sandbox'], ['judge', 'sandbox'], ['sandbox', 'npm-cache'],
 ];
 const SERVICE_DETAIL = { operator: 'sends a specification', advisor: 'one-shot model call', forgejo: 'code, scenarios', 'npm-cache': 'package cache', launcher: 'one sandbox per SHA', integrator: 'merges onto integration' };
+// Must match FACTORY_COMMANDS in commands.ts.
+const FACTORY_COMMANDS = ['up', 'run', 'down', 'destroy'];
+const BLOCKED_BY_RUNNING = ['up', 'run'];
+const CONFIRM_MS = 5000;
+const STATUS_OUTPUT_LINES = 12;
+const ERROR_LINE = /^\w*Error: /;
 
 let factories = null;
 let pulses = [];
 let workspaceId = null;
 let hovered = null;
 let pointer = { x: 0, y: 0 };
+// The parts of each factory's section that outlive a render, by factory name.
+const sections = new Map();
 
 if (window.orca) followOrca();
 else followEvents();
@@ -105,6 +138,7 @@ setInterval(render, TICK_MS);
 setInterval(showLogs, TICK_MS);
 document.addEventListener('mousemove', onPointerMove);
 document.documentElement.addEventListener('mouseleave', () => onPointerMove({ clientX: 0, clientY: 0, target: document.body }));
+document.getElementById('setup-button').addEventListener('click', runSetup);
 
 function followEvents() {
   const events = new EventSource('events');
@@ -149,9 +183,9 @@ function showLink(text) {
 // render() replaces the boxes every tick, so hover is read from the pointer rather than enter and leave events.
 function onPointerMove(event) {
   pointer = { x: event.clientX, y: event.clientY };
-  const box = event.target.closest?.('.node[data-node]');
-  const next = box ? { factory: box.dataset.factory, node: box.dataset.node } : null;
-  if (next?.factory === hovered?.factory && next?.node === hovered?.node) return placeLogs();
+  const box = event.target.closest?.('.node[data-node], .feature[data-feature], .status-square[data-factory]');
+  const next = box ? { factory: box.dataset.factory, node: box.dataset.node, feature: box.dataset.feature, status: box.classList.contains('status-square') } : null;
+  if (next?.factory === hovered?.factory && next?.node === hovered?.node && next?.feature === hovered?.feature && next?.status === hovered?.status) return placeLogs();
   hovered = next;
   showLogs();
 }
@@ -163,13 +197,26 @@ async function showLogs() {
     panel.hidden = true;
     return;
   }
-  const lines = await recentLines(target).catch((error) => [`logs unavailable: ${error.message}`]);
+  const shown = target.status ? statusDetail(target.factory) : target.feature ? featureDetail(target) : await nodeLogs(target);
   if (hovered !== target) return;
-  const shown = [element('span', { class: 'log-heading' }, target.node), ...(lines.length ? lines.map(logLine) : ['no log line yet'])];
   panel.replaceChildren(...shown.flatMap((line, index) => (index ? ['\n', line] : [line])));
   panel.hidden = false;
-  panel.scrollTop = panel.scrollHeight;
+  panel.scrollTop = target.feature || target.status ? 0 : panel.scrollHeight;
   placeLogs();
+}
+
+async function nodeLogs(target) {
+  const lines = await recentLines(target).catch((error) => [`logs unavailable: ${error.message}`]);
+  return [element('span', { class: 'log-heading' }, target.node), ...(lines.length ? lines.map(logLine) : ['no log line yet'])];
+}
+
+function featureDetail({ factory, feature }) {
+  const heading = element('span', { class: 'log-heading' }, feature);
+  const outcome = factories?.find((one) => one.name === factory)?.features.find((one) => one.feature === feature);
+  if (!outcome) return [heading, 'no longer in this run'];
+  const status = outcome.passed ? element('span', { class: 'pass' }, 'passed: delivered and integrated') : element('span', { class: 'down' }, 'failed');
+  const where = [outcome.branch && `branch ${outcome.branch}`, outcome.sha && `commit ${outcome.sha}`].filter(Boolean);
+  return [heading, status, `settled at ${clock(outcome.time)}`, ...where, '', outcome.text || 'no outcome text'];
 }
 
 async function recentLines({ factory, node }) {
@@ -219,18 +266,140 @@ function placeLogs() {
 function render() {
   pulses = pulses.filter((pulse) => Date.now() - pulse.at < PULSE_MS);
   if (!factories) return;
+  document.getElementById('setup').hidden = !(window.orca || factories.some((factory) => factory.projects));
+  for (const name of sections.keys()) if (!factories.some((factory) => factory.name === name)) sections.delete(name);
   const main = document.getElementById('factories');
-  const sheets = factories.map(factorySheet);
-  main.replaceChildren(...(sheets.length ? sheets : [element('p', { class: 'muted' }, 'No factory.')]));
+  if (!factories.length) return main.replaceChildren(element('p', { class: 'muted' }, 'No factory.'));
+  const shown = factories.map(factorySheet);
+  // Moving a section closes an open project list and drops a click in progress, so sections move only when the set changes.
+  if (shown.length !== main.children.length || shown.some((section, index) => main.children[index] !== section)) main.replaceChildren(...shown);
 }
 
 function factorySheet(factory) {
+  const parts = sections.get(factory.name) ?? newSheet(factory);
+  sections.set(factory.name, parts);
   const ready = factory.pods.filter((pod) => pod.ready).length;
-  const summary = `${ready}/${factory.pods.length} pods ready · ${factory.calls.length} calls in flight · ${factory.sandboxes.length} sandboxes`;
-  const heading = element('header', {}, '', [element('h2', {}, factory.name), element('span', { class: 'muted' }, summary)]);
-  if (factory.error) heading.append(element('span', { class: 'down', role: 'alert' }, factory.error));
-  const sheets = factory.pods.length ? [element('div', { class: 'sheet' }, '', [diagram(factory)])] : [];
-  return element('section', { 'aria-label': `Factory ${factory.name}` }, '', [heading, ...sheets]);
+  parts.summary.textContent = `${ready}/${factory.pods.length} pods ready · ${factory.calls.length} calls in flight · ${factory.sandboxes.length} sandboxes`;
+  if (parts.alert.textContent !== (factory.error ?? '')) parts.alert.textContent = factory.error ?? '';
+  if (parts.buttons) updateControls(parts, factory);
+  const level = statusLevel(factory, parts.notice);
+  if (parts.square.className !== `status-square ${level}`) parts.square.className = `status-square ${level}`;
+  parts.square.setAttribute('aria-label', `Status of ${factory.name}: ${level}`);
+  const sheet = element('div', { class: 'sheet' }, '', [diagram(factory)]);
+  parts.body.replaceChildren(...(factory.pods.length ? [element('div', { class: 'factory-body' }, '', [featureStack(factory), sheet])] : []));
+  return parts.section;
+}
+
+function newSheet(factory) {
+  const parts = { summary: element('span', { class: 'muted' }), alert: element('span', { class: 'down', role: 'alert' }), body: element('div', {}), armedUntil: 0, notice: '' };
+  parts.square = element('div', { class: 'status-square', role: 'img', 'data-factory': factory.name });
+  const heading = element('header', {}, '', [element('h2', {}, factory.name), parts.summary, parts.alert]);
+  const controls = factory.projects ? newControls(factory.name, parts) : element('div', { class: 'controls' });
+  controls.prepend(parts.square);
+  heading.append(controls);
+  parts.section = element('section', { 'aria-label': `Factory ${factory.name}` }, '', [heading, parts.body]);
+  return parts;
+}
+
+// The deploy/local.ts commands of one local factory; destroy takes a second click within CONFIRM_MS.
+function newControls(name, parts) {
+  parts.project = element('select', { 'aria-label': `Project to run on ${name}` });
+  parts.buttons = Object.fromEntries(FACTORY_COMMANDS.map((command) => [command, element('button', { type: 'button', ...(command === 'destroy' && { class: 'danger' }) }, command)]));
+  for (const [command, button] of Object.entries(parts.buttons)) button.addEventListener('click', () => onCommand(name, command, parts));
+  const { up, run, down, destroy } = parts.buttons;
+  return element('div', { class: 'controls' }, '', [up, parts.project, run, down, destroy]);
+}
+
+function updateControls(parts, factory) {
+  const listed = factory.projects.join('\n');
+  if (parts.listed !== listed) {
+    const chosen = parts.project.value;
+    parts.project.replaceChildren(...factory.projects.map((project) => element('option', { value: project }, project)));
+    if (factory.projects.includes(chosen)) parts.project.value = chosen;
+    parts.listed = listed;
+  }
+  const busy = Boolean(factory.command && !factory.command.ended);
+  for (const command of BLOCKED_BY_RUNNING) parts.buttons[command].disabled = busy;
+  if (!factory.projects.length) parts.buttons.run.disabled = true;
+  const label = parts.armedUntil > Date.now() ? 'confirm destroy' : 'destroy';
+  if (parts.buttons.destroy.textContent !== label) parts.buttons.destroy.textContent = label;
+}
+
+async function onCommand(name, command, parts) {
+  if (command === 'destroy' && parts.armedUntil < Date.now()) {
+    parts.armedUntil = Date.now() + CONFIRM_MS;
+    return render();
+  }
+  parts.armedUntil = 0;
+  parts.notice = '';
+  const body = { factory: name, command, ...(command === 'run' && { project: parts.project.value }) };
+  await post('/commands', body).catch((error) => (parts.notice = error.message));
+  render();
+}
+
+async function runSetup() {
+  const result = document.getElementById('setup-result');
+  result.className = 'muted';
+  result.textContent = 'writing…';
+  try {
+    const { code, output } = await post('/setup', { file: document.getElementById('setup-file').value.trim() });
+    const lines = output.split('\n');
+    result.className = code ? 'down' : 'muted';
+    result.textContent = code ? (lines.find((line) => ERROR_LINE.test(line)) ?? lines.at(-1)) : output;
+  } catch (error) {
+    result.className = 'down';
+    result.textContent = error.message;
+  }
+}
+
+async function post(path, body) {
+  if (window.orca) return orca.plugin.request('command', { workspaceId, path, body });
+  const response = await fetch(path.slice(1), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-factory-viewer': '1' }, body: JSON.stringify(body) });
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(answer.error ?? `the viewer answered ${response.status}`);
+  return answer;
+}
+
+// busy: a command runs; bad: a refusal, a failed command or a stopped agent; ok: every agent runs; otherwise idle.
+function statusLevel(factory, notice) {
+  const command = factory.command;
+  if (command && !command.ended) return 'busy';
+  if (notice || (command && command.exit !== 0) || factory.pods.some((pod) => !pod.ready)) return 'bad';
+  return factory.pods.length ? 'ok' : 'idle';
+}
+
+// Each agent's process and address, then the latest command started from this page and its last output lines.
+function statusDetail(name) {
+  const factory = factories?.find((one) => one.name === name);
+  const heading = element('span', { class: 'log-heading' }, `${name} status`);
+  if (!factory) return [heading, 'no longer shown'];
+  const width = Math.max(0, ...factory.pods.map((pod) => pod.name.length));
+  const agents = factory.pods.map((pod) => element('span', { class: pod.ready ? 'pass' : 'down' }, `${pod.name.padEnd(width)}  ${podCondition(pod)}  ${pod.url ?? ''}`));
+  const notice = sections.get(name)?.notice;
+  return [heading, ...(agents.length ? agents : [factory.error ?? 'no agent']), ...commandLines(factory.command), ...(notice ? [element('span', { class: 'down' }, notice)] : [])];
+}
+
+function podCondition(pod) {
+  if (pod.pid === undefined) return pod.ready ? 'ready' : 'not ready';
+  return pod.ready ? `running, pid ${pod.pid}` : 'stopped';
+}
+
+function commandLines(command) {
+  if (!command) return [];
+  const name = [command.name, command.project].filter(Boolean).join(' ');
+  const state = command.ended ? `exit ${command.exit} at ${clock(command.ended)}` : `running ${elapsed(command.started)}`;
+  const failed = command.ended && command.exit !== 0;
+  return ['', element('span', failed ? { class: 'down' } : { class: 'log-heading' }, `${name} · ${state}`), ...command.output.slice(-STATUS_OUTPUT_LINES)];
+}
+
+// Newest outcome on top; the tally counts the whole run.
+function featureStack(factory) {
+  const passed = factory.features.filter((outcome) => outcome.passed).length;
+  const failed = factory.features.length - passed;
+  const items = [...factory.features].reverse().map((outcome) => element('li', { class: `feature ${outcome.passed ? 'pass' : 'down'}`, 'data-factory': factory.name, 'data-feature': outcome.feature }, `${outcome.passed ? '✓' : '✗'} ${outcome.feature}`));
+  const list = items.length ? element('ol', {}, '', items) : element('p', { class: 'muted' }, 'no feature settled yet');
+  const tally = element('div', { class: 'tally' }, '', [element('span', { class: 'pass' }, `${passed} passed`), ' · ', element('span', { class: 'down' }, `${failed} failed`)]);
+  return element('aside', { class: 'features', 'aria-label': `Features of ${factory.name}` }, '', [element('h3', {}, 'Features'), list, tally]);
 }
 
 function diagram(factory) {
@@ -259,30 +428,26 @@ function diagram(factory) {
   return svg;
 }
 
-// Orchestrator on the left, everything it calls in one column, what those reach to the right. Coders past
-// CODERS_PER_COLUMN start another column beside the first, so the sheet stops growing taller.
+// One column per line of architecture.svg: operator to designer, the coders, launcher to forgejo, then the sandboxes,
+// each centred on the tallest. Coders past CODERS_PER_COLUMN start another column, so the sheet stops growing taller.
 function layout(factory) {
   const nodes = new Map();
-  const place = (name, role, column, row, ready) => nodes.set(name, { name, role, column, row, ready });
+  const place = (pod, column, row) => nodes.set(pod.name, { name: pod.name, role: pod.role, column, row, ready: pod.ready });
   const byRole = (role) => factory.pods.filter((pod) => pod.role === role);
+  const control = CONTROL_ROLES.flatMap((role) => (role === 'advisor' ? [{ name: 'advisor', role, ready: true }] : byRole(role)));
   const coders = byRole('coder');
+  const services = [...SERVICE_ROLES.flatMap(byRole), ...factory.pods.filter((pod) => !PLACED_ROLES.includes(pod.role))];
   const coderRows = Math.min(coders.length, CODERS_PER_COLUMN);
-  const shift = Math.max(0, Math.ceil(coders.length / CODERS_PER_COLUMN) - 1);
-  const others = [...SERVICE_ROLES.flatMap((role) => (role === 'coder' ? [] : byRole(role))), ...factory.pods.filter((pod) => !PLACED_ROLES.includes(pod.role))];
-  const coderStart = others.filter((pod) => pod.role === 'planner').length;
-  others.forEach((pod, index) => place(pod.name, pod.role, 2, index < coderStart ? index : index + coderRows, pod.ready));
-  coders.forEach((pod, index) => place(pod.name, pod.role, 2 + Math.floor(index / CODERS_PER_COLUMN), coderStart + (index % CODERS_PER_COLUMN), pod.ready));
-  const rowCount = others.length + coderRows;
-  const rowOf = (role, fallback) => nodes.get(byRole(role)[0]?.name)?.row ?? fallback;
-  const hubRow = Math.max(1, (rowCount - 1) / 2);
-  place('advisor', 'advisor', 1, 0, true);
-  for (const pod of byRole('orchestrator')) place(pod.name, pod.role, 1, hubRow, pod.ready);
-  for (const pod of byRole('operator')) place(pod.name, pod.role, 0, hubRow, pod.ready);
-  for (const pod of byRole('forgejo')) place(pod.name, pod.role, 3 + shift, coderStart + (coderRows - 1) / 2, pod.ready);
-  const sandboxRow = rowOf('judge', rowCount);
+  const tallest = Math.max(control.length, coderRows, services.length);
+  const firstRow = (count) => (tallest - count) / 2;
+  const serviceColumn = 1 + Math.max(1, Math.ceil(coders.length / CODERS_PER_COLUMN));
+  control.forEach((pod, index) => place(pod, 0, firstRow(control.length) + index));
+  coders.forEach((pod, index) => place(pod, 1 + Math.floor(index / CODERS_PER_COLUMN), firstRow(coderRows) + (index % CODERS_PER_COLUMN)));
+  services.forEach((pod, index) => place(pod, serviceColumn, firstRow(services.length) + index));
+  const sandboxRow = nodes.get(byRole('judge')[0]?.name)?.row ?? 0;
   const sandboxColumns = Math.max(1, Math.ceil(factory.sandboxes.length / SANDBOXES_PER_COLUMN));
-  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: 3 + shift + Math.floor(index / SANDBOXES_PER_COLUMN), row: sandboxRow + (index % SANDBOXES_PER_COLUMN), ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
-  for (const pod of byRole('npm-cache')) place(pod.name, pod.role, 3 + shift + sandboxColumns, sandboxRow, pod.ready);
+  factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: serviceColumn + 1 + Math.floor(index / SANDBOXES_PER_COLUMN), row: sandboxRow + (index % SANDBOXES_PER_COLUMN), ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
+  for (const pod of byRole('npm-cache')) place(pod, serviceColumn + 1 + sandboxColumns, sandboxRow);
   return nodes;
 }
 

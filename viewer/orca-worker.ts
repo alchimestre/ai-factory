@@ -16,6 +16,10 @@ type Pulse = { seq: number; at: number } & Record<string, unknown>;
 type Viewer = { child: ChildProcess; state: unknown[] | null; pulses: Pulse[]; seq: number; port?: number; error?: string };
 type Request = { workspaceId: string; after: number };
 type LogsRequest = { workspaceId: string; factory: string; node: string };
+type CommandRelay = { workspaceId: string; path: string; body: object };
+const COMMAND_PATHS = new Set(['/commands', '/setup']);
+// Must match CONTROL_HEADER in viewer/commands.ts.
+const CONTROL_HEADER = 'x-factory-viewer';
 
 const viewers = new Map<string, Viewer>();
 
@@ -35,6 +39,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     const response = await fetch(`http://${LOOPBACK}:${port}/logs?${new URLSearchParams({ factory, node })}`);
     if (!response.ok) throw new Error(await response.text());
     return response.json();
+  });
+  orca.panels.handle('command', async (input) => {
+    const { workspaceId, path, body } = input as CommandRelay;
+    if (!COMMAND_PATHS.has(path)) throw new Error(`no command route ${path}`);
+    const port = viewers.get(await repositoryOf(orca, workspaceId))?.port;
+    if (!port) throw new Error('the viewer is still starting');
+    const headers = { 'Content-Type': 'application/json', [CONTROL_HEADER]: '1' };
+    const response = await fetch(`http://${LOOPBACK}:${port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    const answer = (await response.json()) as { error?: string };
+    if (!response.ok) throw new Error(answer.error ?? `the viewer answered ${response.status}`);
+    return answer;
   });
 }
 

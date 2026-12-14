@@ -262,6 +262,9 @@ One page for the whole cluster: every factory as a diagram of its pods, with the
 | Boxes, ready or not | Pods of every namespace labelled `factory.example/agents`, and of its sandbox namespace |
 | Moving wires | Calls in flight: the `calling` and `called` log lines of the agents (`agent/telemetry.ts`) |
 | Flashes | Model calls, tool calls and served requests in the agent logs |
+| Features list, top left | Features of the latest run, newest on top: passed (delivered and integrated) in green, failed, blocked or never started in red, with a tally below; hovering one shows its branch, commit and outcome. From the orchestrator's `feature settled` log lines |
+| Status square, top right | Yellow while a command runs; red after a refused or failed command or with an agent stopped; green with every agent running; empty with none. Hovering shows each agent's state (pid and URL locally), then the latest command started from the page and its last 12 output lines |
+| Buttons, top right | Local factories only: `up`, `run` on a project from `projects/` or `bench/specs/`, `down` and `destroy` (second click within 5 s) per factory, and `setup` for a new `factory.yaml` or `factories/<name>.yaml` in the page header. They run `deploy/local.ts`; `up` and `run` are refused while a command runs, `down` and `destroy` never are |
 
 On Kubernetes:
 
@@ -322,7 +325,8 @@ npm test
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
-- The factories view has no login: whoever reaches its port sees pod, feature and model names.
+- The factories view has no login: whoever reaches its port sees pod, feature and model names. Its buttons answer only callers on the same machine.
+- A command started from the factories view stops when the view does.
 - Locally, builds reach any host and npm's public registry, and the app can reach the host's ports; agents still refuse callers without the token.
 - One local factory per name: `up` refuses while its agents run.
 - `bench/*.sh` drive a Kubernetes factory only; locally, `/factory run` sends one project.
