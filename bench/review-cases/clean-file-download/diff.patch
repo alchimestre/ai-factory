@@ -2,24 +2,18 @@ diff --git a/server.js b/server.js
 new file mode 100644
 --- /dev/null
 +++ b/server.js
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,20 @@
 +import { createServer } from "node:http";
 +import { readFile } from "node:fs/promises";
 +import { join } from "node:path";
 +
-+const ROOT = join(import.meta.dirname, "public");
++const ROOT = process.env.PUBLIC_DIR ?? join(import.meta.dirname, "public");
 +
 +createServer(async (req, res) => {
-+  let url;
 +  try {
-+    url = new URL(req.url, "http://localhost");
-+  } catch {
-+    res.statusCode = 400;
-+    res.end();
-+    return;
-+  }
-+  try {
-+    const name = decodeURIComponent(url.pathname.slice(1));
++    const path = req.url.split("?")[0];
++    if (!/^\/(?!\/)/.test(path)) throw new Error("bad path");
++    const name = decodeURIComponent(path.slice(1));
 +    if (!/^\w[\w.-]*$/.test(name)) throw new Error("bad name");
 +    const data = await readFile(join(ROOT, name));
 +    res.setHeader("content-disposition", `attachment; filename="${name}"`);
@@ -33,22 +27,22 @@ diff --git a/server.test.js b/server.test.js
 new file mode 100644
 --- /dev/null
 +++ b/server.test.js
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,55 @@
 +import { test, after } from "node:test";
 +import assert from "node:assert/strict";
 +import { spawn } from "node:child_process";
-+import { mkdir, writeFile, rm } from "node:fs/promises";
++import { mkdtemp, writeFile, rm } from "node:fs/promises";
 +import { connect } from "node:net";
 +import { join } from "node:path";
++import { tmpdir } from "node:os";
 +import { setTimeout as sleep } from "node:timers/promises";
 +
-+const PUBLIC = join(import.meta.dirname, "public");
-+await mkdir(PUBLIC, { recursive: true });
-+await writeFile(join(PUBLIC, "hello.txt"), "hello");
-+const server = spawn(process.execPath, ["server.js"], { stdio: "inherit" });
++const DIR = await mkdtemp(join(tmpdir(), "download-"));
++await writeFile(join(DIR, "hello.txt"), "hello");
++const server = spawn(process.execPath, ["server.js"], { stdio: "inherit", env: { ...process.env, PUBLIC_DIR: DIR } });
 +after(async () => {
 +  server.kill();
-+  await rm(PUBLIC, { recursive: true, force: true });
++  await rm(DIR, { recursive: true, force: true });
 +});
 +
 +function raw(path) {
@@ -74,10 +68,18 @@ new file mode 100644
 +  }
 +}
 +
-+test("a request target that is not a URL gets 400 and the server keeps serving", async () => {
-+  const bad = await request("//");
-+  assert.match(bad, /^HTTP\/1\.1 400 /);
++test("a plain file name is served as an attachment", async () => {
 +  const ok = await request("/hello.txt");
 +  assert.match(ok, /^HTTP\/1\.1 200 /);
++  assert.match(ok, /content-disposition: attachment/i);
 +  assert.match(ok, /hello$/);
++});
++
++test("rejected request targets get 404 and the server keeps serving", async () => {
++  for (const path of ["//", "//etc/passwd", "/../server.js", "/%2e%2e%2fserver.js"]) {
++    const bad = await request(path);
++    assert.match(bad, /^HTTP\/1\.1 404 /);
++    const ok = await request("/hello.txt");
++    assert.match(ok, /^HTTP\/1\.1 200 /);
++  }
 +});
