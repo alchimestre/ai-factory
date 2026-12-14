@@ -23,7 +23,7 @@ Call `submit_review` exactly once. These show the content of findings (level, lo
 
 ```
 CRITICAL: server.js:42 returns 200 when the todo does not exist; answer 404.
-REQUIRED: test/todos.test.js:10 asserts only the status code; also assert the returned id.
+REQUIRED: test/todos.test.js:10 calls the delete route but asserts nothing; assert that the todo is gone.
 OPTIONAL: server.js:15 three handlers repeat the JSON parse; one helper would do.
 NIT: server.js:3 `d` names the to-do list; call it `todos`.
 ```
@@ -44,3 +44,8 @@ Each blocking finding quotes that requirement or names that input. Everything el
 A test is REQUIRED-bad only when it cannot fail or asserts nothing. A test that checks the outcome the brief states is enough.
 
 A finding blocks only if you can name a concrete input, request or line that shows the defect in this diff, against this brief. Code that a later feature might need, defensive handling of inputs the brief does not mention, and doubts you cannot show with an input are Optional.
+
+- One defect, one finding. A test that encodes the same wrong behaviour goes into the fix of the code finding, not into a second blocking finding.
+- A passing test does not make code right: an input whose outcome the brief states, handled by the success path, is CRITICAL even when every test passes.
+- Diff lines without a `+` are context. Never block on them.
+- Brief wording that reads two ways, where the code, the test and the brief's own example agree on one reading, is not a defect.
