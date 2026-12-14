@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findingNames, isCaught, isFalseBlock, runBench, type Deps, type Expected } from '../reviewer.ts';
-import { median, scoreTable, type Run } from '../score-reviewer.ts';
+import { scoreTable, type Run } from '../score-reviewer.ts';
 
 const expected: Expected = { type: 'code', file: 'src/a.js', lines: [10], defect: 'x' };
 const blocked = (...findings: string[]) => ({ approved: false, findings });
@@ -127,7 +127,6 @@ test('the score table gives recall, false-block rate, errors and summed seconds 
     '| code | p/m | 4 | 50% | 50% | 0 | 16.0 | 1.000 |',
     '| ux | p/m | 1 | - | 0% | 0 | 5.0 | 0.500 |',
   ].join('\n'));
-  assert.equal(median([3, 1, 2]), 2);
 });
 
 test('the scorer exits non-zero without files or with an unreadable file', () => {

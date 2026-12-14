@@ -6,7 +6,7 @@ import { mock, test } from 'node:test';
 const TOKEN = 'factory-test-token';
 process.env.FACTORY_TOKEN = TOKEN;
 // service.ts reads FACTORY_TOKEN when loaded, so it is imported after the variable is set.
-const { agentOf, BadRequest, createServer: createAgentServer, LOCAL_PORTS_ENV, MAX_BODY_BYTES, readBody, reply, useFactoryIdentity } = await import('../service.ts');
+const { agentOf, BadRequest, createServer: createAgentServer, LOCAL_PORTS_ENV, MAX_BODY_BYTES, readBody, reply, requireCaller, useFactoryIdentity } = await import('../service.ts');
 
 type Listener = Parameters<typeof createAgentServer>[0];
 
@@ -132,6 +132,34 @@ test('a body of exactly the limit is accepted', async () => {
   service.close();
   assert.equal(status, 200);
   assert.deepEqual(body, { length: MAX_BODY_BYTES });
+});
+
+// requireCaller on a request carrying `caller` (or none) and the token; `written` is what the response got.
+function requiring(caller: string | undefined, pattern: RegExp) {
+  const headers = caller === undefined ? {} : { 'x-factory-caller': caller, 'x-factory-token': TOKEN };
+  const written: { status?: number; body?: string } = {};
+  const response = { writeHead: (status: number) => { written.status = status; return response; }, end: (body: string) => { written.body = body; } };
+  const returned = requireCaller({ headers } as never, response as never, pattern);
+  return { returned, written };
+}
+
+test('requireCaller answers 401 and returns nothing when there is no caller', () => {
+  const { returned, written } = requiring(undefined, /^planner-\d+$/);
+  assert.equal(returned, undefined);
+  assert.equal(written.status, 401);
+});
+
+test('requireCaller answers 403 caller <name> refused when the name does not match', () => {
+  const { returned, written } = requiring('coder-1', /^planner-\d+$/);
+  assert.equal(returned, undefined);
+  assert.equal(written.status, 403);
+  assert.deepEqual(JSON.parse(written.body ?? ''), { error: 'caller coder-1 refused' });
+});
+
+test('requireCaller returns the name of a matching caller and writes no response', () => {
+  const { returned, written } = requiring('planner-0', /^planner-\d+$/);
+  assert.equal(returned, 'planner-0');
+  assert.deepEqual(written, {});
 });
 
 test('agentOf names a cluster URL by its pod, whatever follows the first dot', () => {

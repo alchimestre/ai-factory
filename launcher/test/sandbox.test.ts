@@ -1,7 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits } from '../sandbox.ts';
+import { startError } from '../sandbox.ts';
 import type { KubeObject, Sandbox, SandboxConfig } from '../sandbox.ts';
+
+const VALID_SHA = 'a'.repeat(40);
+const OBSERVERS = new Set(['judge-0']);
+
+test('startError accepts a valid body, with or without a tag', () => {
+  assert.equal(startError({ sha: VALID_SHA, observer: 'judge-0' }, OBSERVERS), undefined);
+  assert.equal(startError({ sha: VALID_SHA, observer: 'judge-0', tag: 'f0-login' }, OBSERVERS), undefined);
+});
+
+test('startError rejects a sha that is not a full commit id', () => {
+  assert.match(startError({ sha: 'abc', observer: 'judge-0' }, OBSERVERS) ?? '', /sha must be a full 40-character commit id/);
+  assert.match(startError({ observer: 'judge-0' }, OBSERVERS) ?? '', /sha must be/);
+});
+
+test('startError rejects an observer that is not allowed', () => {
+  assert.equal(startError({ sha: VALID_SHA, observer: 'other' }, OBSERVERS), 'observer other is not allowed');
+});
+
+test('startError rejects an invalid tag', () => {
+  assert.match(startError({ sha: VALID_SHA, observer: 'judge-0', tag: 'Bad_Tag' }, OBSERVERS) ?? '', /invalid sandbox tag/);
+});
 
 const NOW = 1_000;
 const LATER = 2_000;

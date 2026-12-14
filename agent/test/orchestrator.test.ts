@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, test } from 'node:test';
-import { buildFeedback, CoderPool, codersOf, coderRequest, Factory, integrationTag } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { buildFeedback, coderRequest, Factory, integrationTag } from '../orchestrator.ts';
 
 const OLD_SHA = 'a'.repeat(40);
 const NEW_SHA = 'b'.repeat(40);
@@ -117,7 +118,7 @@ test('a rework request repeats the brief before the feedback', () => {
   assert.match(coderRequest('greet', 'Say hello.', '- greets by name'), /^Feature: greet\n\nSay hello\.\n\n## Rework[\s\S]*- greets by name$/);
 });
 
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
 
 // A fake integrator and launcher: every merge succeeds and gets a ready sandbox; `stalePromotions` are refused first.

@@ -4,7 +4,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parseArgs, parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { instructionsFor, judgeReviews, REVIEW_TYPES, reviewAll, reviewBlocks, type ReviewType } from '../agent/reviewer.ts';
+import { REVIEW_NAMES } from '../agent/brief.ts';
+import { instructionsFor, judgeReviews, reviewAll, type ReviewType } from '../agent/reviewer.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from '../agent/model.ts';
 import { usageOf } from '../agent/telemetry.ts';
 import type { Models } from '@earendil-works/pi-ai';
@@ -23,7 +24,6 @@ const PROMPT_DIR = new URL('agent/prompts/', REPO_ROOT);
 const MAX_IN_FLIGHT = 8;
 const LINE_TOLERANCE = 3;
 const USAGE = 'usage: node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge judge] [--judge-model <provider/model[:thinking]>]';
-export type Merge = 'judge';
 
 // A finding line that blocks: it starts (after list or emphasis marks) with CRITICAL or REQUIRED.
 const BLOCKING_LINE = /^[\s*\-\d.)#`]*(CRITICAL|REQUIRED)\b/;
@@ -45,11 +45,6 @@ export function isMergeCaught(expected: Expected, blocked: boolean, lines: strin
   return findingNames(lines, expected.file, expected.lines);
 }
 
-// Whether a type's verdict blocks, decided by the reviewer's own rule.
-function blocks(review: TypeVerdict): boolean {
-  return reviewBlocks({ ...review, reviews: [] });
-}
-
 type Call = { group: ReviewType[]; cost: number; seconds: number };
 
 // A call's cost and seconds go on its first type's row only; the other types of the call get 0.
@@ -59,18 +54,18 @@ function shareOf(calls: Call[], type: ReviewType): { seconds: number; cost: numb
 }
 
 export function isCaught(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
-  return expected.type === type && blocks(review) && findingNames(review.findings, expected.file, expected.lines);
+  return expected.type === type && !review.approved && findingNames(review.findings, expected.file, expected.lines);
 }
 
 export function isFalseBlock(expected: Expected, type: ReviewType, review: TypeVerdict): boolean {
-  return expected.type !== type && blocks(review);
+  return expected.type !== type && !review.approved;
 }
 
 export function readExpected(caseName: string): Expected {
   return JSON.parse(readFileSync(`${CASE_DIR}${caseName}/expected.json`, 'utf8')) as Expected;
 }
 
-type Options = { label: string; reps: number; model: string; types: ReviewType[]; cases: string[]; merge?: Merge; judgeModel: string };
+type Options = { label: string; reps: number; model: string; types: ReviewType[]; cases: string[]; merge?: 'judge'; judgeModel: string };
 
 export function parseOptions(argv: string[]): Options {
   let parsed;
@@ -91,16 +86,16 @@ export function parseOptions(argv: string[]): Options {
   } catch (error) {
     throw new UsageError(String(error instanceof Error ? error.message : error));
   }
-  const known: readonly string[] = REVIEW_TYPES;
-  const chosen = types === undefined ? [...REVIEW_TYPES] : types.split(',');
+  const known: readonly string[] = REVIEW_NAMES;
+  const chosen = types === undefined ? [...REVIEW_NAMES] : types.split(',');
   const unknownType = chosen.find((type) => !known.includes(type));
-  if (unknownType !== undefined || chosen.length === 0) throw new UsageError(`unknown type ${unknownType ?? ''}; expected: ${REVIEW_TYPES.join(', ')}`);
+  if (unknownType !== undefined || chosen.length === 0) throw new UsageError(`unknown type ${unknownType ?? ''}; expected: ${REVIEW_NAMES.join(', ')}`);
   if (!existsSync(CASE_DIR)) throw new UsageError(`missing case directory ${CASE_DIR}`);
   const available = readdirSync(CASE_DIR, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   const wanted = cases === undefined ? available : cases.split(',');
   const unknownCase = wanted.find((name) => !available.includes(name));
   if (unknownCase !== undefined || wanted.length === 0) throw new UsageError(`unknown case ${unknownCase ?? ''}`);
-  return { label, reps: Number(repsText), model, types: chosen as ReviewType[], cases: wanted, merge: merge as Merge | undefined, judgeModel: judgeModel as string };
+  return { label, reps: Number(repsText), model, types: chosen as ReviewType[], cases: wanted, merge: merge as 'judge' | undefined, judgeModel: judgeModel as string };
 }
 
 export async function runBench(argv: string[], deps: Deps, out: (line: string) => void = console.log): Promise<void> {
@@ -108,7 +103,8 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
   const spec = parseModelSpec(model);
   const judgeSpec = parseModelSpec(judgeModel);
   const judgePrompt = merge === 'judge' ? readFileSync(new URL('review-judge.md', PROMPT_DIR), 'utf8') : '';
-  const prompts = Object.fromEntries(REVIEW_TYPES.map((type) => [type, readFileSync(new URL(`reviewer-${type}.md`, PROMPT_DIR), 'utf8')])) as Record<ReviewType, string>;
+  const rules = readFileSync(new URL('reviewer-rules.md', PROMPT_DIR), 'utf8');
+  const prompts = Object.fromEntries(REVIEW_NAMES.map((type) => [type, readFileSync(new URL(`reviewer-${type}.md`, PROMPT_DIR), 'utf8')])) as Record<ReviewType, string>;
   const contents = new Map(cases.map((name) => {
     const brief = readFileSync(`${CASE_DIR}${name}/brief.md`, 'utf8');
     const diff = readFileSync(`${CASE_DIR}${name}/diff.patch`, 'utf8');
@@ -121,12 +117,12 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
     let judgeCost = 0;
     const started = Date.now();
     const calls: Call[] = [];
-    const review = await deps.reviewAll(types, () => model, async (_spec, group, text) => {
+    const review = await deps.reviewAll(types, async (group, text) => {
       const call = { group, cost: 0, seconds: 0 };
       calls.push(call);
       const callStarted = Date.now();
       try {
-        const answer = await deps.complete(spec, instructionsFor(group, prompts), text);
+        const answer = await deps.complete(spec, instructionsFor(group, prompts, rules), text);
         call.cost = answer.cost;
         return 'error' in answer ? { error: answer.error } : { text: answer.text };
       } finally {
@@ -159,7 +155,7 @@ export async function runBench(argv: string[], deps: Deps, out: (line: string) =
         return;
       }
       const lines = judged.findings.split('\n');
-      const blocked = reviewBlocks({ approved: judged.approved, findings: [], reviews: [] });
+      const blocked = !judged.approved;
       out(JSON.stringify({
         label, case: name, rep, merge, model, judgeModel,
         blocked,

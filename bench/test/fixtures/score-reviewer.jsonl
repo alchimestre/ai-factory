@@ -1,0 +1,5 @@
+{"label":"L","case":"code-pagination-off-by-one","type":"code","model":"p/m","caught":true,"falseBlock":false,"seconds":2,"cost":0.5}
+{"label":"L","case":"clean-todo-api","type":"code","model":"p/m","caught":false,"falseBlock":true,"seconds":3.5,"cost":0.25}
+
+{"case":"code-pagination-off-by-one","merge":"judge","model":"p/m","judgeModel":"q/j","blocked":true,"caught":true,"cleanBlock":false,"seconds":4,"cost":1}
+{"case":"clean-todo-api","merge":"judge","model":"p/m","judgeModel":"q/j","blocked":true,"caught":false,"cleanBlock":true,"seconds":6,"cost":3}

@@ -32,8 +32,8 @@ function stub(findings: string[], judgeText = 'APPROVE'): Deps & { completions: 
       completions.push(`${spec.provider}/${spec.modelId}`);
       return { text: judgeText, cost: 0.5 };
     },
-    reviewAll: async (types, _specOf, ask, content) => {
-      await ask('p/m', types, content);
+    reviewAll: async (types, ask, content) => {
+      await ask(types, content);
       const reviews = types.map((type) => ({ type, approved: findings.length === 0, findings }));
       return { approved: findings.length === 0, findings: findings.map((finding) => `[code] ${finding}`), reviews };
     },
@@ -85,12 +85,6 @@ test('a merge row with an error has no findings field', async () => {
   assert.equal('findings' in run, false);
 });
 
-test('--merge rule is refused with a message naming rule', () => {
-  const result = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'reviewer.ts'), 'x', '1', '--model', 'p/m', '--merge', 'rule'], { encoding: 'utf8' });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /rule/);
-});
-
 for (const argv of [['--merge', 'advisory'], ['--merge'], ['--merge', 'judge', '--judge-model']]) {
   test(`arguments ${JSON.stringify(argv)} are refused before any review`, () => {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'reviewer.ts'), 'x', '1', '--model', 'p/m', ...argv], { encoding: 'utf8' });
@@ -103,20 +97,18 @@ for (const argv of [['--merge', 'advisory'], ['--merge'], ['--merge', 'judge', '
 const line = (name: string, merge: string, caught: boolean, cleanBlock: boolean, seconds: number, cost: number): MergeRun =>
   ({ case: name, merge, model: 'p/m', judgeModel: 'p/m', blocked: caught || cleanBlock, caught, cleanBlock, seconds, cost });
 
-test('the merge table gives recall, clean-block rate, even median and mean cost per mode', () => {
+test('the merge table gives recall, clean-block rate, even median and mean cost per model pair', () => {
   const expectedOf = (name: string): Expected => ({ ...(name.startsWith('code') ? expected : clean) });
   const table = mergeTable([
-    line('code-a', 'zeta', true, false, 1, 0.1),
-    line('code-b', 'zeta', false, false, 2, 0.2),
-    line('clean-a', 'zeta', false, true, 3, 0.3),
-    line('clean-b', 'zeta', false, false, 10, 0.4),
-    line('code-a', 'judge', true, false, 5, 1),
+    line('code-a', 'judge', true, false, 1, 0.1),
+    line('code-b', 'judge', false, false, 2, 0.2),
+    line('clean-a', 'judge', false, true, 3, 0.3),
+    line('clean-b', 'judge', false, false, 10, 0.4),
   ], expectedOf);
   assert.equal(table, [
-    '| Merge | Model | Judge model | Runs | Recall | Clean-block rate | Median s | Mean cost $ |',
-    '|---|---|---|---|---|---|---|---|',
-    '| judge | p/m | p/m | 1 | 100% | - | 5.0 | 1.000 |',
-    '| zeta | p/m | p/m | 4 | 50% | 50% | 2.5 | 0.250 |',
+    '| Model | Judge model | Runs | Recall | Clean-block rate | Median s | Mean cost $ |',
+    '|---|---|---|---|---|---|---|',
+    '| p/m | p/m | 4 | 50% | 50% | 2.5 | 0.250 |',
   ].join('\n'));
 });
 

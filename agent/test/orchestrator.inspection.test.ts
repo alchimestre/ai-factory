@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { CoderPool, Factory } from '../orchestrator.ts';
+import { CoderPool } from '../coder-pool.ts';
+import { Factory } from '../orchestrator.ts';
 
 const SHA = 'c'.repeat(40);
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: 'http://launcher', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: 'http://launcher', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };
 const EVIDENCE = { inspections: [{ path: '/', screenshot: 'AAAA', violations: [{ id: 'color-contrast', impact: 'serious', help: 'Contrast', nodes: 2 }] }] };
 const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };

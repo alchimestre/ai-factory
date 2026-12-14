@@ -64,15 +64,30 @@ const recentLines = new Map<string, string[]>();
 const factoryFiles = new Map<string, string>();
 const execFileAsync = promisify(execFile);
 
-const server = http.createServer(serve).listen(PORT, process.env.LISTEN_HOST, () => {
-  const { port } = server.address() as AddressInfo;
-  console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'started', port }));
-});
-setInterval(pushState, PUSH_MS);
-setInterval(() => send(': ping\n\n'), HEARTBEAT_MS);
-for (;;) {
-  await poll().catch((error) => console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'poll failed', error: String(error) })));
-  await sleep(POLL_MS);
+// Importing this file for its parser must not start the server.
+if (import.meta.main) {
+  const server = http.createServer(serve).listen(PORT, process.env.LISTEN_HOST, () => {
+    const { port } = server.address() as AddressInfo;
+    console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'started', port }));
+  });
+  setInterval(pushState, PUSH_MS);
+  setInterval(() => send(': ping\n\n'), HEARTBEAT_MS);
+  for (;;) {
+    await poll().catch((error) => console.log(JSON.stringify({ time: new Date().toISOString(), component: 'viewer', event: 'poll failed', error: String(error) })));
+    await sleep(POLL_MS);
+  }
+}
+
+function factoryNamed(name: string): Factory {
+  return { name, pods: [], sandboxes: [], calls: [], activity: {}, features: [] };
+}
+
+// Containers of a sandbox end in its phase; browser containers (<id>-inspect-<hex>) and work volumes are not sandboxes.
+export function parseContainerName(name: string): { id: string; phase: 'fetch' | 'build' | 'run' } | undefined {
+  const dash = name.lastIndexOf('-');
+  const phase = name.slice(dash + 1);
+  if (dash < 0 || (phase !== 'fetch' && phase !== 'build' && phase !== 'run')) return undefined;
+  return { id: name.slice(0, dash), phase };
 }
 
 function serve(request: IncomingMessage, response: ServerResponse): void {
@@ -236,7 +251,7 @@ async function poll(): Promise<void> {
 }
 
 async function observe(name: string): Promise<void> {
-  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {}, features: [] };
+  const factory = factories.get(name) ?? factoryNamed(name);
   factories.set(name, factory);
   try {
     const [pods, sandboxPods] = await Promise.all([podsIn(name), podsIn(`${name}-sandboxes`)]);
@@ -281,12 +296,13 @@ async function declaredFactories(repo: string): Promise<Map<string, { home: stri
 
 // A local factory's pods are its processes, their logs its log files, its sandboxes the Docker containers of launcher/docker.ts.
 function observeLocal(name: string, home: string, projects: string[]): void {
-  const factory = factories.get(name) ?? { name, pods: [], sandboxes: [], calls: [], activity: {}, features: [] };
+  const factory = factories.get(name) ?? factoryNamed(name);
   factories.set(name, factory);
   factory.projects = projects;
   const statePath = join(home, 'state.json');
   if (!existsSync(statePath)) {
-    Object.assign(factory, { pods: [], sandboxes: [], calls: [], error: NOT_RUNNING });
+    Object.assign(factory, { pods: [], calls: [], error: NOT_RUNNING });
+    factory.sandboxes = [];
     return;
   }
   try {
@@ -314,9 +330,9 @@ function localSandboxes(name: string): SandboxView[] {
   const listed = execFileSync('docker', ['ps', '--all', '--filter', `label=factory.local=${name}`, '--format', '{{.Names}} {{.State}}'], { encoding: 'utf8' });
   const sandboxes = new Map<string, SandboxView>();
   for (const [container, state] of listed.split('\n').filter(Boolean).map((line) => line.split(' '))) {
-    const id = container.slice(name.length + 1, container.lastIndexOf('-'));
-    const phase = container.slice(container.lastIndexOf('-') + 1);
-    if (phase === 'work') continue;
+    const parsed = parseContainerName(container.slice(name.length + 1));
+    if (!parsed) continue;
+    const { id, phase } = parsed;
     const sandbox = sandboxes.get(id) ?? { id, phases: {} };
     sandbox.phases[phase] = state;
     sandboxes.set(id, sandbox);

@@ -4,7 +4,8 @@ import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CoderPool, codersOf, orchestratorExtension } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { orchestratorExtension } from '../orchestrator.ts';
 
 const SKELETON = '`server.js`:\n```js\nconst a = 1;\n```';
 const PLAN = `## alpha\nObjective.\n- Shared skeleton: yes\n\n## beta\nBrief of beta\n\n## Shared skeleton\n${SKELETON}`;
@@ -25,7 +26,7 @@ function instance(dir: string, plans: (string | Error)[] = []) {
     requests.push(text);
     return 'Pushed.';
   };
-  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '' };
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dir) as unknown as { tools: Tool[] };
   const call = (name: string, run: string, args: object) => extension.tools.find((tool) => tool.name === name)!.execute(args, { conversationId: run, taskId: run, entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 's' }] }] }) }, {});
   return { requests, call };

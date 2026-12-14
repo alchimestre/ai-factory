@@ -5,7 +5,7 @@ import type { CustomModel, CustomProvider } from '../agent/model.ts';
 import type { SandboxSettings } from './extensions.ts';
 
 export type Role = { model: string; replicas?: number; contextTokens?: number };
-export type JudgeRole = Role & { confidenceFloor?: number };
+type JudgeRole = Role & { confidenceFloor?: number };
 export type FactoryConfig = {
   name: string;
   image: string;
@@ -35,7 +35,7 @@ export type AgentSpec = {
   port: 'a2a' | 'https';
   prompts?: boolean;
 };
-export type Addresses = {
+type Addresses = {
   agentUrl: (role: string, index: number) => string;
   codeRepo: string;
   scenariosRepo: string;
@@ -45,17 +45,19 @@ export type Addresses = {
 
 export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const { roles } = config;
+  for (const [name, role] of Object.entries(roles)) {
+    if (name !== 'coder' && role?.replicas !== undefined) throw new Error(`roles.${name}.replicas is not supported; only roles.coder.replicas is`);
+  }
+  const coderReplicas = roles.coder.replicas ?? 1;
   const codeRepo = value('CODE_REPO_URL', at.codeRepo);
-  const coderUrls = value('CODER_URLS', Array.from({ length: replicasOf(roles.coder) }, (_, index) => at.agentUrl('coder', index)).join(','));
+  const coderUrls = value('CODER_URLS', Array.from({ length: coderReplicas }, (_, index) => at.agentUrl('coder', index)).join(','));
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
   const merge = reviewMergeOf(config);
-  const human = config.humanTimeoutSeconds;
-  if (human !== undefined && !(Number.isInteger(human) && human >= 0)) throw new Error(`humanTimeoutSeconds: unsupported value ${JSON.stringify(human)} (expected a non-negative integer)`);
-  const mergeEnv = [value('REVIEW_MERGE', merge)];
+  const mergeEnv = value('REVIEW_MERGE', merge);
   const judgeModel = config.review?.judgeModel;
   const judgeEnv = judgeModel ? [value('REVIEW_JUDGE_MODEL', judgeModel), ...keyEnv(config, { model: judgeModel })] : [];
   const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(config, roles.advisor)] : [];
-  return [
+  const specs: AgentSpec[] = [
     {
       role: 'orchestrator',
       port: 'a2a',
@@ -72,19 +74,19 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         value('SANDBOX_OBSERVER', SANDBOX_OBSERVER),
         ...modelEnv(config, roles.orchestrator),
         ...advisor,
-        ...mergeEnv,
+        mergeEnv,
         ...(config.humanTimeoutSeconds === undefined ? [] : [value('HUMAN_TIMEOUT_SECONDS', String(config.humanTimeoutSeconds))]),
       ],
     },
     { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), value('ORCHESTRATOR_URL', at.agentUrl('orchestrator', 0)), ...(roles.designer ? [value('DESIGNER_URL', at.agentUrl('designer', 0))] : []), ...modelEnv(config, roles.planner)] },
-    { role: 'coder', port: 'a2a', prompts: true, replicas: replicasOf(roles.coder), env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
+    { role: 'coder', port: 'a2a', prompts: true, replicas: coderReplicas, env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
     {
       role: 'judge',
       port: 'https',
       script: 'agent/judge.ts',
       env: [value('CALLERS', 'orchestrator'), value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge), ...(roles.judge.confidenceFloor === undefined ? [] : [value('CONFIDENCE_FLOOR', String(roles.judge.confidenceFloor))])],
     },
-    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: uniqueEnv([value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), ...mergeEnv, ...judgeEnv]) },
+    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), mergeEnv, ...judgeEnv] },
     ...(roles.designer ? [{ role: 'designer', port: 'https' as const, prompts: true, script: 'agent/designer.ts', env: [value('CALLERS', 'planner'), ...modelEnv(config, roles.designer)] }] : []),
     {
       role: 'integrator',
@@ -93,6 +95,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
       env: [value('CALLERS', 'orchestrator'), codeRepo],
     },
   ];
+  return specs.map((spec) => ({ ...spec, env: uniqueEnv(spec.env) }));
 }
 
 // The launcher accepts sandbox requests from this caller only, and opens each sandbox to this observer.
@@ -110,10 +113,6 @@ export function providersEnv(config: FactoryConfig): Env[] {
   return [value('MODEL_PROVIDERS', JSON.stringify(providers))];
 }
 
-export function replicasOf(role: Role): number {
-  return role.replicas ?? 1;
-}
-
 export function value(name: string, text: string): Env {
   return { name, value: text };
 }
@@ -124,8 +123,10 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
   return env;
 }
 
-// review.merge, judge when the factory leaves it out; any other value is refused.
-export function reviewMergeOf(config: FactoryConfig): string {
+// review.merge, advisory when the factory leaves it out; any other value is refused.
+function reviewMergeOf(config: FactoryConfig): string {
+  const human = config.humanTimeoutSeconds;
+  if (human !== undefined && !(Number.isInteger(human) && human >= 0)) throw new Error(`humanTimeoutSeconds: unsupported value ${JSON.stringify(human)} (expected a non-negative integer)`);
   const merge = config.review?.merge;
   if (merge === undefined) return 'advisory';
   if (!(REVIEW_MERGES as readonly string[]).includes(merge)) throw new Error(`review.merge: unsupported value ${JSON.stringify(merge)} (expected ${REVIEW_MERGES.join(' or ')})`);

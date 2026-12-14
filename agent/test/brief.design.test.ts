@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { briefFor } from '../brief.ts';
+import { briefFor, usesDesign } from '../brief.ts';
 import { deliverPlan, type FeatureResult } from '../deliver-plan.ts';
 
 const briefs = (text: string) => new Map([['alpha', text]]);
@@ -15,6 +15,13 @@ test('the Design system line is replaced by the section body verbatim', () => {
 test('the Shared skeleton line still works alone and together with the Design system line', () => {
   assert.deepEqual(briefFor(briefs('A\nShared skeleton: yes'), 'alpha', 'SKEL'), { brief: 'A\nSKEL' });
   assert.deepEqual(briefFor(briefs('A\n- Shared skeleton: yes\n- Design system: yes'), 'alpha', 'SKEL', 'DESIGN'), { brief: 'A\nSKEL\nDESIGN' });
+});
+
+test('usesDesign recognizes the line plain, as a list item and with stray spaces, and nothing else', () => {
+  assert.equal(usesDesign('A\nDesign system: yes'), true);
+  assert.equal(usesDesign('A\n-  Design system: yes  \nB'), true);
+  assert.equal(usesDesign('A\nDesign system: yes please'), false);
+  assert.equal(usesDesign('A\nNo design'), false);
 });
 
 test('a brief relying on a missing design system is refused with the feature named; others are not', () => {
@@ -34,10 +41,7 @@ function publishing() {
       accept = callback;
       return () => {};
     },
-    chunks: (async function* () {
-      await held;
-      yield '## Assumptions\n- one\n';
-    })(),
+    reply: held.then(() => '## Assumptions\n- one\n'),
   };
 }
 
@@ -46,7 +50,7 @@ test('a brief with the Design system line waits for the section, even one publis
   const delivered: Record<string, string> = {};
   const done = deliverPlan({
     designRequested: () => true,
-    chunks: planner.chunks,
+    reply: planner.reply,
     subscribe: planner.subscribe,
     deliver: async (feature, brief) => {
       delivered[feature] = brief;
@@ -70,7 +74,7 @@ test('a design system published after the reply ended is still used', async () =
   const delivered: Record<string, string> = {};
   const done = deliverPlan({
     designRequested: () => true,
-    chunks: planner.chunks,
+    reply: planner.reply,
     subscribe: planner.subscribe,
     deliver: async (feature, brief) => ((delivered[feature] = brief), ok(feature)),
     store: async () => {},
@@ -89,7 +93,7 @@ test('a run whose design system never comes refuses the briefs that rely on it o
   const delivered: string[] = [];
   const done = deliverPlan({
     designRequested: () => true,
-    chunks: planner.chunks,
+    reply: planner.reply,
     subscribe: planner.subscribe,
     deliver: async (feature) => (delivered.push(feature), ok(feature)),
     store: async () => {},
@@ -108,7 +112,7 @@ test('a design nobody requested is refused at once, without waiting', async () =
   const delivered: string[] = [];
   const done = deliverPlan({
     designRequested: () => false,
-    chunks: planner.chunks,
+    reply: planner.reply,
     subscribe: planner.subscribe,
     deliver: async (feature) => (delivered.push(feature), ok(feature)),
     store: async () => {},

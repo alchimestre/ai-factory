@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CoderPool, codersOf, Factory } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { Factory } from '../orchestrator.ts';
 
 const SHA = 'b'.repeat(40);
 const HEAD = 'c'.repeat(40);
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 
 // A factory whose build and checks pass and whose reviewer answers with `reviewer`.
 function reviewedFactory(reviewer: () => unknown) {
@@ -30,26 +31,20 @@ function reviewedFactory(reviewer: () => unknown) {
 }
 
 test('a review that does not approve still delivers, with every finding blocking, and sends nothing back', async () => {
-  const { factory, asked, reviews } = reviewedFactory(() => ({ approved: false, findings: [{ text: 'no limit', severity: 'CRITICAL' }] }));
+  const { factory, asked, reviews } = reviewedFactory(() => ({ approved: false, findings: ['no limit'] }));
   const delivery = await factory.deliver('greet', 'Greet.');
   assert.equal(delivery.delivered, true);
   assert.equal(delivery.rounds, 1);
   assert.equal(asked.length, 1);
   assert.equal(reviews(), 1);
-  assert.deepEqual(await delivery.review, { ran: true, approved: false, findings: [{ text: 'no limit', severity: 'CRITICAL', blocking: true }] });
+  assert.deepEqual(await delivery.review, { ran: true, approved: false, findings: [{ text: 'no limit', blocking: true }] });
 });
 
 test('an approving review delivers with its findings not blocking, and none gives an empty list', async () => {
-  const approved = await reviewedFactory(() => ({ approved: true, findings: [{ text: 'naming' }] })).factory.deliver('greet', 'Greet.');
+  const approved = await reviewedFactory(() => ({ approved: true, findings: ['naming'] })).factory.deliver('greet', 'Greet.');
   assert.deepEqual(await approved.review, { ran: true, approved: true, findings: [{ text: 'naming', blocking: false }] });
   const none = await reviewedFactory(() => ({ approved: false, findings: [] })).factory.deliver('greet', 'Greet.');
   assert.deepEqual(await none.review, { ran: true, approved: false, findings: [] });
-});
-
-test('a finding that already has a blocking field keeps it, and the marker is renamed', async () => {
-  const { factory } = reviewedFactory(() => ({ approved: false, findings: [{ text: 'x', blocking: 'maybe' }] }));
-  const delivery = await factory.deliver('greet', 'Greet.');
-  assert.deepEqual(await delivery.review, { ran: true, approved: false, findings: [{ text: 'x', blocking: 'maybe', advisoryBlocking: true }] });
 });
 
 test('a reviewer that throws is logged and the commit is still delivered', async () => {

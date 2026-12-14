@@ -28,25 +28,24 @@ export function sections(plan: string): Array<[string, string]> {
   return found;
 }
 
-// The sections of a plan that are complete. While the reply still streams (`ended` false), the last section may still grow.
-export function completeSections(plan: string, ended = true): Array<[string, string]> {
-  const all = sections(plan);
-  return ended ? all : all.slice(0, -1);
+// The sections of a plan that are complete: all of them, since the reply is whole.
+export function completeSections(plan: string): Array<[string, string]> {
+  return sections(plan);
 }
 
 // Maps each feature of a plan to its brief.
-export function parsePlan(plan: string, ended = true): Map<string, string> {
-  return new Map(completeSections(plan, ended).filter(([name]) => !NOT_FEATURES.has(name.toLowerCase())));
+export function parsePlan(plan: string): Map<string, string> {
+  return new Map(completeSections(plan).filter(([name]) => !NOT_FEATURES.has(name.toLowerCase())));
 }
 
 // The body of the `## Shared skeleton` section, or undefined when the plan has none.
-export function planSkeleton(plan: string, ended = true): string | undefined {
-  return completeSections(plan, ended).find(([name]) => name.toLowerCase() === 'shared skeleton')?.[1];
+export function planSkeleton(plan: string): string | undefined {
+  return completeSections(plan).find(([name]) => name.toLowerCase() === 'shared skeleton')?.[1];
 }
 
 // The body of the `## Design system` section, or undefined when the plan has none.
-export function planDesign(plan: string, ended = true): string | undefined {
-  return completeSections(plan, ended).find(([name]) => name.toLowerCase() === 'design system')?.[1];
+export function planDesign(plan: string): string | undefined {
+  return completeSections(plan).find(([name]) => name.toLowerCase() === 'design system')?.[1];
 }
 
 // The body of the named section (lower case), or undefined.
@@ -59,8 +58,33 @@ export function dependenciesOf(brief: string): string[] {
   for (const line of brief.split(/\r?\n/)) {
     const value = DEPENDS_ON.exec(line)?.[1];
     if (value === undefined) continue;
-    const names = value.split(',').map((part) => /^[\s`*_]*([a-z0-9-]+)/i.exec(part)?.[1] ?? '');
-    return names.filter((name) => name !== '' && name.toLowerCase() !== 'none');
+    return splitDependencies(value);
   }
   return [];
+}
+
+// The feature names in a `Depends on` value: the leading name of each comma-separated entry; `none` and empty entries name nothing.
+function splitDependencies(value: string): string[] {
+  const names = value.split(',').map((part) => /^[\s`*_]*([a-z0-9-]+)/i.exec(part)?.[1] ?? '');
+  return names.filter((name) => name !== '' && name.toLowerCase() !== 'none');
+}
+
+const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on\s*:\s*(.*)$/i;
+
+// One outline line `- <name> — Depends on: <names | none>` as a feature, or null when it does not read that way.
+export function parseOutlineLine(line: string): { name: string; dependsOn: string[] } | null {
+  const match = OUTLINE_LINE.exec(line);
+  if (!match) return null;
+  return { name: match[1], dependsOn: splitDependencies(match[2]) };
+}
+
+// The features of a planner's outline, in order, from lines `- <name> — Depends on: <names | none>`; any other line is skipped.
+export function parseOutline(text: string): { name: string; dependsOn: string[] }[] {
+  const found = new Map<string, string[]>();
+  for (const line of text.split(/\r?\n/)) {
+    const parsed = parseOutlineLine(line);
+    if (!parsed || found.has(parsed.name)) continue;
+    found.set(parsed.name, parsed.dependsOn);
+  }
+  return [...found].map(([name, dependsOn]) => ({ name, dependsOn }));
 }

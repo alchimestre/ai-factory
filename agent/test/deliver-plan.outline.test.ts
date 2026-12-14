@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { deliverPlan, parseOutline, type FeatureResult } from '../deliver-plan.ts';
+import { deliverPlan, type FeatureResult } from '../deliver-plan.ts';
+import { dependenciesOf, parseOutline } from '../plan.ts';
 
 const OUTLINE = '- alpha — Depends on: none\n- beta — Depends on: alpha\n- gamma — Depends on: none\n\nContracts: GET /x';
 const ok = (feature: string): FeatureResult => ({
@@ -20,10 +21,7 @@ function planner() {
       accept = callback;
       return () => {};
     },
-    chunks: (async function* () {
-      await held;
-      yield '## Assumptions\n- one\n';
-    })(),
+    reply: held.then(() => '## Assumptions\n- one\n'),
   };
 }
 
@@ -38,13 +36,19 @@ test('parseOutline reads names and dependencies and skips other lines', () => {
   assert.deepEqual(parseOutline('nothing useful'), []);
 });
 
+test('an outline and dependenciesOf read the same Depends on value the same way', () => {
+  for (const value of ['none', ' None ', 'a,  b', 'a, , b', '`a`, **b**', ' , ']) {
+    assert.deepEqual(parseOutline(`- x — Depends on: ${value}`)[0].dependsOn, dependenciesOf(`Depends on: ${value}`), value);
+  }
+});
+
 test('every brief is requested before any resolves, and each feature starts when its brief and dependencies are ready', async () => {
   const p = planner();
   const requests: string[] = [];
   const resolvers = new Map<string, (brief: string) => void>();
   const started: string[] = [];
   const done = deliverPlan({
-    chunks: p.chunks,
+    reply: p.reply,
     subscribe: p.subscribe,
     designRequested: () => false,
     brief: (feature, outline) => {
@@ -77,7 +81,7 @@ test('a failed brief request is retried once and then proceeds', async () => {
   const p = planner();
   const attempts: number[] = [];
   const done = deliverPlan({
-    chunks: p.chunks,
+    reply: p.reply,
     subscribe: p.subscribe,
     designRequested: () => false,
     brief: async (feature, _outline, attempt) => {
@@ -102,7 +106,7 @@ test('a feature whose brief fails twice is not delivered, with the error, and th
   let calls = 0;
   const delivered: string[] = [];
   const done = deliverPlan({
-    chunks: p.chunks,
+    reply: p.reply,
     subscribe: p.subscribe,
     designRequested: () => false,
     brief: async (feature) => {
@@ -131,7 +135,7 @@ test('an outline without features changes nothing', async () => {
   const p = planner();
   let asked = false;
   const done = deliverPlan({
-    chunks: p.chunks,
+    reply: p.reply,
     subscribe: p.subscribe,
     designRequested: () => false,
     brief: async () => {

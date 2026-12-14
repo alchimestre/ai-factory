@@ -1,11 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { parseOutline, parseOutlineLine } from './deliver-plan.ts';
-import { BadRequest, callerName, HTTP_FORBIDDEN, HTTP_NOT_FOUND, readJson, reply } from './service.ts';
+import { parseOutline, parseOutlineLine } from './plan.ts';
+import { BadRequest, HTTP_NOT_FOUND, readJson, reply, requireCaller } from './service.ts';
 
 const HTTP_NO_CONTENT = 204;
-const HTTP_UNAUTHORIZED = 401;
 export const MAX_BRIEF_BODY_BYTES = 256 * 1024;
-const PLANNER = /^planner-\d+$/;
+export const PLANNER = /^planner-\d+$/;
 
 // Receives a published section of the plan; one per `deliver_plan` that is waiting, keyed by its plan id (the run's conversation id).
 export type AcceptSection = (heading: string, text: string) => void;
@@ -17,9 +16,7 @@ const MAX_DESIGN_REQUEST_BODY_BYTES = 1024;
 
 // POST /plan/design-requested: a planner tells that it asked the designer for this plan. Repeating it is harmless.
 export async function recordDesignRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const caller = callerName(request);
-  if (caller === undefined) return reply(response, HTTP_UNAUTHORIZED, { error: 'caller not authenticated' });
-  if (!PLANNER.test(caller)) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
+  if (requireCaller(request, response, PLANNER) === undefined) return;
   const body = await readJson<{ planId: unknown }>(request, MAX_DESIGN_REQUEST_BODY_BYTES);
   const planId = body.planId;
   if (typeof planId !== 'string' || planId.trim() === '') throw new BadRequest('planId must be a non-empty string');
@@ -43,9 +40,7 @@ function refuseUnreadableOutline(text: string): void {
 
 // POST /plan/brief: a planner hands over one finished section of the plan being written.
 export async function publishBrief(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const caller = callerName(request);
-  if (caller === undefined) return reply(response, HTTP_UNAUTHORIZED, { error: 'caller not authenticated' });
-  if (!PLANNER.test(caller)) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
+  if (requireCaller(request, response, PLANNER) === undefined) return;
   const body = await readJson<{ planId: unknown; heading: unknown; text: unknown }>(request, MAX_BRIEF_BODY_BYTES);
   const { planId, heading, text } = body;
   for (const [name, value] of Object.entries({ planId, heading, text })) {

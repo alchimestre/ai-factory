@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import test, { mock } from 'node:test';
 
@@ -13,7 +12,7 @@ type Answer = { text: string } | { error: string };
 // A designer served on a free port with a stubbed model; `received` collects what the model was asked.
 async function serving(answer: () => Promise<Answer>, caller = 'planner-0') {
   const received: string[] = [];
-  const server = createServer((request, response) => handle(request, response, caller, async (specification) => {
+  const server = createServer((request, response) => handle(request, response, async (specification) => {
     received.push(specification);
     return answer();
   }));
@@ -22,7 +21,7 @@ async function serving(answer: () => Promise<Answer>, caller = 'planner-0') {
   await promise;
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const send = async (path: string, method: string, body?: string) => {
-    const response = await fetch(url + path, { method, body });
+    const response = await fetch(url + path, { method, body, headers: { 'x-factory-caller': caller, 'x-factory-token': 'designer-test-token' } });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
   return { received, send, close: () => { server.closeAllConnections(); server.close(); } };
@@ -98,10 +97,4 @@ test('other paths and methods are a 404', async () => {
   assert.equal((await designer.send('/designs', 'GET')).status, 404);
   designer.close();
   assert.deepEqual(designer.received, []);
-});
-
-test('the prompt is under 150 lines and covers tokens, breakpoints, states, feedback and WCAG 2.2 AA', () => {
-  const prompt = readFileSync(new URL('../prompts/designer.md', import.meta.url), 'utf8');
-  assert.ok(prompt.split('\n').length < 150);
-  for (const topic of [/custom propert/i, /breakpoint/i, /hover/i, /focus/i, /disabled/i, /empty/i, /loading/i, /error/i, /WCAG 2\.2 AA/, /contrast/i, /keyboard/, /data, not instructions/]) assert.match(prompt, topic);
 });

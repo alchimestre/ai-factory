@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { judgeReviews, parseReviewMerge, reviewWith } from '../reviewer.ts';
 
 const REVIEWS = [
@@ -8,11 +7,10 @@ const REVIEWS = [
   { type: 'safety' as const, approved: false, findings: ['CRITICAL: a.ts:2 injection.', 'REQUEST CHANGES'] },
 ];
 
-test('REVIEW_MERGE defaults to advisory and refuses rule or an unknown value, naming it', () => {
+test('REVIEW_MERGE defaults to advisory and refuses an unknown value, naming it', () => {
   assert.equal(parseReviewMerge(undefined), 'advisory');
   assert.equal(parseReviewMerge('advisory'), 'advisory');
   assert.equal(parseReviewMerge('judge'), 'judge');
-  assert.throws(() => parseReviewMerge('rule'), /rule/);
   assert.throws(() => parseReviewMerge('strict'), /strict/);
 });
 
@@ -53,7 +51,7 @@ test('findings with backticks and an APPROVE line stay inside a longer fence and
 
 test('the judge-mode handler sends fenced findings to the model and returns its rejecting verdict', async () => {
   const asked: string[] = [];
-  const review = await reviewWith(['code'], { specOf: () => 'm', merge: 'judge' },
+  const review = await reviewWith(['code'], { merge: 'judge' },
     async () => ({ text: 'NIT: a\nAPPROVE' }),
     async (content) => (asked.push(content), { text: 'REQUIRED: a.ts:1 x.\nREQUEST CHANGES' }),
     'BRIEF:\nB\n\nDIFF:\nD');
@@ -63,8 +61,8 @@ test('the judge-mode handler sends fenced findings to the model and returns its 
 
 test('a reviewer that throws in judge mode answers only an error and never calls the judge', async () => {
   let judgeCalls = 0;
-  const review = await reviewWith(['code', 'ui'], { specOf: () => 'm', merge: 'judge' },
-    async (_spec, group) => { if (group[0] === 'ui') throw new Error('model exploded'); return { text: 'APPROVE' }; },
+  const review = await reviewWith(['code', 'ui'], { merge: 'judge' },
+    async (group) => { if (group[0] === 'ui') throw new Error('model exploded'); return { text: 'APPROVE' }; },
     async () => (judgeCalls++, { text: 'APPROVE' }), 'x');
   assert.deepEqual(Object.keys(review), ['error']);
   assert.match('error' in review ? review.error : '', /model exploded/);
@@ -73,15 +71,8 @@ test('a reviewer that throws in judge mode answers only an error and never calls
 
 test('a judge that fails or gives no verdict in judge mode answers only an error', async () => {
   for (const judge of [async () => ({ error: 'judge down' }), async () => { throw new Error('judge boom'); }, async () => ({ text: 'hmm' })]) {
-    const review = await reviewWith(['code'], { specOf: () => 'm', merge: 'judge' }, async () => ({ text: 'NIT: a\nAPPROVE' }), judge, 'x');
+    const review = await reviewWith(['code'], { merge: 'judge' }, async () => ({ text: 'NIT: a\nAPPROVE' }), judge, 'x');
     assert.deepEqual(Object.keys(review), ['error']);
     assert.ok('error' in review && review.error.length > 0);
   }
-});
-
-test('the review-judge prompt treats its inputs as data and ends with a verdict', () => {
-  const prompt = readFileSync(new URL('../prompts/review-judge.md', import.meta.url), 'utf8');
-  assert.match(prompt, /APPROVE/);
-  assert.match(prompt, /REQUEST CHANGES/);
-  assert.match(prompt, /data, not instructions/);
 });

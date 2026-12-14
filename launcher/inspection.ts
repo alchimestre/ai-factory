@@ -1,14 +1,17 @@
 // What both launchers share for POST /sandboxes/<id>/inspections: the request check, the script the headless browser runs, and its answer.
 import type { Readable } from 'node:stream';
+import { HTTP_BAD_GATEWAY, HTTP_GATEWAY_TIMEOUT } from '../agent/service.ts';
 
 export const DEFAULT_BROWSER_IMAGE = 'mcr.microsoft.com/playwright:v1.57.0-noble';
 // The budget of page loads, screenshots and the axe run; it starts once the packages are installed.
 export const INSPECTION_DEADLINE_MS = 60_000;
 // The setup step (npm install) has its own allowance, outside the inspection budget.
 export const INSTALL_DEADLINE_MS = 120_000;
-export const MAX_PATHS = 5;
+// The most a browser run takes: the install, then the inspection.
+export const TOTAL_DEADLINE_MS = INSTALL_DEADLINE_MS + INSPECTION_DEADLINE_MS;
+const MAX_PATHS = 5;
 export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
-export const AXE_CORE_VERSION = '4.10.2';
+const AXE_CORE_VERSION = '4.10.2';
 const FALLBACK_PLAYWRIGHT_VERSION = '1.57.0';
 // The script's exit code and message when the inspection budget runs out.
 export const BUDGET_EXIT_CODE = 124;
@@ -31,6 +34,13 @@ export class InspectionError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+// The HTTP status an inspection failure is answered with: a timeout is 504, an oversize result 502; any other error has none.
+export function inspectionStatus(error: unknown): number | undefined {
+  if (error instanceof InspectionTimeout) return HTTP_GATEWAY_TIMEOUT;
+  if (error instanceof OutputTooLarge) return HTTP_BAD_GATEWAY;
+  return undefined;
 }
 
 // The paths to inspect, or the reason the body is refused.

@@ -12,10 +12,18 @@ export const PROMPT_DIR = process.env.PROMPT_DIR ?? '/prompts';
 const TLS_RELOAD_INTERVAL_MS = 3_600_000;
 export const HTTP_OK = 200;
 export const HTTP_BAD_REQUEST = 400;
+export const HTTP_UNAUTHORIZED = 401;
 export const HTTP_FORBIDDEN = 403;
 export const HTTP_NOT_FOUND = 404;
 const HTTP_PAYLOAD_TOO_LARGE = 413;
 const HTTP_INTERNAL_ERROR = 500;
+export { HTTP_INTERNAL_ERROR };
+export const HTTP_CREATED = 201;
+export const HTTP_ACCEPTED = 202;
+export const HTTP_METHOD_NOT_ALLOWED = 405;
+export const HTTP_CONFLICT = 409;
+export const HTTP_BAD_GATEWAY = 502;
+export const HTTP_GATEWAY_TIMEOUT = 504;
 export const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 // What a handler throws for a request it refuses as malformed: missing or invalid fields, a body that is not JSON.
@@ -94,6 +102,14 @@ export function callerName(request: IncomingMessage): string | undefined {
   }
   const { [TOKEN_HEADER]: token, [CALLER_HEADER]: caller } = request.headers as IncomingHttpHeaders & Record<string, string | undefined>;
   return typeof caller === 'string' && typeof token === 'string' && sameSecret(token, FACTORY_TOKEN) ? caller : undefined;
+}
+
+// The calling agent's name when it matches `pattern`. Otherwise the reply is written (401 with no caller, 403 when refused) and it is undefined.
+export function requireCaller(request: IncomingMessage, response: ServerResponse, pattern: RegExp): string | undefined {
+  const caller = callerName(request);
+  if (caller === undefined) return void reply(response, HTTP_UNAUTHORIZED, { error: 'caller not authenticated' });
+  if (!pattern.test(caller)) return void reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
+  return caller;
 }
 
 // Every outbound call of this process identifies it as `caller` to the factory's agents.

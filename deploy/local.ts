@@ -3,7 +3,7 @@
 // Runs a factory on this machine: one process per agent on loopback, bare git repositories, sandboxes in Docker.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { parse } from 'yaml';
 import { LOCAL_PORTS_ENV } from '../agent/service.ts';
-import { destroyFactory } from './destroy.ts';
+import { destroyFactory, type Exit, removeContainers } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
@@ -31,7 +31,6 @@ const GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const START_DEADLINE_MS = 60_000;
 const STOP_DEADLINE_MS = 10_000;
 const POLL_MS = 500;
-const EXECUTABLE = 0o755;
 const PRIVATE = 0o600;
 const GIT_IDENTITY = ['-c', 'user.name=factory', '-c', 'user.email=factory@factory.invalid', '-c', 'commit.gpgsign=false'];
 const USAGE = 'usage: node deploy/local.ts <setup|up|down|destroy|status> [factory.yaml] | run <factory.yaml> <project>';
@@ -98,13 +97,13 @@ async function down(log: Log = console.log): Promise<void> {
   while (Object.values(state.pids).some(alive) && Date.now() < deadline) await sleep(POLL_MS);
   for (const pid of Object.values(state.pids)) if (alive(pid)) process.kill(pid, 'SIGKILL');
   // The launcher removes its sandboxes on SIGTERM; these are what a killed launcher left.
-  const containers = execFileSync('docker', ['ps', '--all', '--quiet', '--filter', `label=factory.local=${config.name}`], { encoding: 'utf8' }).split(/\s+/).filter(Boolean);
-  if (containers.length) execFileSync('docker', ['rm', '--force', ...containers], { stdio: 'ignore' });
+  const failure = await removeContainers(config.name, dockerCommand);
+  if (failure) throw new Error(failure);
   saveState({ ...state, pids: {} });
   log(`${config.name} stopped; its repositories and agent data stay in ${home}`);
 }
 
-function dockerCommand(args: string[]): Promise<{ code: number; output: string }> {
+function dockerCommand(args: string[]): Promise<Exit> {
   const result = spawnSync('docker', args, { encoding: 'utf8' });
   return Promise.resolve({ code: result.status ?? 1, output: `${result.stdout}${result.stderr}${result.error ?? ''}` });
 }

@@ -1,35 +1,27 @@
 import https from 'node:https';
-import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { TLSSocket } from 'node:tls';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog,
-  workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, validateTag,
+  workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths,
+  ARCHIVE_PORT, AGENT_PORT, DEFAULT_TTL_SECONDS, MS_PER_SECOND,
 } from './sandbox.ts';
 import { DEFAULT_BROWSER_IMAGE, readCapped } from './inspection.ts';
 import { inspectSandbox } from './browser-job.ts';
 import type { BrowserKube } from './browser-job.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
-import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson as readObject, required, tlsOptions } from '../agent/service.ts';
+import http from 'node:http';
+import {
+  BadRequest, HTTP_ACCEPTED, HTTP_BAD_GATEWAY, HTTP_BAD_REQUEST, HTTP_CONFLICT, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, callerName, createServer, listen, logger, readJson, reply, required, tlsOptions,
+} from '../agent/service.ts';
 
-const CONTROL_PORT = 8443;
-const ARCHIVE_PORT = 8080;
+const CONTROL_PORT = AGENT_PORT;
 const RECONCILE_INTERVAL_MS = 1_000;
-const TLS_RELOAD_INTERVAL_MS = 3_600_000;
-const DEFAULT_TTL_SECONDS = 7_200;
-const MS_PER_SECOND = 1_000;
 const TOKEN_BYTES = 32;
-const HTTP_CREATED = 201;
-const HTTP_ACCEPTED = 202;
+// Not a status: the first one that is an error for a Kubernetes answer.
 const HTTP_REDIRECT_START = 300;
-const HTTP_METHOD_NOT_ALLOWED = 405;
-const HTTP_CONFLICT = 409;
-const HTTP_SERVER_ERROR = 500;
-const HTTP_BAD_GATEWAY = 502;
 const ERROR_CHARS = 1_000;
-const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
 type Kind = 'claim' | 'job' | 'pod' | 'service' | 'policy';
@@ -61,54 +53,43 @@ const config = {
 // shortcut: tokens live in memory, so a launcher restart fails in-flight fetches; persist them if restarts become common.
 const archiveTokens = new Map<string, { id: string; sha: string }>();
 
-const KINDS: Record<Kind, string> = {
-  claim: `/api/v1/namespaces/${config.namespace}/persistentvolumeclaims`,
-  job: `/apis/batch/v1/namespaces/${config.namespace}/jobs`,
-  pod: `/api/v1/namespaces/${config.namespace}/pods`,
-  service: `/api/v1/namespaces/${config.namespace}/services`,
-  policy: `/apis/networking.k8s.io/v1/namespaces/${config.namespace}/networkpolicies`,
-};
+const KINDS: Record<Kind, string> = kubePaths(config.namespace);
 
 const log = logger('launcher');
 let reconciling = false;
-main();
+export const testing = { handleControl, handleArchive, collectJson, archiveTokens };
+if (import.meta.main) main();
 
 function main(): void {
-  const control = https.createServer({ ...tlsOptions(), requestCert: true, rejectUnauthorized: true }, handleControl);
-  control.listen(CONTROL_PORT);
-  setInterval(() => control.setSecureContext(tlsOptions()), TLS_RELOAD_INTERVAL_MS);
+  listen(createServer(handleControl), CONTROL_PORT, () => undefined);
   http.createServer(handleArchive).listen(ARCHIVE_PORT);
   setInterval(reconcileOnce, RECONCILE_INTERVAL_MS);
   log('started', { controlPort: CONTROL_PORT, archivePort: ARCHIVE_PORT, orchestrator: config.orchestrator });
 }
 
 async function handleControl(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const caller = (request.socket as TLSSocket).getPeerCertificate().subject?.CN;
+  const caller = callerName(request);
   if (caller !== config.orchestrator) return reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} is not the orchestrator` });
   try {
     const [, collection, id, action] = new URL(request.url ?? '/', 'https://launcher').pathname.split('/');
     if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
-    if (request.method === 'POST' && id && action === 'inspections') return reply(response, HTTP_OK, await inspect(id, await readInspectionBody(request)));
-    if (request.method === 'POST' && !id) return reply(response, HTTP_CREATED, await start(await readJson(request)));
+    if (request.method === 'POST' && id && action === 'inspections') return reply(response, HTTP_OK, await inspect(id, await readJson<{ paths?: unknown }>(request)));
+    if (request.method === 'POST' && !id) return reply(response, HTTP_CREATED, await start(await readJson<StartRequest>(request)));
     if (request.method === 'GET' && id) return reply(response, HTTP_OK, await describe(id));
     if (request.method === 'DELETE' && id) return reply(response, HTTP_ACCEPTED, await destroy(id));
     reply(response, HTTP_METHOD_NOT_ALLOWED, { error: 'method not allowed' });
   } catch (error) {
+    // The shared server answers a malformed body with 400.
+    if (error instanceof BadRequest) throw error;
     const failure = error as Partial<HttpError>;
-    reply(response, failure.status ?? HTTP_SERVER_ERROR, { error: failure.message });
+    reply(response, failure.status ?? HTTP_INTERNAL_ERROR, { error: failure.message });
   }
 }
 
-async function start({ sha, observer, tag }: StartRequest) {
-  if (!sha || !SHA_PATTERN.test(sha)) throw httpError(HTTP_BAD_REQUEST, 'sha must be a full 40-character commit id');
-  if (!observer || !config.observers.has(observer)) throw httpError(HTTP_BAD_REQUEST, `observer ${observer} is not allowed`);
-  if (tag !== undefined) {
-    try {
-      validateTag(tag);
-    } catch (error) {
-      throw httpError(HTTP_BAD_REQUEST, (error as Error).message);
-    }
-  }
+async function start(request: StartRequest) {
+  const refused = startError(request, config.observers);
+  if (refused) throw httpError(HTTP_BAD_REQUEST, refused);
+  const { sha, observer, tag } = request as { sha: string; observer: string; tag?: string };
   await requireSingleReplica(roleOf(observer));
   const id = sandboxId(sha, observer, tag);
   const expiresAt = Date.now() + config.ttlSeconds * MS_PER_SECOND;
@@ -134,14 +115,6 @@ async function describe(id: string) {
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
   return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: failureLog(pods.items, phases), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
-}
-
-async function readInspectionBody(request: IncomingMessage): Promise<{ paths?: unknown }> {
-  try {
-    return await readObject<{ paths?: unknown }>(request);
-  } catch (error) {
-    throw httpError(HTTP_BAD_REQUEST, (error as Error).message);
-  }
 }
 
 const browserKube: BrowserKube = {
@@ -226,7 +199,10 @@ function handleArchive(request: IncomingMessage, response: ServerResponse): void
     response.writeHead(HTTP_OK, { 'Content-Type': 'application/gzip' });
     forgejo.pipe(response);
   });
-  upstream.on('error', (error) => reply(response, HTTP_BAD_GATEWAY, { error: error.message }));
+  upstream.on('error', (error) => {
+    if (response.headersSent) return void response.destroy();
+    reply(response, HTTP_BAD_GATEWAY, { error: error.message });
+  });
 }
 
 async function createOrKeep(kind: Kind, body: object): Promise<void> {
@@ -252,7 +228,7 @@ function kubeText(path: string): Promise<string> {
     const request = https.request(kubeOptions('GET', path), (response) => {
       readCapped(response).then((text) => {
         if ((response.statusCode ?? HTTP_OK) < HTTP_REDIRECT_START) return resolve(text);
-        reject(httpError(response.statusCode ?? HTTP_SERVER_ERROR, text.slice(0, ERROR_CHARS)));
+        reject(httpError(response.statusCode ?? HTTP_INTERNAL_ERROR, text.slice(0, ERROR_CHARS)));
       }, reject);
     });
     request.on('error', reject);
@@ -272,25 +248,17 @@ function kube<T = unknown>(method: string, path: string, body?: object): Promise
 function collectJson<T>(response: IncomingMessage, resolve: (value: T) => void, reject: (error: Error) => void): void {
   const chunks: Buffer[] = [];
   response.on('data', (chunk: Buffer) => chunks.push(chunk));
+  response.on('error', reject);
   response.on('end', () => {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString() || '{}');
     const status = response.statusCode ?? HTTP_OK;
-    if (status < HTTP_REDIRECT_START) return resolve(parsed);
-    reject(httpError(status, parsed.message ?? `kubernetes answered ${status}`));
+    try {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      if (status < HTTP_REDIRECT_START) return resolve(parsed);
+      reject(httpError(status, parsed?.message ?? `kubernetes answered ${status}`));
+    } catch (error) {
+      reject(error as Error);
+    }
   });
-}
-
-function readJson(request: IncomingMessage): Promise<StartRequest> {
-  return new Promise((resolve, reject) => collectJson(request, resolve, reject));
-}
-
-function reply(response: ServerResponse, status: number, body: object): void {
-  if (response.headersSent) {
-    response.end();
-    return;
-  }
-  response.writeHead(status, { 'Content-Type': 'application/json' });
-  response.end(JSON.stringify(body));
 }
 
 function byName(items: KubeObject[]): Map<string, KubeObject> {

@@ -1,20 +1,14 @@
 // The Kubernetes side of an inspection: a browser Job and its NetworkPolicy beside the app, both deleted whatever happens.
 import { randomBytes } from 'node:crypto';
-import { SANDBOX_LABEL, APP_PORT, HTTP_NOT_SERVING, notServingMessage, deadlineExceeded, inspectionEgress, inspectionJob, inspectionPolicy, jobState } from './sandbox.ts';
+import { HTTP_BAD_REQUEST, HTTP_CONFLICT, HTTP_NOT_FOUND } from '../agent/service.ts';
+import { SANDBOX_LABEL, APP_PORT, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, deadlineExceeded, inspectionEgress, inspectionJob, inspectionPolicy, jobState, kubePaths } from './sandbox.ts';
 import type { KubeObject, SandboxConfig } from './sandbox.ts';
 import {
-  browserCommand, browserEnv, BUDGET_MESSAGE, INSPECTION_DEADLINE_MS, INSTALL_DEADLINE_MS, InspectionError, InspectionTimeout, OutputTooLarge, parseInspections, parsePaths,
+  browserCommand, browserEnv, BUDGET_MESSAGE, INSPECTION_DEADLINE_MS, InspectionError, InspectionTimeout, inspectionStatus, parseInspections, parsePaths, TOTAL_DEADLINE_MS,
 } from './inspection.ts';
 
-const HTTP_BAD_REQUEST = 400;
-const HTTP_NOT_FOUND = 404;
-const HTTP_CONFLICT = 409;
-const HTTP_BAD_GATEWAY = 502;
-const HTTP_GATEWAY_TIMEOUT = 504;
-const MS_PER_SECOND = 1_000;
 const POLL_MS = 1_000;
 const ERROR_CHARS = 1_000;
-const TOTAL_DEADLINE_MS = INSTALL_DEADLINE_MS + INSPECTION_DEADLINE_MS;
 
 // The cluster calls an inspection needs; the launcher passes the real ones, tests pass stubs.
 export interface BrowserKube {
@@ -27,21 +21,12 @@ export interface BrowserKube {
 }
 export type BrowserConfig = SandboxConfig & { browserImage: string; namespace: string; observerNamespace: string };
 
-function paths(namespace: string) {
-  return {
-    claim: `/api/v1/namespaces/${namespace}/persistentvolumeclaims`,
-    job: `/apis/batch/v1/namespaces/${namespace}/jobs`,
-    pod: `/api/v1/namespaces/${namespace}/pods`,
-    policy: `/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies`,
-  };
-}
-
 const statusOf = (error: unknown) => (error as { status?: number }).status;
 
 export async function inspectSandbox(id: string, body: { paths?: unknown }, k: BrowserKube, config: BrowserConfig, suffix: string = randomBytes(4).toString('hex')) {
   const requested = parsePaths(body);
   if (typeof requested === 'string') throw new InspectionError(HTTP_BAD_REQUEST, requested);
-  const kinds = paths(config.namespace);
+  const kinds = kubePaths(config.namespace);
   await k.kube('GET', `${kinds.claim}/${id}`).catch((error: unknown) => {
     if (statusOf(error) === HTTP_NOT_FOUND) throw new InspectionError(HTTP_NOT_FOUND, `no sandbox ${id}`);
     throw error;
@@ -60,8 +45,8 @@ export async function inspectSandbox(id: string, body: { paths?: unknown }, k: B
     await k.kube('POST', kinds.job, job);
     return parseInspections(await browserOutput(id, name, k, kinds));
   } catch (error) {
-    if (error instanceof InspectionTimeout) throw new InspectionError(HTTP_GATEWAY_TIMEOUT, error.message);
-    if (error instanceof OutputTooLarge) throw new InspectionError(HTTP_BAD_GATEWAY, error.message);
+    const status = inspectionStatus(error);
+    if (status) throw new InspectionError(status, (error as Error).message);
     throw error;
   } finally {
     await remove(k, `${kinds.job}/${name}?propagationPolicy=Background`, name);
@@ -81,7 +66,7 @@ async function remove(k: BrowserKube, path: string, name: string): Promise<void>
   });
 }
 
-async function browserOutput(id: string, name: string, k: BrowserKube, kinds: ReturnType<typeof paths>): Promise<string> {
+async function browserOutput(id: string, name: string, k: BrowserKube, kinds: ReturnType<typeof kubePaths>): Promise<string> {
   const deadline = k.now() + TOTAL_DEADLINE_MS + POLL_MS * 10;
   while (k.now() < deadline) {
     const job = await k.kube<KubeObject>('GET', `${kinds.job}/${name}`);

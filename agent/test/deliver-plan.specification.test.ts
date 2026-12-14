@@ -3,7 +3,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CoderPool, codersOf, fillSpecification, orchestratorExtension } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { fillSpecification, orchestratorExtension } from '../orchestrator.ts';
 
 type Entry = { kind: string; model?: object[] };
 
@@ -73,7 +74,7 @@ test('deliver_plan sends the planner its specification argument and the plan id 
     if (url === 'planner') sent.push(text);
     return '## alpha\nBrief';
   };
-  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
   const dir = await mkdtemp(join(tmpdir(), 'spec-'));
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dir) as unknown as {
     tools: { name: string; execute: (args: object, api: object) => Promise<unknown> }[];

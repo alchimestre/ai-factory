@@ -1,0 +1,7 @@
+{"label":"X","features":4,"delivered":3,"rounds":5,"factoryErrors":0,"seconds":100,"usage":{"output":1000,"cost":1},"plannerUsage":{"output":10,"cost":0.5}}
+{"label":"X","features":4,"delivered":1,"rounds":2,"factoryErrors":1,"seconds":300,"usage":{"output":2000,"cost":2}}
+
+{"label":"X","features":2,"delivered":2,"rounds":2,"factoryErrors":0,"seconds":200,"usage":{"output":3000,"cost":3},"plannerUsage":{"output":10,"cost":0.25}}
+{"label":"Y","features":2,"delivered":0,"rounds":0,"factoryErrors":0,"seconds":50,"usage":{"output":10,"cost":0.5}}
+{"label":"Z","features":2,"delivered":2,"rounds":2,"factoryErrors":0,"seconds":10,"usage":{"output":100,"cost":1}}
+{"label":"Z","features":2,"delivered":1,"rounds":3,"factoryErrors":0,"seconds":30,"usage":{"output":300,"cost":3}}

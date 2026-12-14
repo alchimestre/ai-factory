@@ -1,9 +1,8 @@
-const ARCHIVE_PORT = 8080;
-const DNS_PORT = 53;
+import { ARCHIVE_PORT, DNS_PORT, KUBE_DNS_PEER, NPM_CACHE_POD, npmCachePeer } from '../launcher/sandbox.ts';
+
 const HTTPS_PORT = 443;
 const PACKAGE_REGISTRY = 'registry.npmjs.org';
 export const NPM_CACHE_PORT = 4873;
-const NPM_CACHE_POD = { app: 'npm-cache' };
 
 // Network and RBAC objects of a factory's sandbox namespace. `cilium` limits builds to the package registry and `allowedHosts`;
 // `open` lets builds reach any HTTPS host, the most a standard NetworkPolicy can express, so `allowedHosts` is already covered.
@@ -51,7 +50,6 @@ function ciliumBuildEgress(metadata: object, agentsNs: string, allowedHosts: str
 }
 
 function openBuildEgress(metadata: object, agentsNs: string): object {
-  const dns = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } };
   return {
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
@@ -60,9 +58,9 @@ function openBuildEgress(metadata: object, agentsNs: string): object {
       podSelector: { matchLabels: { phase: 'build' } },
       policyTypes: ['Egress'],
       egress: [
-        { to: [dns], ports: [{ port: DNS_PORT, protocol: 'UDP' }, { port: DNS_PORT, protocol: 'TCP' }] },
+        { to: [KUBE_DNS_PEER], ports: [{ port: DNS_PORT, protocol: 'UDP' }, { port: DNS_PORT, protocol: 'TCP' }] },
         { ports: [{ port: HTTPS_PORT, protocol: 'TCP' }] },
-        { to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': agentsNs } }, podSelector: { matchLabels: NPM_CACHE_POD } }], ports: [{ port: NPM_CACHE_PORT, protocol: 'TCP' }] },
+        { to: [npmCachePeer(agentsNs)], ports: [{ port: NPM_CACHE_PORT, protocol: 'TCP' }] },
       ],
     },
   };

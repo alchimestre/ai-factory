@@ -1,0 +1,5 @@
+| Coder | Runs | Factory errors | Delivered | First round | Mean rounds | Median s | Mean output tokens | Mean cost $ |
+|---|---|---|---|---|---|---|---|---|
+| A | 3 | 1 | 67% | 33% | 2.0 | 20 | 200 | 0.200 |
+| B | 0 | 1 | | | | | | |
+| C | 2 | 0 | 100% | 50% | 2.0 | 30 | 200 | 0.200 |

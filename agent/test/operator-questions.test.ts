@@ -1,24 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerQuestions, formatQuestion, parseAnswer, plainText, type Question } from '../operator-questions.ts';
+import { answerQuestions, formatQuestion, parseVerdictLine, plainText } from '../operator-questions.ts';
+import type { Question } from '../questions.ts';
 
 test('pass parses to a pass verdict, in any case', () => {
-  assert.deepEqual(parseAnswer('  PASS '), { verdict: 'pass' });
+  assert.deepEqual(parseVerdictLine('  PASS '), { verdict: 'pass' });
 });
 
 test('fail with a note keeps the note and its case', () => {
-  assert.deepEqual(parseAnswer('Fail too Slow'), { verdict: 'fail', note: 'too Slow' });
+  assert.deepEqual(parseVerdictLine('Fail too Slow'), { verdict: 'fail', note: 'too Slow' });
 });
 
 test('fail without a note has no note', () => {
-  assert.deepEqual(parseAnswer('fail'), { verdict: 'fail' });
+  assert.deepEqual(parseVerdictLine('fail'), { verdict: 'fail' });
 });
 
 test('an empty line, maybe, and a note over 2000 characters are refused', () => {
-  assert.equal(parseAnswer(''), null);
-  assert.equal(parseAnswer('maybe'), null);
-  assert.equal(parseAnswer(`fail ${'x'.repeat(2001)}`), null);
-  assert.deepEqual(parseAnswer(`fail ${'x'.repeat(2000)}`), { verdict: 'fail', note: 'x'.repeat(2000) });
+  assert.equal(parseVerdictLine(''), null);
+  assert.equal(parseVerdictLine('maybe'), null);
+  assert.equal(parseVerdictLine(`fail ${'x'.repeat(2001)}`), null);
+  assert.deepEqual(parseVerdictLine(`fail ${'x'.repeat(2000)}`), { verdict: 'fail', note: 'x'.repeat(2000) });
 });
 
 test('plainText turns each control character into one space', () => {
@@ -37,12 +38,12 @@ test('a finding with a newline prints on one line', () => {
   assert.equal(lines.length, 4);
 });
 
-test('escape sequences in feature, scenario and note never reach the output', () => {
-  const q = { id: 'f'.repeat(16), feature: 'a\u001b[2J', commit: 'abc', scenarios: ['s\u001b[2J'], note: 'n\u001b[2J', asked: 'x' };
+test('escape sequences in feature and scenario never reach the output', () => {
+  const q: Question = { id: 'f'.repeat(16), kind: 'judge', feature: 'a\u001b[2J', commit: 'abc', scenarios: ['s\u001b[2J'], asked: 'x' };
   assert.ok(!formatQuestion(q).join('\n').includes('\u001b'));
 });
 
-const question = (id: string): Question => ({ id, feature: 'cart', commit: 'abc123', scenarios: ['adds an item', 'removes it'], asked: '2024-01-01T00:00:00.000Z' });
+const question = (id: string): Question => ({ id, kind: 'judge', feature: 'cart', commit: 'abc123', scenarios: ['adds an item', 'removes it'], asked: '2024-01-01T00:00:00.000Z' });
 
 // A fake orchestrator: lists `open` questions, records posts, and aborts the loop once `lines` are used up and a poll has repeated.
 function setup(open: Question[], lines: string[], status = 200) {

@@ -40,7 +40,7 @@ role_of() { echo "${1%-*}"; }
 
 agent_pods() {
   kubectl -n "$1" get statefulsets -o json |
-    jq -r '.items[] | select(.metadata.name != "forgejo" and .metadata.name != "operator") | .metadata.name as $name | range(.spec.replicas) | "\($name)-\(.)"'
+    jq -r '.items[] | select(.metadata.name != "forgejo" and .metadata.name != "operator") | .metadata.name as $name | range(.spec.replicas) | "\($name)-\(.)" | select(. != "npm-cache-0")'
 }
 
 ensure_user() {

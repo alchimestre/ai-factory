@@ -6,12 +6,11 @@ import { parse } from 'yaml';
 import { extensionManifests, loadExtension, mergeSandbox, promptsWith, type Extension } from './extensions.ts';
 import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
+import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
 
 type PodEnv = { name: string; value?: string; valueFrom?: object };
 type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
 
-const AGENT_PORT = 8443;
-const ARCHIVE_PORT = 8080;
 const FORGEJO_PORT = 443;
 const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
@@ -126,7 +125,7 @@ function npmCache(): void {
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
     metadata: { name: 'npm-cache', namespace: ns },
-    spec: { podSelector: { matchLabels: { app: 'npm-cache' } }, policyTypes: ['Ingress'], ingress: [{ from: [builds], ports: [{ port: NPM_CACHE_PORT }] }] },
+    spec: { podSelector: { matchLabels: NPM_CACHE_POD }, policyTypes: ['Ingress'], ingress: [{ from: [builds], ports: [{ port: NPM_CACHE_PORT }] }] },
   });
   const container = {
     name: 'verdaccio',
@@ -143,7 +142,7 @@ function launcher(): void {
   const identity = { apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name: 'launcher', namespace: ns } };
   add(identity);
   const subjects = [{ kind: 'ServiceAccount', name: 'launcher', namespace: ns }];
-  const observers = { apiGroups: ['apps'], resources: ['statefulsets'], resourceNames: ['judge'], verbs: ['get'] };
+  const observers = { apiGroups: ['apps'], resources: ['statefulsets'], resourceNames: [roleOf(SANDBOX_OBSERVER)], verbs: ['get'] };
   add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata: { name: 'launcher-observers', namespace: ns }, rules: [observers] });
   const roleRef = { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'launcher-observers' };
   add({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: { name: 'launcher-observers', namespace: ns }, roleRef, subjects });
@@ -215,7 +214,7 @@ function agents(): void {
     agentUrl,
     codeRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`,
     scenariosRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`,
-    sandboxAddressPattern: `^sb-[a-z0-9-]+\\.${sandboxNs}\\.svc:8080$`,
+    sandboxAddressPattern: `^sb-[a-z0-9-]+\\.${sandboxNs}\\.svc:${APP_PORT}$`,
   };
   for (const { script, ...spec } of agentSpecs(config, addresses)) {
     const selfUrl = spec.port === 'a2a' ? [value('AGENT_URL', `https://$(POD_NAME).${spec.role}.${ns}.svc:${AGENT_PORT}`)] : [];

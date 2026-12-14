@@ -1,6 +1,6 @@
 // Usage: node agent/operator.ts <spec-file>
 // Sends a specification to the orchestrator and prints its report. Runs as operator-0, whom the orchestrator accepts.
-// While the task runs and stdin is a terminal, the judge's unsure verdicts are put to the person, one line of stdin each.
+// While the task runs and stdin is a terminal, the judge's unsure verdicts and disputed review findings are put to the person, one line of stdin each.
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { connectAgent, isTask, newMessageId, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';

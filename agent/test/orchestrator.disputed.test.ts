@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CoderPool, codersOf, Factory } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { Factory } from '../orchestrator.ts';
 import type { PersonAnswer } from '../questions.ts';
 
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const DISPUTED = ['CRITICAL: a.ts:1 maybe injection.', 'CRITICAL: b.ts:2 maybe leak.'];
 
 // Delivers one feature in judge mode with stubbed coder, tip and checks: the first review is disputed, later ones approve.

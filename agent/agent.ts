@@ -17,7 +17,8 @@ import { publishBrief, recordDesignRequest } from './publish-brief.ts';
 import { questionsRoute } from './questions.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
-import { CoderPool, codersOf, orchestratorExtension } from './orchestrator.ts';
+import { CoderPool, codersOf } from './coder-pool.ts';
+import { orchestratorExtension } from './orchestrator.ts';
 import { callerName, createServer, DATA_DIR, HTTP_NOT_FOUND, HTTP_OK, listen, logger, PROMPT_DIR, required, useFactoryIdentity } from './service.ts';
 
 const A2A_PORT = 8443;

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { parseTypes, REVIEW_TYPES, reviewAll, sectionReviews, verdictOf } from '../reviewer.ts';
+import { REVIEW_NAMES } from '../brief.ts';
+import { instructionsFor, parseTypes, reviewAll, sectionReviews, verdictOf, type ReviewType } from '../reviewer.ts';
 
-const same = () => 'default';
 // Answers each single-type call from `texts`; a grouped call is not expected here.
-const answering = (texts: Record<string, string>) => async (_spec: string, types: string[]) => ({ text: texts[types[0]] ?? 'APPROVE' });
+const answering = (texts: Record<string, string>) => async (types: string[]) => ({ text: texts[types[0]] ?? 'APPROVE' });
 
 test('a missing types list is refused by parseTypes only when it is not a non-empty list of known names', () => {
   assert.deepEqual(parseTypes(['code', 'safety']), ['code', 'safety']);
@@ -15,12 +15,13 @@ test('a missing types list is refused by parseTypes only when it is not a non-em
 });
 
 test('a code review prefixes its findings with the type and reports one review', async () => {
-  const review = await reviewAll(['code'], same, answering({ code: 'NIT: a.ts:1 name.\nAPPROVE' }), 'x');
+  const review = await reviewAll(['code'], answering({ code: 'NIT: a.ts:1 name.\nAPPROVE' }), 'x');
   assert.deepEqual(review, { approved: true, findings: ['[code] NIT: a.ts:1 name.', '[code] APPROVE'], reviews: [{ type: 'code', approved: true, findings: ['NIT: a.ts:1 name.', 'APPROVE'] }] });
 });
 
 test('two types give two reviews in order, and one REQUEST CHANGES blocks the whole', async () => {
-  const review = await reviewAll(['code', 'safety'], (type) => type, answering({ safety: 'CRITICAL: a.ts:1 injection.\nREQUEST CHANGES' }), 'x');
+  const grouped = async () => ({ text: '## code\nAPPROVE\n\n## safety\nCRITICAL: a.ts:1 injection.\nREQUEST CHANGES' });
+  const review = await reviewAll(['code', 'safety'], grouped, 'x');
   assert.ok('reviews' in review);
   assert.deepEqual(review.reviews.map((item) => [item.type, item.approved]), [['code', true], ['safety', false]]);
   assert.equal(review.approved, false);
@@ -28,17 +29,24 @@ test('two types give two reviews in order, and one REQUEST CHANGES blocks the wh
 });
 
 test('a model that throws or answers with an error gives an error', async () => {
-  const thrown = await reviewAll(['code', 'ux'], (type) => type, async (_spec, types) => { if (types[0] === 'ux') throw new Error('boom'); return { text: 'APPROVE' }; }, 'x');
+  const thrown = await reviewAll(['code', 'ux'], async (types) => { if (types[0] === 'ux') throw new Error('boom'); return { text: 'APPROVE' }; }, 'x');
   assert.ok('error' in thrown);
-  const failed = await reviewAll(['code'], same, async () => ({ error: 'down' }), 'x');
+  const failed = await reviewAll(['code'], async () => ({ error: 'down' }), 'x');
   assert.ok('error' in failed);
 });
 
-test('every type has a prompt, and the code prompt has no Security dimension while the safety prompt marks prompt injection CRITICAL', () => {
-  const prompt = (type: string) => readFileSync(new URL(`../prompts/reviewer-${type}.md`, import.meta.url), 'utf8');
-  for (const type of REVIEW_TYPES) assert.match(prompt(type), /REQUEST CHANGES/);
-  assert.doesNotMatch(prompt('code'), /\*\*Security/);
-  assert.match(prompt('safety'), /Prompt injection[^\n]*CRITICAL/);
+test('every call holds the shared rules exactly once and each type keeps its own rules', () => {
+  const prompts = Object.fromEntries(REVIEW_NAMES.map((type) => [type, readFileSync(new URL(`../prompts/reviewer-${type}.md`, import.meta.url), 'utf8')])) as Record<ReviewType, string>;
+  const rules = readFileSync(new URL('../prompts/reviewer-rules.md', import.meta.url), 'utf8');
+  const rule = 'Do not praise, summarise or rewrite the code.';
+  const count = (text: string) => text.split(rule).length - 1;
+  for (const types of [['code'], ['safety'], ['ui'], ['ux'], ['code', 'safety'], ['ui', 'ux']] as ReviewType[][]) {
+    const text = instructionsFor(types, prompts, rules);
+    assert.equal(count(text), 1, types.join());
+    assert.match(text, /Severity/);
+  }
+  assert.match(instructionsFor(['code'], prompts, rules), /it names the brief requirement the diff breaks/);
+  assert.match(instructionsFor(['safety'], prompts, rules), /a hole a concrete input shows blocks even when the brief says nothing about it/);
 });
 
 test('the closing verdict line decides, even after a withdrawn finding', () => {

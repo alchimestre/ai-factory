@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CoderPool, codersOf, Factory } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { Factory } from '../orchestrator.ts';
 
 const SHA = 'b'.repeat(40);
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 
 function setup(reply: unknown, brief = 'B') {
   const events: Array<{ event: string; fields: Record<string, unknown> }> = [];

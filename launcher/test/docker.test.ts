@@ -200,7 +200,7 @@ test('fetch and build containers mount the labelled npm cache, created before ei
   const create = calls.findIndex(isCacheCreate);
   assert.ok(create >= 0 && create < calls.indexOf(fetch));
   assert.deepEqual(calls[create].slice(0, 4), ['volume', 'create', '--label', 'factory.local=t']);
-  assert.ok(calls.filter(isCacheCreate).length >= 2);
+  assert.equal(calls.filter(isCacheCreate).length, 1);
 });
 
 test('build and app containers drop capabilities, forbid new privileges and limit processes', async () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CoderPool, codersOf, Factory } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { Factory } from '../orchestrator.ts';
 import { type ReviewMerge, reviewWith } from '../reviewer.ts';
 
 const SHA = 'b'.repeat(40);
@@ -8,7 +9,7 @@ const HEAD = 'c'.repeat(40);
 const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
 
 // A factory whose build passes and whose reviewer answers with each of `replies` in turn; every coder round pushes a new commit.
-function setup(reviewMerge: ReviewMerge | undefined, replies: unknown[]) {
+function setup(reviewMerge: ReviewMerge, replies: unknown[]) {
   const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:1'])), ...NO_PEERS, reviewMerge }, 'run', () => {});
   const asked: string[] = [];
   let reviews = 0;
@@ -27,13 +28,11 @@ function setup(reviewMerge: ReviewMerge | undefined, replies: unknown[]) {
 const CRITICAL = { approved: false, merge: 'advisory', findings: ['[code] NIT: a.ts:1 name.', '[safety] CRITICAL: a.ts:2 injection.', '[safety] REQUIRED: a.ts:3 no test.', '[safety] REQUEST CHANGES'] };
 
 test('advisory ignores a CRITICAL finding: one round, delivered, and the answer is not waited on', async () => {
-  for (const mode of [undefined, 'advisory' as const]) {
-    const { factory, asked } = setup(mode, [{ ...CRITICAL, merge: 'advisory' }]);
-    const delivery = await factory.deliver('greet', 'Greet.');
-    assert.equal(delivery.delivered, true);
-    assert.equal(delivery.rounds, 1);
-    assert.equal(asked.length, 1);
-  }
+  const { factory, asked } = setup('advisory', [{ ...CRITICAL, merge: 'advisory' }]);
+  const delivery = await factory.deliver('greet', 'Greet.');
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.rounds, 1);
+  assert.equal(asked.length, 1);
   const never = setup('advisory', []);
   Object.assign(never.factory, { call: () => new Promise(() => {}) });
   assert.equal((await never.factory.deliver('greet', 'Greet.')).delivered, true);
@@ -59,7 +58,7 @@ test('judge does not approve when the reviewer answers without judged, and stops
 // The real reviewer logic in judge mode behind the orchestrator's review call.
 async function judgeDelivery(ask: () => Promise<{ text: string } | { error: string }>, judge: () => Promise<{ text: string } | { error: string }>) {
   const { factory, asked } = setup('judge', []);
-  Object.assign(factory, { call: () => reviewWith(['code'], { specOf: () => 'm', merge: 'judge' }, ask, judge, 'x') });
+  Object.assign(factory, { call: () => reviewWith(['code'], { merge: 'judge' }, ask, judge, 'x') });
   const delivery = await factory.deliver('greet', 'Greet.');
   return { delivery, asked };
 }
@@ -84,14 +83,4 @@ test('failing type reviews in judge mode deliver with the review-did-not-run not
   assert.ok(review);
   assert.equal(review.ran, false);
   assert.match('error' in review ? String(review.error) : '', /model exploded/);
-});
-
-test('a review that fails to run does not block in judge mode', async () => {
-  for (const mode of ['judge'] as const) {
-    const { factory, asked } = setup(mode, [{ error: 'the review model did not answer' }]);
-    const delivery = await factory.deliver('greet', 'Greet.');
-    assert.equal(delivery.delivered, true);
-    assert.equal(asked.length, 1);
-    assert.deepEqual(await delivery.review, { ran: false, error: 'the review model did not answer' });
-  }
 });

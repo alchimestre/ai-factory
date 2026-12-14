@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { connectAgent, isTask, newMessageId, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { sendMessage } from '../agent/coder.ts';
-import { A2A_CONNECTION } from '../agent/service.ts';
+import { A2A_CONNECTION, required } from '../agent/service.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
 const PLAN_SECTIONS = new Set(['Assumptions', 'Too large', 'Shared skeleton']);
@@ -11,8 +11,7 @@ const BRIEF_PARTS = ['Objective', 'Interface', 'Acceptance criteria', 'Boundarie
 
 const expected = process.argv.slice(2);
 if (expected.length === 0) throw new Error('usage: node bench/planner.ts <feature>... < spec.md');
-const plannerUrl = process.env.PLANNER_URL;
-if (!plannerUrl) throw new Error('PLANNER_URL is not set');
+const plannerUrl = required('PLANNER_URL');
 
 usePodIdentity();
 const spec = readFileSync(0, 'utf8');

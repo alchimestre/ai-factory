@@ -1,0 +1,5 @@
+| Factory, orchestrator, planner | Runs | Features delivered | Coder rounds per delivered feature | Factory errors | Median s | Mean output tokens | Mean cost $ | Mean planner cost $ |
+|---|---|---|---|---|---|---|---|---|
+| X | 3 | 6/10 (60%) | 1.5 | 1 | 200 | 2000 | 2.000 | 0.250 |
+| Y | 1 | 0/2 (0%) |  | 0 | 50 | 10 | 0.500 | 0.000 |
+| Z | 2 | 3/4 (75%) | 1.7 | 0 | 30 | 200 | 2.000 | 0.000 |

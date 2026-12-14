@@ -3,13 +3,12 @@
 // A row with `error` counts as not caught and is left out of the block rate. Grouped-call cost and seconds sit on one row per call, so sums are exact.
 import { readFileSync } from 'node:fs';
 import { type Expected, readExpected } from './reviewer.ts';
+import { COST_DECIMALS, mean, median, PERCENT } from './stats.ts';
 
 export type Run = { label?: string; case: string; type: string; model: string; caught: boolean; falseBlock: boolean; seconds: number; cost: number; error?: string };
 
 export type MergeRun = { case: string; merge: string; model: string; judgeModel: string; blocked: boolean; caught: boolean; cleanBlock: boolean; seconds: number; cost: number; error?: string };
 
-const PERCENT = 100;
-const COST_DECIMALS = 3;
 const SECONDS_DECIMALS = 1;
 
 export function scoreTable(runs: Run[], expectedOf: (name: string) => Expected = readExpected): string {
@@ -60,8 +59,8 @@ export function parseRuns(text: string): { runs: Run[]; merges: MergeRun[] } {
 }
 
 export function mergeTable(runs: MergeRun[], expectedOf: (name: string) => Expected = readExpected): string {
-  const rows = ['| Merge | Model | Judge model | Runs | Recall | Clean-block rate | Median s | Mean cost $ |', '|---|---|---|---|---|---|---|---|'];
-  const groups = [...Map.groupBy(runs, (run) => `${run.merge}\t${run.model}\t${run.judgeModel}`)].sort(([left], [right]) => left.localeCompare(right));
+  const rows = ['| Model | Judge model | Runs | Recall | Clean-block rate | Median s | Mean cost $ |', '|---|---|---|---|---|---|---|'];
+  const groups = [...Map.groupBy(runs, (run) => `${run.model}\t${run.judgeModel}`)].sort(([left], [right]) => left.localeCompare(right));
   for (const [key, group] of groups) {
     const defect = group.filter((run) => expectedOf(run.case).type !== null);
     const clean = group.filter((run) => expectedOf(run.case).type === null && !run.error);
@@ -82,18 +81,8 @@ function rate(count: number, total: number): string {
   return total === 0 ? '-' : `${Math.round((count / total) * PERCENT)}%`;
 }
 
-function mean(values: number[]): number {
-  return sum(values) / values.length;
-}
-
 function sum(values: number[]): number {
   return values.reduce((total, value) => total + value, 0);
-}
-
-export function median(values: number[]): number {
-  const sorted = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
 if (import.meta.main) {

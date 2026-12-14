@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
-import { CoderPool, codersOf, orchestratorExtension } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { orchestratorExtension } from '../orchestrator.ts';
 
 const SKELETON = '`server.js`:\n```js\nconst a = 1;\n```';
 const repo = join(mkdtempSync(join(tmpdir(), 'runs-')), 'code.git');
@@ -29,7 +30,7 @@ function setup(plans: Record<string, string | Error>) {
     requests.push(text);
     return 'Pushed.';
   };
-  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '' };
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
   const dataDir = mkdtempSync(join(tmpdir(), 'runs-data-'));
   dataDirs.push(dataDir);
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };

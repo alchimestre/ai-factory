@@ -52,7 +52,7 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
 | Local launcher | Builds and starts a SHA in a Docker container on 127.0.0.1 | none | `launcher/docker.ts` |
 
-The judge's verdicts are `pass`, `fail` and `unsure`. On `unsure`, the orchestrator opens a question and waits for a person to answer it over HTTP, on the same server and with the same operator auth as `/plan/brief`.
+The judge's verdicts are `pass`, `fail` and `unsure`. On `unsure`, the orchestrator opens a question and waits for a person to answer it over HTTP, on the same server. Auth differs per route: `/plan/brief` accepts only planner callers, and `/questions` accepts only operator callers.
 
 A question is `{"id": string, "kind": "judge"|"review", "feature": string, "commit": string, "scenarios": string[], "asked": string}`: `id` is 16 random lowercase hex characters and `asked` is ISO 8601. A `judge` question carries `scenarios`.
 
@@ -60,9 +60,9 @@ A `review` question is opened when the review judge (`review.merge` `judge`) end
 
 - `GET /questions` returns 200 `{"questions": Question[]}`: open questions only, oldest first.
 - `POST /questions/<id>` takes `{"verdict": "pass"|"fail", "note"?: string}` with a note of at most 2000 characters, and returns 200 `{"ok": true}`.
-- Errors: 400 `{"error": string}` for a bad body; 404 `{"error": string}` for an unknown or already-answered id; 403 for a caller that is not the operator (on both routes).
+- Errors: 400 `{"error": string}` for a bad body; 404 `{"error": string}` for an unknown or already-answered id; 403 for a caller that is not the operator (on both `/questions` routes).
 
-`pass` delivers the commit as if the judge had passed it. `fail` sends the feature back to its coder with the note as feedback, counting one round toward the round limit; if that rework fails to start, the question is reported as failed.
+`pass` delivers the commit as if the judge had passed it. `fail` sends the feature back to its coder with the note as feedback, counting one round toward the round limit.
 
 The orchestrator waits `humanTimeoutSeconds` (`HUMAN_TIMEOUT_SECONDS`, default 0; see [Configure a factory](#configure-a-factory)), and at most 50 questions are open at once. When a question times out, the cap is reached or the wait is 0, the feature stops as before: `Stopped at <commit> for a person: the judge could not decide on: ...`.
 
@@ -175,7 +175,7 @@ Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHost
 
 ## Configure a factory
 
-Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Every file in `factories/` other than `example.yaml`, `sovereign.yaml` and `nemeton.yaml`, and a `factory.yaml` at the repository root, is git-ignored.
+Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Every file in `factories/` other than `example.yaml` and `sovereign.yaml`, and a `factory.yaml` at the repository root, is git-ignored.
 
 | Key | Meaning |
 |---|---|
@@ -193,7 +193,9 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |
 | `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
 | `sandbox.allowedHosts` | Extra HTTPS hosts build pods may reach under `cilium`, e.g. a language's package registry; `open` already allows any HTTPS host |
-| `sandbox.buildImage`, `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
+| `sandbox.buildImage` (required), `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
+| `sandbox.fetchImage` (required) | Image of the pod that fetches the commit's source before the build |
+| `sandbox.ttlSeconds` (required) | Seconds a sandbox lives before it is removed |
 | `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks the `ui` and `ux` reviewers see (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
@@ -303,12 +305,13 @@ In Orca, `viewer/` is a plugin that adds Factory Viewer to the tab bar's + menu;
 | Script | Measures |
 |---|---|
 | `FACTORY=<name> bench/run.sh <results> <reps> <model>...` | Coder models on the cases in `bench/cases` |
-| `bench/orchestrator.sh` | Orchestrator models on a whole spec |
+| `bench/orchestrator.sh <spec> <results> <reps>` | Orchestrator models on a whole spec; see [Run a specification](#run-a-specification) |
+| `node bench/swebench.ts <instance_id> [dataset]` | Prepares a SWE-bench instance as a project; writes the `projects/swe-<id>` directories |
 | `FACTORY=<name> bench/planner.sh <results> <reps> <spec>...` | The deployed planner model on specs: time, cost, feature names and brief parts |
 | `bench/tool-calls.ts` | Tool-call accuracy on `bench/tool-cases.ts` |
 | `bench/score.ts`, `bench/score-orchestrator.ts` | Pass rate, rounds, time and cost from a results file |
-| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge judge] [--judge-model <provider/model[:thinking]>]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost); with `--merge judge` one line per case and rep after merging as the reviewer service does (blocked, caught, clean block, seconds, cost) |
-| `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model; a second table per merge mode, model and judge model for `--merge` lines |
+| `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge judge] [--judge-model <provider/model[:thinking]>]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost); with `--merge judge`, which adds the review-judge pass, one line per case and rep after merging as the reviewer service does (blocked, caught, clean block, seconds, cost) |
+| `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model |
 
 ## Develop
 
@@ -320,7 +323,7 @@ npm test
 
 ## Limits
 
-- Experimental: tested on a single-node k3s cluster and on OrbStack.
+- `bench/swebench.ts` needs arm64 SWE-bench images and the Python `swebench` package.
 - One orchestrator: specifications run one at a time.
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.

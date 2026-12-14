@@ -74,10 +74,7 @@ function delivering(run: string, delivered: Record<string, string>) {
   let endReply = () => {};
   const held = new Promise<void>((resolve) => (endReply = resolve));
   const done = deliverPlan({
-    chunks: (async function* () {
-      await held;
-      yield '## Assumptions\n- one\n';
-    })(),
+    reply: held.then(() => '## Assumptions\n- one\n'),
     subscribe: (accept) => {
       waitingPlans.set(run, accept);
       return () => void (waitingPlans.get(run) === accept && waitingPlans.delete(run));

@@ -15,6 +15,9 @@ import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
 import { briefFor, parsePages, parseReviews, storePlan } from './brief.ts';
 import { requestedDesigns, waitingPlans } from './publish-brief.ts';
 import { askPerson, humanTimeoutMs, type About, type PersonAnswer } from './questions.ts';
+import { firstUserText } from './conversation.ts';
+import type { Coder, CoderPool } from './coder-pool.ts';
+import { collectReviews, failedReview, MAX_REVIEW_ERROR_CHARS, REVIEW_WAIT_MS, reviewLines, type Finding, type ReviewOutcome } from './reviews.ts';
 
 const MAX_ROUNDS = 3;
 const SANDBOX_POLL_MS = 1_000;
@@ -34,8 +37,8 @@ export type Peers = {
   // The code repository the coders push to; the delivered commit is read from it.
   codeRepo: string;
   observer: string;
-  // How reviews affect delivery; absent means advisory.
-  reviewMerge?: ReviewMerge;
+  // How reviews affect delivery.
+  reviewMerge: ReviewMerge;
 };
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
@@ -53,40 +56,9 @@ type Work = { feature: string; brief: string; scenarioSet: string; startFrom?: s
 type Rework = { feedback: string; startFrom: string; round?: number };
 type Merged = { lines: string[]; rework: Record<string, string>; integrated: string[]; head?: string };
 type Integration = { text: string; rework: Record<string, string>; integrated?: boolean };
-export type Finding = Record<string, unknown> & { blocking: boolean };
-// Set on every delivered outcome; only in judge mode did it decide delivery.
-export type ReviewOutcome = { ran: true; approved: boolean; findings: Finding[] } | { ran: false; error: string };
 // `review` is the review of the delivered commit; it always resolves, and only in judge mode was it waited on.
 type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome> };
-const MAX_REVIEW_ERROR_CHARS = 500;
 const MAX_SETTLED_TEXT_CHARS = 2000;
-export const REVIEW_WAIT_MS = 600_000;
-
-function failedReview(error: unknown): ReviewOutcome {
-  return { ran: false, error: (error instanceof Error ? error.message : String(error)).slice(0, MAX_REVIEW_ERROR_CHARS) };
-}
-
-// Waits, within one bound, for every pending review. One still unsettled at the bound did not run.
-export async function collectReviews(pending: Map<string, Promise<ReviewOutcome>>, timeoutMs = REVIEW_WAIT_MS): Promise<Map<string, ReviewOutcome>> {
-  const settled = new Map<string, ReviewOutcome>();
-  const all = Promise.all([...pending].map(([feature, review]) => review.then((outcome) => void settled.set(feature, outcome), (error) => void settled.set(feature, failedReview(error)))));
-  const stop = new AbortController();
-  await Promise.race([all, sleep(timeoutMs, undefined, { signal: stop.signal }).catch(() => undefined)]);
-  stop.abort();
-  const outcomes = new Map<string, ReviewOutcome>();
-  for (const feature of pending.keys()) {
-    outcomes.set(feature, settled.get(feature) ?? { ran: false, error: `the review timed out: it had not finished after ${timeoutMs} ms` });
-  }
-  return outcomes;
-}
-
-export function reviewLines(outcomes: Map<string, ReviewOutcome>): string[] {
-  return [...outcomes].map(([feature, review]) => {
-    if (!review.ran) return `- ${feature}: the review did not run: ${review.error}`;
-    const found = review.findings.map((finding) => String(finding.text ?? JSON.stringify(finding))).join('; ') || 'none';
-    return `- ${feature}: ${review.approved ? 'approved' : 'did not approve'}; findings: ${found}`;
-  });
-}
 
 export type FinalDeps = { factory: Pick<Factory, 'integrate'>; reviews: Map<string, Promise<ReviewOutcome>>; reviewWaitMs?: number };
 
@@ -172,9 +144,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       try {
         const request = `${specification}\n\nPlan id: ${run}`;
         const text = await deliverPlan({
-          chunks: (async function* () {
-            yield await ask(peers.plannerUrl, `${taskId}-plan`, request, 'plan');
-          })(),
+          reply: ask(peers.plannerUrl, `${taskId}-plan`, request, 'plan'),
           subscribe: (accept) => {
             waitingPlans.set(run, accept);
             return () => void (waitingPlans.get(run) === accept && waitingPlans.delete(run));
@@ -182,7 +152,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
           designRequested: () => requestedDesigns.has(run),
           brief: (feature, outline, attempt) => ask(peers.plannerUrl, `${taskId}-brief-${feature}${attempt ? `-retry${attempt}` : ''}`, `${specification}\n\nOutline:\n${outline}\n\nFeature: ${feature}`, 'brief'),
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
-          store: (plan, ended) => storePlan(plans, run, plan, ended),
+          store: (plan) => storePlan(plans, run, plan),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
           settled: (feature, result) => reportSettled(run, feature, result),
         });
@@ -308,12 +278,10 @@ export class Factory {
       if ('outcome' in checked) return { delivered: checked.outcome.startsWith('Delivered'), rounds: round, text: checked.outcome, branch, sha };
       if ('undecided' in checked) {
         const commit = `${branch} at ${sha}`;
-        const question = { feature, commit, scenarios: checked.undecided };
-        const answer = await this.askPerson?.(question);
-        if (!answer) return { delivered: false, rounds: round, text: stopText(question), branch, sha };
-        this.report('person answered', { feature, round, sha, verdict: answer.verdict });
-        if (answer.verdict === 'fail') {
-          feedback = answer.note?.trim() || 'The person rejected the commit.';
+        const answer = await this.consult({ feature, commit, scenarios: checked.undecided }, round, sha);
+        if ('stop' in answer) return { delivered: false, rounds: round, text: answer.stop, branch, sha };
+        if ('fail' in answer) {
+          feedback = answer.fail;
           continue;
         }
         // A pass delivers the commit as a judge pass would.
@@ -322,15 +290,13 @@ export class Factory {
       // Advisory: started, not awaited, so a review that rejects or never settles cannot change the delivery.
       const reviewing = this.review(work, sha, checked.passed, checked.evidence);
       const review = reviewing.then((reviewed) => reviewed.review ?? failedReview('the review returned no outcome'), failedReview);
-      if ((this.peers.reviewMerge ?? 'advisory') !== 'advisory') {
+      if (this.peers.reviewMerge !== 'advisory') {
         const { rework, disputed } = await reviewing.catch(() => ({ rework: undefined, disputed: undefined }));
         if (disputed) {
-          const question = { feature, commit: `${branch} at ${sha}`, findings: disputed };
-          const answer = await this.askPerson?.(question);
-          if (!answer) return { delivered: false, rounds: round, text: stopText(question), branch, sha };
-          this.report('person answered', { feature, round, sha, verdict: answer.verdict, kind: 'review' });
-          if (answer.verdict === 'fail') {
-            feedback = `${answer.note?.trim() || 'The person rejected the commit.'}\n\nDisputed findings:\n${disputed.map((finding) => `- ${finding}`).join('\n')}`;
+          const answer = await this.consult({ feature, commit: `${branch} at ${sha}`, findings: disputed }, round, sha, 'review');
+          if ('stop' in answer) return { delivered: false, rounds: round, text: answer.stop, branch, sha };
+          if ('fail' in answer) {
+            feedback = `${answer.fail}\n\nDisputed findings:\n${disputed.map((finding) => `- ${finding}`).join('\n')}`;
             continue;
           }
         } else if (rework !== undefined) {
@@ -344,17 +310,21 @@ export class Factory {
     return { delivered: false, rounds: MAX_ROUNDS, text: `Not delivered after ${MAX_ROUNDS} rounds, last at ${branch}. Last feedback:\n${feedback}`, branch };
   }
 
+  // Asks the person: `stop` when no answer came, `fail` with the note when the commit is rejected, else a pass.
+  private async consult(question: PendingQuestion, round: number, sha: string, kind?: 'review'): Promise<{ stop: string } | { fail: string } | { pass: true }> {
+    const answer = await this.askPerson?.(question);
+    if (!answer) return { stop: stopText(question) };
+    this.report('person answered', { feature: question.feature, round, sha, verdict: answer.verdict, ...(kind && { kind }) });
+    return answer.verdict === 'fail' ? { fail: answer.note?.trim() || 'The person rejected the commit.' } : { pass: true };
+  }
+
   private tip(branch: string): Promise<string | null> {
     return branchTip(this.peers.codeRepo, branch);
   }
 
   private async check(feature: string, commit: string, sha: string, brief?: string): Promise<Checked> {
-    const sandbox = await this.runSandbox(sha);
-    this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases });
-    try {
-      if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
-      if (sandbox.status === 'built') return { passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` };
-      if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
+    const built = () => ({ passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` });
+    return this.withSandbox<Checked>(sha, undefined, feature, async (sandbox) => {
       const verdict = await this.judgeAndRebuild(feature, sha, sandbox.address);
       if ('feedback' in verdict) return verdict;
       if (verdict.error) return { outcome: `Stopped: the judge could not check ${feature}: ${verdict.error}` };
@@ -364,8 +334,21 @@ export class Factory {
         const evidence = brief === undefined ? undefined : await this.inspect(feature, sha, sandbox, brief, verdict);
         return evidence ? { passed, evidence } : { passed };
       }
-      if (verdict.verdict === 'unsure') return { outcome: `Stopped at ${commit} for a person: the judge could not decide on: ${verdict.unsure.join('; ')}.` };
+      if (verdict.verdict === 'unsure') return { outcome: stopText({ feature, commit, scenarios: verdict.unsure }) };
       return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map((behaviour) => `- ${behaviour}`).join('\n')}` };
+    }, { built });
+  }
+
+  // The one place a sandbox lives: run it, report it, answer a failed build with its feedback, refuse a status that is neither ready nor built, and destroy it however `use` ends.
+  // `use` sees a ready sandbox; a built one goes to `options.built`, which a caller without it treats as an unexpected end.
+  private async withSandbox<T>(sha: string, tag: string | undefined, feature: string, use: (sandbox: Sandbox) => Promise<T>, options: { extra?: object; built?: (sandbox: Sandbox) => T | Promise<T> } = {}): Promise<T | { feedback: string }> {
+    const sandbox = await this.runSandbox(sha, tag);
+    this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases, ...options.extra });
+    try {
+      if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
+      if (sandbox.status === 'built' && options.built) return await options.built(sandbox);
+      if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
+      return await use(sandbox);
     } finally {
       await this.destroy(sandbox);
     }
@@ -409,17 +392,11 @@ export class Factory {
   private async judgeAndRebuild(feature: string, sha: string, address: string): Promise<Verdict | { feedback: string }> {
     const first = await this.judgeAttempt(feature, sha, address, false);
     if (!first.failed) return first.verdict as Verdict;
-    const rebuilt = await this.runSandbox(sha);
-    this.report('sandbox', { feature, sha, status: rebuilt.status, phases: rebuilt.phases, rebuild: true });
-    try {
-      if (rebuilt.status === 'failed') return { feedback: buildFeedback(rebuilt) };
-      if (rebuilt.status !== 'ready') throw new Error(`sandbox ${rebuilt.id} ended ${rebuilt.status}`);
+    return this.withSandbox<Verdict>(sha, undefined, feature, async (rebuilt) => {
       const second = await this.judgeAttempt(feature, sha, rebuilt.address, true);
       if (second.verdict) return second.verdict;
       throw second.error;
-    } finally {
-      await this.destroy(rebuilt);
-    }
+    }, { extra: { rebuild: true } });
   }
 
   private async judgeAttempt(feature: string, sha: string, address: string, rebuild: boolean): Promise<{ verdict?: Verdict; error?: unknown; failed: boolean }> {
@@ -438,9 +415,9 @@ export class Factory {
     try {
       return await this.askReview(work, sha, passed, evidence);
     } catch (error) {
-      const message = (error instanceof Error ? error.message : String(error)).slice(0, MAX_REVIEW_ERROR_CHARS);
-      this.report('review failed', { feature: work.feature, sha, error: message });
-      return { outcome: `${passed}\nCode review failed, so it gave no findings: ${message}`, review: { ran: false, error: message } };
+      const failed = failedReview(error);
+      this.report('review failed', { feature: work.feature, sha, error: failed.error });
+      return { outcome: `${passed}\nCode review failed, so it gave no findings: ${failed.error}`, review: failed };
     }
   }
 
@@ -454,18 +431,15 @@ export class Factory {
     if (review === null || typeof review !== 'object') throw new Error('the reviewer returned no review');
     if ('error' in review) throw new Error(String(review.error));
     if (typeof review.approved !== 'boolean') throw new Error('the reviewer returned a review without a verdict');
-    // The reviewer's findings are one text, a line each; a list of findings is kept as it came.
-    const raw: unknown = review.findings;
-    const items: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n').filter((line) => line.trim()).map((text) => ({ text })) : [];
-    const mode = this.peers.reviewMerge ?? 'advisory';
+    const items: string[] = Array.isArray(review.findings) ? review.findings : [];
+    const mode = this.peers.reviewMerge;
     const approved = mode === 'judge' ? review.judged?.approved === true : review.approved;
     let rework: string | undefined;
     const judged = review.judged;
     const disputed = mode === 'judge' && judged?.unsure === true && Array.isArray(judged.disputed) && judged.disputed.length > 0 && judged.disputed.every((line) => typeof line === 'string') ? judged.disputed : undefined;
     if (!approved && mode === 'judge' && !disputed) rework = typeof review.judged?.findings === 'string' && review.judged.findings.trim() ? review.judged.findings : 'The review judge did not approve and gave no findings.';
-    const marker = items.some((item) => item !== null && typeof item === 'object' && 'blocking' in item) ? 'advisoryBlocking' : 'blocking';
-    const findings = items.map((item) => ({ ...(item !== null && typeof item === 'object' ? item : { text: String(item) }), [marker]: !approved })) as Finding[];
-    const shown = typeof raw === 'string' ? raw : JSON.stringify(raw ?? []);
+    const findings: Finding[] = items.map((text) => ({ text, blocking: !approved }));
+    const shown = JSON.stringify(items);
     const verdict = approved ? 'approved' : 'did not approve';
     const perType = (Array.isArray(review.reviews) ? review.reviews : []).map((entry) => {
       const list = Array.isArray(entry.findings) ? entry.findings : [];
@@ -528,15 +502,8 @@ export class Factory {
   }
 
   private async buildFailure(feature: string, candidate: string): Promise<string | undefined> {
-    const sandbox = await this.runSandbox(candidate);
-    this.report('sandbox', { feature, sha: candidate, status: sandbox.status, phases: sandbox.phases });
-    try {
-      if (sandbox.status === 'failed') return buildFeedback(sandbox);
-      if (sandbox.status !== 'ready' && sandbox.status !== 'built') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
-      return undefined;
-    } finally {
-      await this.destroy(sandbox);
-    }
+    const result = await this.withSandbox<undefined>(candidate, undefined, feature, async () => undefined, { built: () => undefined });
+    return result?.feedback;
   }
 
   // A judged app keeps the state its scenarios created, so each feature is judged on its own fresh sandbox.
@@ -552,18 +519,12 @@ export class Factory {
   }
 
   private async judgeOne(feature: string, head: string, tag: string): Promise<{ line?: string; stop?: string }> {
-    const sandbox = await this.runSandbox(head, tag);
-    this.report('sandbox', { feature: INTEGRATION, sha: head, status: sandbox.status, phases: sandbox.phases });
-    try {
-      if (sandbox.status === 'failed') return { stop: `Integration at ${head} fails its build: ${buildFeedback(sandbox)}` };
-      if (sandbox.status === 'built') return { stop: `Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.` };
-      if (sandbox.status !== 'ready') throw new Error(`sandbox ${sandbox.id} ended ${sandbox.status}`);
+    const result = await this.withSandbox<{ line?: string; stop?: string }>(head, tag, INTEGRATION, async (sandbox) => {
       const verdict = await this.askJudge(feature, sandbox.address);
       this.report('judged', { feature, sha: head, ...verdict });
       return { line: `- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.join('; ')}` : ''}`}` };
-    } finally {
-      await this.destroy(sandbox);
-    }
+    }, { built: () => ({ stop: `Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.` }) });
+    return 'feedback' in result ? { stop: `Integration at ${head} fails its build: ${result.feedback}` } : result;
   }
 
   // One tracked call for the whole wait: the polls beneath it would log a line each second.
@@ -632,26 +593,8 @@ const NO_SPECIFICATION = 'No specification found: the conversation has no user m
 // beforeTool hook: fills deliver_plan's `specification` from the conversation's first user message; other calls pass untouched.
 export async function fillSpecification(call: { name: string }, api: EntriesApi, context: EntriesContext): Promise<{ arguments: { specification: string } } | { block: string } | undefined> {
   if (call.name !== 'deliver_plan') return undefined;
-  const specification = await specificationOf(api, context);
+  const specification = await firstUserText(api, context);
   return specification === undefined ? { block: NO_SPECIFICATION } : { arguments: { specification } };
-}
-
-const ENTRIES_PAGE = 50;
-
-// The text of the first user message among the run's entries, read through the pi-durable entries API.
-async function specificationOf(api: EntriesApi, context: EntriesContext): Promise<string | undefined> {
-  let cursor: Parameters<HookApi['entries']>[2];
-  do {
-    const page = await api.entries({ order: 'ascending' }, ENTRIES_PAGE, cursor, context);
-    for (const entry of page.items) {
-      const user = entry.model?.find((message) => message.role === 'user');
-      if (!user) continue;
-      if (typeof user.content === 'string') return user.content;
-      return user.content.filter((part) => part.type === 'text').map((part) => part.text).join('');
-    }
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return undefined;
 }
 
 // The JSON body of an error reply, so a caller reads its fields instead of its text; anything else has none.
@@ -673,34 +616,6 @@ export function integrationTag(index: number, feature: string): string {
   const room = MAX_TAG_LENGTH - prefix.length - 1;
   const kept = slug.slice(0, Math.max(room, 0)).replace(/-+$/, '');
   return kept ? `${prefix}-${kept}` : prefix;
-}
-
-export type Coder = { name: string; url: string };
-
-// CODER_URLS lists coder-0, coder-1, … in order; a local factory's URLs are all localhost, so names come from the position.
-export function codersOf(urls: string[]): Coder[] {
-  return urls.map((url, index) => ({ name: `coder-${index}`, url }));
-}
-
-// A coder pod has one working copy, so it works on one delivery at a time; parallel deliveries need several pods.
-export class CoderPool {
-  private readonly idle: Coder[];
-  private readonly waiting: ((coder: Coder) => void)[] = [];
-
-  constructor(coders: Coder[]) {
-    this.idle = [...coders];
-  }
-
-  async use<T>(work: (coder: Coder) => Promise<T>): Promise<T> {
-    const coder = this.idle.shift() ?? await new Promise<Coder>((resolve) => this.waiting.push(resolve));
-    try {
-      return await work(coder);
-    } finally {
-      const next = this.waiting.shift();
-      if (next) next(coder);
-      else this.idle.push(coder);
-    }
-  }
 }
 
 // `startFrom` is another coder's branch holding the attempt to rework, when the work changed hands.

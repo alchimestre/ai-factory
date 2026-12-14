@@ -3,12 +3,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { askModel } from './advisor.ts';
 import { FEATURE_PATTERN } from './coder.ts';
 import { freshBase, gitIn, type Repo } from './integrator.ts';
+import type { Models } from '@earendil-works/pi-ai';
+import { REVIEW_NAMES } from './brief.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
 import { type Evidence, parseEvidence, screenshotsOf, violationsText } from './evidence.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
 
-export const REVIEW_TYPES = ['code', 'ux', 'ui', 'safety'] as const;
-export type ReviewType = typeof REVIEW_TYPES[number];
+export type ReviewType = typeof REVIEW_NAMES[number];
 
 const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/review`;
@@ -20,11 +21,11 @@ type TypeReview = { type: ReviewType; approved: boolean; findings: string[] };
 export const REVIEW_MERGES = ['advisory', 'judge'] as const;
 export type ReviewMerge = typeof REVIEW_MERGES[number];
 export type Judged = { approved: boolean; findings: string; unsure?: true; disputed?: string[] };
-export type Review = { approved: boolean; findings: string[]; reviews: TypeReview[]; merge?: ReviewMerge; judged?: Judged } | { error: string; merge?: ReviewMerge; judged?: Judged };
+export type Review = { approved: boolean; findings: string[]; reviews: TypeReview[]; judged?: Judged } | { error: string; judged?: Judged };
 type AskJudge = (content: string) => Promise<{ text: string } | { error: string }>;
-// One model call: the spec of the model, the types it answers together, and the content to review; evidence only for ui and ux.
-type Ask = (spec: string, types: ReviewType[], content: string, evidence?: Evidence) => Promise<{ text: string } | { error: string }>;
-type Setup = { specOf: (type: ReviewType) => string; models: Map<string, ModelSpec>; prompts: Record<ReviewType, string>; merge: ReviewMerge; judgeSpec: string; judgePrompt: string };
+// One model call: the types it answers together and the content to review; evidence only for ui and ux.
+type Ask = (types: ReviewType[], content: string, evidence?: Evidence) => Promise<{ text: string } | { error: string }>;
+type Setup = { models: Models; spec: ModelSpec; judgeSpec: ModelSpec; prompts: Record<ReviewType, string>; rules: string; merge: ReviewMerge; judgePrompt: string };
 
 const podName = process.env.POD_NAME ?? '';
 const log = logger(podName.replace(/-\d+$/, ''));
@@ -34,15 +35,15 @@ if (import.meta.main) main();
 function main(): void {
   const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
   const defaultSpec = required('MODEL');
-  const specOf = () => defaultSpec;
   const merge = parseReviewMerge(process.env.REVIEW_MERGE);
-  const judgeSpec = process.env.REVIEW_JUDGE_MODEL || defaultSpec;
-  const models = new Map([defaultSpec, judgeSpec].map((spec) => [spec, parseModelSpec(spec)]));
+  const judgeModel = process.env.REVIEW_JUDGE_MODEL || defaultSpec;
   const judgePrompt = readFileSync(`${PROMPT_DIR}/review-judge.md`, 'utf8');
-  const prompts = Object.fromEntries(REVIEW_TYPES.map((type) => [type, readFileSync(`${PROMPT_DIR}/reviewer-${type}.md`, 'utf8')])) as Record<ReviewType, string>;
+  const prompts = Object.fromEntries(REVIEW_NAMES.map((type) => [type, readFileSync(`${PROMPT_DIR}/reviewer-${type}.md`, 'utf8')])) as Record<ReviewType, string>;
+  const rules = readFileSync(`${PROMPT_DIR}/reviewer-rules.md`, 'utf8');
+  const setup: Setup = { models: factoryModels(), spec: parseModelSpec(defaultSpec), judgeSpec: parseModelSpec(judgeModel), prompts, rules, merge, judgePrompt };
   mkdirSync(WORK_DIR, { recursive: true });
-  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, { specOf, models, prompts, merge, judgeSpec, judgePrompt }),
-    () => log('started', { port: PORT, model: defaultSpec, merge, judgeSpec }));
+  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, setup),
+    () => log('started', { port: PORT, model: defaultSpec, merge, judgeSpec: judgeModel }));
 }
 
 // REVIEW_MERGE: how reviews affect delivery; absent means advisory.
@@ -89,16 +90,11 @@ function disputedLines(text: string): string[] {
   return (end < 0 ? rest : rest.slice(0, end)).map((line) => line.trim()).filter(Boolean);
 }
 
-// A review blocks delivery when it errored or is not approved.
-export function reviewBlocks(review: Review): boolean {
-  return !('approved' in review) || !review.approved;
-}
-
-// The instructions for one call: a single type's prompt as is, several types' prompts with the sectioned reply format.
-export function instructionsFor(types: ReviewType[], prompts: Record<ReviewType, string>): string {
-  if (types.length === 1) return prompts[types[0]];
+// The instructions for one call: the prompts of its types, then the shared rules once; several types also get the sectioned reply format.
+export function instructionsFor(types: ReviewType[], prompts: Record<ReviewType, string>, rules: string): string {
+  if (types.length === 1) return `${prompts[types[0]]}\n\n---\n\n${rules}`;
   const sections = types.map((type) => `# Review type: ${type}\n\n${prompts[type]}`).join('\n\n---\n\n');
-  return `${sections}\n\n---\n\nYou are doing all of the review types above in one reply. Reply with one section per type, in this order: ${types.map((type) => `"## ${type}"`).join(', ')}. Start each section with its heading line "## <type>" alone on a line, apply only that type's instructions in it, and end each section with its own final line, APPROVE or REQUEST CHANGES.`;
+  return `${sections}\n\n---\n\n${rules}\n\n---\n\nYou are doing all of the review types above in one reply. Reply with one section per type, in this order: ${types.map((type) => `"## ${type}"`).join(', ')}. Start each section with its heading line "## <type>" alone on a line, apply only that type's instructions in it, and end each section with its own final line, APPROVE or REQUEST CHANGES.`;
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo, setup: Setup) {
@@ -112,19 +108,18 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
   const evidence = rawEvidence === undefined ? undefined : parseEvidence(rawEvidence);
   if (typeof evidence === 'string') return reply(response, HTTP_BAD_REQUEST, { error: evidence });
   const diff = await serialized(() => diffOf(repo, sha));
-  const models = factoryModels();
   const review = await reviewWith(wanted, setup,
-    (spec, group, content, shown) => askModel(models, setup.models.get(spec) as ModelSpec, instructionsFor(group, setup.prompts),
+    (group, content, shown) => askModel(setup.models, setup.spec, instructionsFor(group, setup.prompts, setup.rules),
       shown ? `${content}\n\n${violationsText(shown)}` : content, 'reviewer', feature, shown ? screenshotsOf(shown) : []),
-    (content) => askModel(models, setup.models.get(setup.judgeSpec) as ModelSpec, setup.judgePrompt, content, 'reviewer', feature, []),
+    (content) => askModel(setup.models, setup.judgeSpec, setup.judgePrompt, content, 'reviewer', feature, []),
     `BRIEF:\n${brief}\n\nDIFF:\n${diff}`, evidence, (error) => log('judge failed', { caller, feature, sha, error }));
   log('review', { caller, feature, sha, types: wanted, merge: setup.merge, ...('approved' in review ? { approved: review.approved, ...(review.judged && { judged: review.judged.approved }) } : review) });
   reply(response, HTTP_OK, review);
 }
 
 // The review of one request: every type reviewed, then, in judge mode, the judge's verdict. A reviewer-level error is answered as a rejected verdict carrying the error.
-export async function reviewWith(types: ReviewType[], setup: Pick<Setup, 'specOf' | 'merge'>, ask: Ask, askJudge: AskJudge, content: string, evidence?: Evidence, onJudgeError: (error: string) => void = () => {}): Promise<Review> {
-  const review: Review = { ...(await reviewAll(types, setup.specOf, ask, content, evidence)), merge: setup.merge };
+export async function reviewWith(types: ReviewType[], setup: Pick<Setup, 'merge'>, ask: Ask, askJudge: AskJudge, content: string, evidence?: Evidence, onJudgeError: (error: string) => void = () => {}): Promise<Review> {
+  const review: Review = await reviewAll(types, ask, content, evidence);
   if (setup.merge !== 'judge') return review;
   // A failed review, or a failed judge, is a review that did not run: the answer is `{ error }`, never a rejecting verdict.
   if (!('reviews' in review)) return { error: review.error };
@@ -139,28 +134,26 @@ export async function reviewWith(types: ReviewType[], setup: Pick<Setup, 'specOf
 
 // The requested review types, or the reason they are refused.
 export function parseTypes(value: unknown): ReviewType[] | string {
-  const known: readonly unknown[] = REVIEW_TYPES;
+  const known: readonly unknown[] = REVIEW_NAMES;
   if (!Array.isArray(value) || value.length === 0 || !value.every((item) => known.includes(item))) {
-    return `types must be a non-empty list of: ${REVIEW_TYPES.join(', ')}`;
+    return `types must be a non-empty list of: ${REVIEW_NAMES.join(', ')}`;
   }
   return value as ReviewType[];
 }
 
-// Code and safety share one call, ui and ux share another; every call uses the reviewer's model. The combined verdict approves only when every type does.
+// Code and safety share one call, ui and ux share another. The combined verdict approves only when every type does.
 // Only the ui and ux types see the browser evidence, so they never share a call with the others.
-export async function reviewAll(types: ReviewType[], specOf: (type: ReviewType) => string, ask: Ask, content: string, evidence?: Evidence): Promise<Review> {
-  const groups = new Map<string, { spec: string; shown?: Evidence; group: ReviewType[] }>();
+export async function reviewAll(types: ReviewType[], ask: Ask, content: string, evidence?: Evidence): Promise<Review> {
+  const groups = new Map<boolean, { shown?: Evidence; group: ReviewType[] }>();
   for (const type of types) {
     const browser = type === 'ui' || type === 'ux';
-    const shown = evidence && browser ? evidence : undefined;
-    const key = `${specOf(type)}${browser ? '\u0000browser' : ''}`;
-    const entry = groups.get(key) ?? { spec: specOf(type), shown, group: [] };
+    const entry = groups.get(browser) ?? { shown: evidence && browser ? evidence : undefined, group: [] };
     entry.group.push(type);
-    groups.set(key, entry);
+    groups.set(browser, entry);
   }
-  const answers = await Promise.all([...groups.values()].map(async ({ spec, shown, group }) => ({
+  const answers = await Promise.all([...groups.values()].map(async ({ shown, group }) => ({
     group,
-    answer: await (shown ? ask(spec, group, content, shown) : ask(spec, group, content)).catch((error: unknown) => ({ error: String(error) })),
+    answer: await (shown ? ask(group, content, shown) : ask(group, content)).catch((error: unknown) => ({ error: String(error) })),
   })));
   const byType = new Map<ReviewType, TypeReview>();
   for (const { group, answer } of answers) {
@@ -187,7 +180,7 @@ export function sectionReviews(types: ReviewType[], text: string): TypeReview[] 
   let current: string[] | undefined;
   for (const line of text.split('\n')) {
     const heading = /^\s*#{1,6}\s*\**\s*(\w+)\s*\**\s*$/.exec(line)?.[1].toLowerCase();
-    if (heading && (REVIEW_TYPES as readonly string[]).includes(heading)) {
+    if (heading && (REVIEW_NAMES as readonly string[]).includes(heading)) {
       current = [];
       if (sections.has(heading)) repeated.add(heading);
       if ((types as string[]).includes(heading)) sections.set(heading, current);

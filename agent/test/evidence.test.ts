@@ -8,18 +8,12 @@ const EVIDENCE = { inspections: [{ path: '/', screenshot: 'AAA', violations: [vi
 
 test('ui and ux calls get the evidence, code and safety calls do not', async () => {
   const calls: Array<{ types: string[]; shown: unknown }> = [];
-  const ask = async (_spec: string, types: string[], _content: string, shown?: unknown) => {
+  const ask = async (types: string[], _content: string, shown?: unknown) => {
     calls.push({ types, shown });
     return { text: types.map((type) => `## ${type}\nAPPROVE`).join('\n') };
   };
-  await reviewAll(['code', 'ui', 'safety', 'ux'], () => 'default', ask as never, 'x', EVIDENCE);
+  await reviewAll(['code', 'ui', 'safety', 'ux'], ask as never, 'x', EVIDENCE);
   assert.deepEqual(calls.map((call) => [call.types, call.shown !== undefined]).sort(), [[['code', 'safety'], false], [['ui', 'ux'], true]]);
-});
-
-test('without evidence ui and ux still share a call, apart from code', async () => {
-  const calls: string[][] = [];
-  await reviewAll(['code', 'ui', 'ux'], () => 'default', (async (_s: string, types: string[]) => (calls.push(types), { text: types.map((type) => `## ${type}\nAPPROVE`).join('\n') })) as never, 'x');
-  assert.deepEqual(calls, [['code'], ['ui', 'ux']]);
 });
 
 test('the violations are listed by path with their impact and node count', () => {

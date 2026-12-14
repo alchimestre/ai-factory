@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { spawn } from 'node:child_process';
-import { browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
+import { inspectionStatus, TOTAL_DEADLINE_MS, browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
 
 import { HTTP_NOT_SERVING, notServingMessage } from '../sandbox.ts';
 
@@ -81,6 +81,13 @@ test('a failing browser answers 500 and its container is removed', async () => {
   assert.equal(status, 500);
   assert.match((body as { error: string }).error, /chromium crashed/);
   assert.equal(removals(calls).length, 1);
+});
+
+test('inspectionStatus maps a timeout to 504 and an oversize result to 502, and nothing else', () => {
+  assert.equal(inspectionStatus(new InspectionTimeout('slow')), 504);
+  assert.equal(inspectionStatus(new OutputTooLarge()), 502);
+  assert.equal(inspectionStatus(new Error('other')), undefined);
+  assert.equal(TOTAL_DEADLINE_MS, 180_000);
 });
 
 test('a browser past the deadline answers 504 and its container is removed', async () => {

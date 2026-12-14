@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CoderPool, codersOf, collectReviews, Factory, reviewLines, type ReviewOutcome } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { Factory } from '../orchestrator.ts';
+import { collectReviews, reviewLines, type ReviewOutcome } from '../reviews.ts';
 
 const SHA = 'b'.repeat(40);
 const HEAD = 'c'.repeat(40);
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 
 // A factory whose build and checks pass and whose review is `review`.
 function factoryWith(review: () => unknown) {

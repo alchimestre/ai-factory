@@ -1,6 +1,6 @@
 ---
 description: Set up a software factory in a repository (setup), run it on this machine (up, down, status) and send it a project (run)
-argument-hint: "<setup|up|down|status> [factory.yaml] | run <factory.yaml> <project>"
+argument-hint: "<setup|up|down|status|destroy> [factory.yaml] | run <factory.yaml> <project>"
 ---
 
 Drive the local factory from the repository root with `node deploy/local.ts $ARGUMENTS`.
@@ -13,6 +13,7 @@ Drive the local factory from the repository root with `node deploy/local.ts $ARG
 | `up <factory.yaml>` | Run it; on failure show the last 30 lines of each log it names under `.factory/<name>/logs/` beside the factory file |
 | `down <factory.yaml>` | Run it |
 | `status <factory.yaml>` | Run it |
+| `destroy <factory.yaml>` | Run it; it deletes the factory's containers, volumes and `.factory/<name>` |
 | `run <factory.yaml> <project>` | Run it as a background job with no deadline: a project takes minutes to hours. Report the result JSON when it ends: `seconds`, `usage.cost`, `state`, then the `report` text |
 
 `<project>` is a name under `projects/` or a directory holding `spec.md` and `scenarios/<set>/*.json`, such as `bench/specs/app`.

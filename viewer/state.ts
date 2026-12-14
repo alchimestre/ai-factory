@@ -1,7 +1,7 @@
 // What the agents' log lines say is happening in one factory. The line shapes come from agent/telemetry.ts and agent/service.ts.
 export type Call = { id: string; from: string; to: string; what: string; since: string };
-export type Activity = { text: string; time: string; model?: string };
-export type FeatureOutcome = { feature: string; passed: boolean; time: string; text: string; branch?: string; sha?: string };
+type Activity = { text: string; time: string; model?: string };
+type FeatureOutcome = { feature: string; passed: boolean; time: string; text: string; branch?: string; sha?: string };
 // `features` holds the outcomes of the latest run, `run`, oldest first.
 export type FactoryActivity = { calls: Call[]; activity: Record<string, Activity>; features: FeatureOutcome[]; run?: string };
 export type Pulse = { pod: string; from?: string; to?: string };

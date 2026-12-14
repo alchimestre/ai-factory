@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deliverPlan, type FeatureResult } from '../deliver-plan.ts';
-import { runFinalIntegration, type ReviewOutcome } from '../orchestrator.ts';
+import { runFinalIntegration } from '../orchestrator.ts';
+import type { ReviewOutcome } from '../reviews.ts';
 
 const plan = '## alpha\nObjective A.\nDepends on: none\n\n## beta\nObjective B.\nDepends on: none\n\n## gamma\nObjective C.\nDepends on: none\n\n## Assumptions\n- one\n\n## Too large\n- big: and\n';
 
@@ -14,7 +15,7 @@ function setup(integrate: (features: { feature: string }[]) => Promise<{ text: s
   const reviews = new Map<string, Promise<ReviewOutcome>>([['alpha', Promise.resolve({ ran: true, approved: true, findings: [{ blocking: false, text: 'nit in alpha' }] })]]);
   const io = {
     designRequested: () => false,
-    chunks: (async function* () { yield plan; })(),
+    reply: Promise.resolve(plan),
     deliver: async (feature: string) => {
       await new Promise((resolve) => setTimeout(resolve, feature === 'alpha' ? 30 : 1));
       events.push(`settled ${feature}`);

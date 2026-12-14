@@ -3,15 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CoderPool, codersOf, Factory, orchestratorExtension } from '../orchestrator.ts';
+import { CoderPool, codersOf } from '../coder-pool.ts';
+import { Factory, orchestratorExtension } from '../orchestrator.ts';
 import type { PersonAnswer } from '../questions.ts';
 
-const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '' };
+const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const REWORK = { feedback: 'Your branch conflicts with integration.', startFrom: 'agents/coder-1/greet' };
 const DISPUTED = ['CRITICAL: a.ts:1 maybe injection.'];
 
 // A rework delivery with stubbed coder and tip; `person` is the callback, `stubs` replace Factory methods.
-async function rework(person: ((question: unknown) => Promise<PersonAnswer | undefined>) | undefined, stubs: object, reviewMerge?: 'judge') {
+async function rework(person: ((question: unknown) => Promise<PersonAnswer | undefined>) | undefined, stubs: object, reviewMerge: 'advisory' | 'judge' = 'advisory') {
   const ask = async () => 'done';
   const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:1'])), ...NO_PEERS, reviewMerge }, 'run-rework', () => {}, ask as never, person as never);
   Object.assign(factory, {

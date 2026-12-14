@@ -1,5 +1,12 @@
 export const SANDBOX_LABEL = 'factory.example/sandbox';
 export const APP_PORT = 8080;
+// The launcher's archive port (sandbox fetch jobs read from it) and its control port.
+export const ARCHIVE_PORT = 8080;
+export const AGENT_PORT = 8443;
+export const DNS_PORT = 53;
+export const SHA_PATTERN = /^[0-9a-f]{40}$/;
+export const DEFAULT_TTL_SECONDS = 7_200;
+export const MS_PER_SECOND = 1_000;
 const DEFAULT_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
 const MILLICPUS_PER_CPU = 1_000;
 
@@ -60,6 +67,40 @@ export function validateTag(tag: string): void {
   if (typeof tag !== 'string' || tag.length < 1 || tag.length > MAX_TAG_LENGTH || !TAG_PATTERN.test(tag)) {
     throw new Error(`invalid sandbox tag ${JSON.stringify(tag)}: use 1-${MAX_TAG_LENGTH} lowercase letters, digits and single dashes`);
   }
+}
+
+// The first reason a start request is refused, or undefined when it is valid.
+export function startError({ sha, observer, tag }: { sha?: string; observer?: string; tag?: string }, observers: ReadonlySet<string>): string | undefined {
+  if (!sha || !SHA_PATTERN.test(sha)) return 'sha must be a full 40-character commit id';
+  if (!observer || !observers.has(observer)) return `observer ${observer} is not allowed`;
+  if (tag === undefined) return undefined;
+  try {
+    validateTag(tag);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return undefined;
+}
+
+// The Kubernetes API paths of the sandbox namespace's collections.
+export function kubePaths(namespace: string) {
+  return {
+    claim: `/api/v1/namespaces/${namespace}/persistentvolumeclaims`,
+    job: `/apis/batch/v1/namespaces/${namespace}/jobs`,
+    pod: `/api/v1/namespaces/${namespace}/pods`,
+    service: `/api/v1/namespaces/${namespace}/services`,
+    policy: `/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies`,
+  };
+}
+
+// Default ndots 5 sends search-domain lookups first; Cilium's DNS proxy refuses them and musl gives up.
+export const NDOTS_DNS_CONFIG = { options: [{ name: 'ndots', value: '1' }] };
+
+// Peers that network policies name: the cluster DNS and the factory's npm cache.
+export const KUBE_DNS_PEER = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } };
+export const NPM_CACHE_POD = { app: 'npm-cache' };
+export function npmCachePeer(namespace: string) {
+  return { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': namespace } }, podSelector: { matchLabels: NPM_CACHE_POD } };
 }
 
 // The 409 text of an inspection asked of a sandbox whose app is not serving, on both platforms.
@@ -181,9 +222,7 @@ export function buildJob(id: string, config: SandboxConfig) {
     command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
-  // Default ndots 5 sends search-domain lookups first; Cilium's DNS proxy refuses them and musl gives up.
-  const dnsConfig = { options: [{ name: 'ndots', value: '1' }] };
-  return job(id, 'build', config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS, container, config, { dnsConfig });
+  return job(id, 'build', config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS, container, config, { dnsConfig: NDOTS_DNS_CONFIG });
 }
 
 export function runPod(id: string, config: SandboxConfig) {
@@ -218,7 +257,6 @@ export function inspectionJob(id: string, name: string, env: Record<string, stri
     command: ['sh', '-c', command],
     env: [...extraEnv(config), { name: 'npm_config_registry', value: config.npmRegistry }, { name: 'HOME', value: '/tmp' }, ...Object.entries(env).map(([key, value]) => ({ name: key, value }))],
   };
-  const dnsConfig = { options: [{ name: 'ndots', value: '1' }] };
   return {
     apiVersion: 'batch/v1',
     kind: 'Job',
@@ -226,7 +264,7 @@ export function inspectionJob(id: string, name: string, env: Record<string, stri
     spec: {
       backoffLimit: 0,
       activeDeadlineSeconds: deadlineSeconds,
-      template: { metadata: { labels: labels(id, 'inspect') }, spec: { ...sandboxPodSpec(container, [], config), dnsConfig } },
+      template: { metadata: { labels: labels(id, 'inspect') }, spec: { ...sandboxPodSpec(container, [], config), dnsConfig: NDOTS_DNS_CONFIG } },
     },
   };
 }
@@ -250,8 +288,6 @@ export function inspectionPolicy(id: string) {
 export function inspectionEgress(id: string, name: string, appPodIp: string, registryUrl: string, observerNamespace: string) {
   const registry = new URL(registryUrl);
   const registryPort = Number(registry.port) || (registry.protocol === 'https:' ? 443 : 80);
-  const dns = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } };
-  const cache = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': observerNamespace } }, podSelector: { matchLabels: { app: 'npm-cache' } } };
   return {
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
@@ -261,8 +297,8 @@ export function inspectionEgress(id: string, name: string, appPodIp: string, reg
       policyTypes: ['Egress'],
       egress: [
         { to: [{ ipBlock: { cidr: `${appPodIp}/32` } }], ports: [{ port: APP_PORT, protocol: 'TCP' }] },
-        { to: [cache], ports: [{ port: registryPort, protocol: 'TCP' }] },
-        { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
+        { to: [npmCachePeer(observerNamespace)], ports: [{ port: registryPort, protocol: 'TCP' }] },
+        { to: [KUBE_DNS_PEER], ports: [{ port: DNS_PORT, protocol: 'UDP' }, { port: DNS_PORT, protocol: 'TCP' }] },
       ],
     },
   };

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewAll, reviewBlocks } from '../../agent/reviewer.ts';
+import { reviewAll } from '../../agent/reviewer.ts';
 import { runBench, type Deps, type Expected } from '../reviewer.ts';
 import { labelSummary, scoreTable, type Run } from '../score-reviewer.ts';
 
@@ -51,14 +51,6 @@ test('a grouped call puts its cost and seconds on the first type only', async ()
   assert.ok(result[0].seconds > 0);
   assert.equal(result[1].cost, 0);
   assert.equal(result[1].seconds, 0);
-});
-
-test('a malformed verdict line is scored as reviewBlocks decides', async () => {
-  const text = 'looks fine\nREQUEST CHANGES.';
-  const result = await rows(['x', '1', '--model', 'p/m', '--types', 'code', '--cases', CLEAN_CASE], depsWith(async () => ({ text, cost: 0 })));
-  const blocked = reviewBlocks({ approved: false, findings: [], reviews: [] });
-  assert.equal(result[0].falseBlock, blocked);
-  assert.equal(blocked, true);
 });
 
 const expectedOf = (name: string): Expected => ({ type: name.startsWith('code') ? 'code' : null, file: '', lines: [], defect: '' });

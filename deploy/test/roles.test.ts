@@ -83,6 +83,26 @@ test('an unknown review.merge is rejected naming the value', () => {
   assert.throws(() => agentSpecs({ ...config, review: { merge: 'foo' } }, addresses), /foo/);
 });
 
+test('no role env has duplicate names, and a provider key shared by the orchestrator and advisor appears once', () => {
+  const shared = { ...config, providerKeys: { anthropic: 'ANTHROPIC_OAUTH_TOKEN' } };
+  const all = agentSpecs({ ...shared, roles: { ...shared.roles, designer: { model } } }, addresses);
+  for (const spec of all) {
+    const names = spec.env.map((entry) => entry.name);
+    assert.deepEqual(names, [...new Set(names)], spec.role);
+  }
+  assert.equal(envOf(shared, 'orchestrator').filter((entry) => entry.name === 'ANTHROPIC_OAUTH_TOKEN').length, 1);
+});
+
+test('replicas on a role other than coder is refused naming the role', () => {
+  assert.throws(() => agentSpecs({ ...config, roles: { ...config.roles, judge: { model, replicas: 3 } } }, addresses), /roles\.judge\.replicas is not supported; only roles\.coder\.replicas is/);
+  assert.throws(() => agentSpecs({ ...config, roles: { ...config.roles, designer: { model, replicas: 2 } } }, addresses), /roles\.designer\.replicas/);
+});
+
+test('roles.coder.replicas is honored', () => {
+  const coder = agentSpecs({ ...config, roles: { ...config.roles, coder: { model, replicas: 3 } } }, addresses).find((spec) => spec.role === 'coder');
+  assert.equal(coder?.replicas, 3);
+});
+
 test('a factory without roles.designer has no designer role', () => {
   assert.ok(!specs.some((spec) => spec.role === 'designer'));
 });

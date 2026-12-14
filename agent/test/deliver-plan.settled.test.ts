@@ -8,7 +8,7 @@ test('every planned feature settles once: delivered, failed, or blocked by a fai
   const settled: string[] = [];
   await deliverPlan({
     designRequested: () => false,
-    chunks: (async function* () { yield plan; })(),
+    reply: Promise.resolve(plan),
     deliver: async (feature): Promise<FeatureResult> => feature === 'alpha'
       ? { text: 'Delivered alpha', isError: false, delivered: true, integrated: true }
       : { text: `Not delivered: ${feature}`, isError: false, delivered: false, integrated: false },

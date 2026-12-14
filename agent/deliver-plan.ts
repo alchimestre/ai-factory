@@ -1,15 +1,15 @@
-import { briefFor } from './brief.ts';
-import { DESIGNER_TIMEOUT_MS } from './designer-timeout.ts';
-import { completeSections, dependenciesOf, parsePlan, planDesign, planSection, planSkeleton } from './plan.ts';
+import { briefFor, usesDesign } from './brief.ts';
+import { DESIGNER_TIMEOUT_MS } from './designer.ts';
+import { completeSections, dependenciesOf, parseOutline, parsePlan, planDesign, planSection, planSkeleton } from './plan.ts';
 
 // The outcome of delivering and integrating one feature, as `deliver_feature` words it.
 export type FeatureResult = { text: string; isError: boolean; delivered: boolean; integrated: boolean; branch?: string; sha?: string };
 export type PlanDeps = {
-  // The planner's reply, as it arrives.
-  chunks: AsyncIterable<string>;
+  // The planner's whole reply.
+  reply: Promise<string>;
   deliver: (feature: string, brief: string) => Promise<FeatureResult>;
-  // Keeps the plan so `deliver_feature` can deliver one feature again; `ended` is false when the reply broke off.
-  store: (plan: string, ended: boolean) => Promise<void>;
+  // Keeps the plan so `deliver_feature` can deliver one feature again.
+  store: (plan: string) => Promise<void>;
   // The final integration check over the delivered features; without it none runs.
   integrate?: (features: { feature: string; branch: string; sha: string }[]) => Promise<string>;
   // Registers where the planner's published sections go; returns the call that stops them. Without it nothing is published.
@@ -25,28 +25,6 @@ export type PlanDeps = {
   settled?: (feature: string, result: FeatureResult) => void;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
-const DESIGN_LINE = /^\s*(?:- )?Design system: yes\s*$/m;
-
-const OUTLINE_LINE = /^\s*[-*]\s+`?([a-z0-9-]+)`?\s+(?:—|–|--?)\s*depends on\s*:\s*(.*)$/i;
-
-// One outline line `- <name> — Depends on: <names | none>` as a feature, or null when it does not read that way.
-export function parseOutlineLine(line: string): { name: string; dependsOn: string[] } | null {
-  const match = OUTLINE_LINE.exec(line);
-  if (!match) return null;
-  const dependsOn = match[2].split(',').map((part) => part.replace(/[`*_\s]/g, '')).filter((part) => part !== '' && part.toLowerCase() !== 'none');
-  return { name: match[1], dependsOn };
-}
-
-// The features of a planner's outline, in order, from lines `- <name> — Depends on: <names | none>`; any other line is skipped.
-export function parseOutline(text: string): { name: string; dependsOn: string[] }[] {
-  const found = new Map<string, string[]>();
-  for (const line of text.split(/\r?\n/)) {
-    const parsed = parseOutlineLine(line);
-    if (!parsed || found.has(parsed.name)) continue;
-    found.set(parsed.name, parsed.dependsOn);
-  }
-  return [...found].map(([name, dependsOn]) => ({ name, dependsOn }));
-}
 type Slot = { promise: Promise<Verdict>; settle: (verdict: Verdict) => void };
 
 function notStarted(blocker: string | undefined): FeatureResult {
@@ -55,6 +33,7 @@ function notStarted(blocker: string | undefined): FeatureResult {
 }
 
 export async function deliverPlan(io: PlanDeps): Promise<string> {
+  // The reply, once it has arrived.
   let text = '';
   let ended = false;
   // Published sections by lower-case heading; the first publication of a heading is kept.
@@ -104,23 +83,22 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   };
 
   // The plan so far: the published sections, then the reply's complete sections that were not published. Without
-  // publications it is the reply itself. Whether its last section may still grow follows from `ended` only then.
-  const assemble = (reached: boolean): string => {
+  // publications it is the reply itself.
+  const assemble = (): string => {
     if (!published.size) return text;
     const own = [...published].map(([heading, body]) => `## ${heading}\n${body}`);
-    const rest = completeSections(text, reached).filter(([name]) => !published.has(name.toLowerCase())).map(([name, body]) => `## ${name}\n${body}`);
+    const rest = completeSections(text).filter(([name]) => !published.has(name.toLowerCase())).map(([name, body]) => `## ${name}\n${body}`);
     return [...own, ...rest].join('\n\n');
   };
-  const growing = () => !published.size && !ended;
   let designArrived = () => {};
   const designPublished = new Promise<void>((resolve) => (designArrived = resolve));
 
   // Starts every feature whose brief is complete and not yet started.
   const launch = () => {
-    const plan = assemble(ended);
-    const briefs = parsePlan(plan, !growing());
-    const skeleton = planSkeleton(plan, !growing());
-    const design = planDesign(plan, !growing());
+    const plan = assemble();
+    const briefs = parsePlan(plan);
+    const skeleton = planSkeleton(plan);
+    const design = planDesign(plan);
     for (const [feature, raw] of briefs) {
       if (started.has(feature)) continue;
       const stored = briefFor(briefs, feature, skeleton, design);
@@ -187,22 +165,20 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     launch();
   });
   try {
-    for await (const chunk of io.chunks) {
-      text += chunk;
-      launch();
-    }
+    text = await io.reply;
+    launch();
   } catch (error) {
     unsubscribe?.();
     await Promise.all(briefRequests);
     settleRest();
-    if (started.size) await (published.size ? io.store(assemble(false), true) : io.store(text, false));
+    if (started.size) await io.store(assemble());
     await Promise.all(runs);
     throw error;
   }
   await Promise.all(briefRequests);
   // Kept until the briefs are in, and the design system they rely on, so a design the designer answers late still counts.
-  const waitingPlan = assemble(true);
-  if (io.designRequested() && planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some((brief) => DESIGN_LINE.test(brief))) {
+  const waitingPlan = assemble();
+  if (io.designRequested() && planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some(usesDesign)) {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([designPublished, new Promise<void>((resolve) => (timer = setTimeout(resolve, io.designWaitMs ?? DESIGNER_TIMEOUT_MS)))]);
     clearTimeout(timer);
@@ -211,8 +187,8 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   ended = true;
   launch();
   settleRest();
-  const plan = assemble(true);
-  await io.store(plan, true);
+  const plan = assemble();
+  await io.store(plan);
   await Promise.all(runs);
 
   const order = [...new Set([...outlineNames, ...parsePlan(plan).keys()])];
@@ -221,14 +197,11 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     if (result) return `${feature}: ${result.text}`;
     return `${feature}: not started: a dependency was not delivered.`;
   });
-  const delivered = order.flatMap((feature) => {
-    const result = results.get(feature);
-    return result?.delivered && result.branch && result.sha ? [`${feature}: ${result.branch} ${result.sha}`] : [];
-  });
   const deliveredFeatures = order.flatMap((feature) => {
     const result = results.get(feature);
     return result?.delivered && result.branch && result.sha ? [{ feature, branch: result.branch, sha: result.sha }] : [];
   });
+  const delivered = deliveredFeatures.map(({ feature, branch, sha }) => `${feature}: ${branch} ${sha}`);
   let finalIntegration = 'none';
   if (io.integrate && deliveredFeatures.length) {
     try {

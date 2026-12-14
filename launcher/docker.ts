@@ -7,36 +7,29 @@ import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  callerName, createServer, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
+  callerName, createServer, HTTP_ACCEPTED, HTTP_BAD_REQUEST, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, dockerLimits, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, validateTag,
+  AGENT_PORT, APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, startError,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
+import { type Exit, LABEL_KEY } from '../deploy/destroy.ts';
 import { createTail } from './tail.ts';
 import {
-  browserCommand, browserEnv, BUDGET_EXIT_CODE, DEFAULT_BROWSER_IMAGE, INSPECTION_DEADLINE_MS, INSTALL_DEADLINE_MS, InspectionTimeout, MAX_OUTPUT_BYTES, OutputTooLarge, parseInspections, parsePaths,
+  browserCommand, browserEnv, BUDGET_EXIT_CODE, DEFAULT_BROWSER_IMAGE, INSPECTION_DEADLINE_MS, InspectionError, InspectionTimeout, inspectionStatus, MAX_OUTPUT_BYTES, OutputTooLarge, parseInspections, parsePaths, TOTAL_DEADLINE_MS,
 } from './inspection.ts';
 
-const CONTROL_PORT = 8443;
-const DEFAULT_TTL_SECONDS = 7_200;
-const MS_PER_SECOND = 1_000;
+const CONTROL_PORT = AGENT_PORT;
 const READY_POLL_MS = 1_000;
 const PROBE_TIMEOUT_MS = 2_000;
-const HTTP_CREATED = 201;
-const HTTP_ACCEPTED = 202;
-const HTTP_METHOD_NOT_ALLOWED = 405;
-const HTTP_INTERNAL_ERROR = 500;
 const RETRY_TEARDOWN_MS = 30_000;
-const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const WORK_DIR = '/work';
 const CACHE_DIR = '/npm-cache';
 const LOOPBACK = '127.0.0.1';
 export const PIDS_LIMIT = 512;
 
 type LocalSandbox = Sandbox & { failureLog?: string; port?: number; teardown?: Promise<void> };
-type Exit = { code: number; output: string };
-export const DEFAULT_DOCKER_TIMEOUT_MS = 60_000;
+const DEFAULT_DOCKER_TIMEOUT_MS = 60_000;
 type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable; timeoutMs?: number };
 type Archive = { stdout: Readable | null; exit: Promise<Exit> };
 // The side effects: the docker command runner and the git archive of a commit. Functions take them as a parameter, defaulting to the real ones; tests pass fakes.
@@ -47,7 +40,7 @@ const factory = required('FACTORY_NAME');
 const config = {
   orchestrator: required('ORCHESTRATOR'),
   observers: new Set(required('OBSERVERS').split(',')),
-  label: `factory.local=${factory}`,
+  label: `${LABEL_KEY}=${factory}`,
   codeRepo: required('CODE_REPO_DIR'),
   ttlSeconds: Number(process.env.TTL_SECONDS ?? DEFAULT_TTL_SECONDS),
   fetchImage: required('FETCH_IMAGE'),
@@ -64,7 +57,7 @@ const cacheVolume = `${factory}-npm-cache`;
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
 
-export const testing = { sandboxes, start, destroy, runDocker, inspect, runBrowser, browserArgs, sandboxArgs };
+export const testing = { sandboxes, start, destroy, runDocker, inspect: inspectReply, runBrowser, browserArgs, sandboxArgs };
 if (import.meta.main) {
   await removeLeftovers();
   const server = createServer((request, response) => handle(request, response));
@@ -84,7 +77,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   }
   const sandbox = id ? sandboxes.get(id) : undefined;
   if (request.method === 'POST' && id && action === 'inspections') {
-    const [status, body] = await inspect(sandbox, await readJson<{ paths?: unknown }>(request));
+    const [status, body] = await inspectReply(sandbox, await readJson<{ paths?: unknown }>(request));
     return reply(response, status, body);
   }
   if (id && !sandbox) return reply(response, HTTP_NOT_FOUND, { error: `no sandbox ${id}` });
@@ -100,31 +93,37 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   reply(response, HTTP_METHOD_NOT_ALLOWED, { error: 'method not allowed' });
 }
 
-// Runs `docker` with its whole standard output, killing it after timeoutMs. A rejection is a timeout or a docker that did not start.
 type BrowserExit = Exit & { stderr?: string };
 type BrowserRunner = (args: string[], timeoutMs: number) => Promise<BrowserExit>;
-const HTTP_GATEWAY_TIMEOUT = 504;
-const HTTP_BAD_GATEWAY = 502;
+
+// The inspection's answer as a status and body: an InspectionError carries its status, any other failure is a 500.
+async function inspectReply(sandbox: LocalSandbox | undefined, body: { paths?: unknown }, run: BrowserRunner = runBrowser, image = config.browserImage): Promise<[number, object]> {
+  try {
+    return [HTTP_OK, await inspect(sandbox, body, run, image)];
+  } catch (error) {
+    return [error instanceof InspectionError ? error.status : HTTP_INTERNAL_ERROR, { error: (error as Error).message }];
+  }
+}
 
 // The browser joins the app container's network and opens the app at its own loopback; its container is removed whatever happens.
-async function inspect(sandbox: LocalSandbox | undefined, body: { paths?: unknown }, run: BrowserRunner = runBrowser, image = config.browserImage): Promise<[number, object]> {
-  if (!sandbox) return [HTTP_NOT_FOUND, { error: 'no such sandbox' }];
+async function inspect(sandbox: LocalSandbox | undefined, body: { paths?: unknown }, run: BrowserRunner, image: string): Promise<object> {
+  if (!sandbox) throw new InspectionError(HTTP_NOT_FOUND, 'no such sandbox');
   const paths = parsePaths(body);
-  if (typeof paths === 'string') return [HTTP_BAD_REQUEST, { error: paths }];
-  if (sandbox.run !== 'ready') return [HTTP_NOT_SERVING, { error: notServingMessage(sandbox.id) }];
+  if (typeof paths === 'string') throw new InspectionError(HTTP_BAD_REQUEST, paths);
+  if (sandbox.run !== 'ready') throw new InspectionError(HTTP_NOT_SERVING, notServingMessage(sandbox.id));
   const name = `${containerOf(sandbox)}-inspect-${randomUUID().slice(0, 8)}`;
   const env = Object.entries(browserEnv(`http://127.0.0.1:${APP_PORT}`, paths)).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
   const args = browserArgs(name, `container:${containerOf(sandbox)}-run`, env, image);
   try {
     // The install runs first, outside the inspection budget; the script's own 60 s timer starts after it.
-    const exit = await run(args, INSTALL_DEADLINE_MS + INSPECTION_DEADLINE_MS);
-    if (exit.code === BUDGET_EXIT_CODE) return [HTTP_GATEWAY_TIMEOUT, { error: `the inspection took longer than ${INSPECTION_DEADLINE_MS / MS_PER_SECOND} s` }];
-    if (exit.code !== 0) return [HTTP_INTERNAL_ERROR, { error: `the browser failed: ${tail(exit.stderr ?? exit.output)}` }];
-    return [HTTP_OK, parseInspections(exit.output)];
+    const exit = await run(args, TOTAL_DEADLINE_MS);
+    if (exit.code === BUDGET_EXIT_CODE) throw new InspectionTimeout(`the inspection took longer than ${INSPECTION_DEADLINE_MS / MS_PER_SECOND} s`);
+    if (exit.code !== 0) throw new Error(`the browser failed: ${tail(exit.stderr ?? exit.output)}`);
+    return parseInspections(exit.output);
   } catch (error) {
-    if (error instanceof InspectionTimeout) return [HTTP_GATEWAY_TIMEOUT, { error: error.message }];
-    if (error instanceof OutputTooLarge) return [HTTP_BAD_GATEWAY, { error: error.message }];
-    return [HTTP_INTERNAL_ERROR, { error: (error as Error).message }];
+    const status = inspectionStatus(error);
+    if (status) throw new InspectionError(status, (error as Error).message);
+    throw error;
   } finally {
     await run(['rm', '--force', name], DEFAULT_DOCKER_TIMEOUT_MS).catch((error: Error) => log('browser removal failed', { name, error: error.message }));
   }
@@ -135,6 +134,7 @@ export function browserArgs(name: string, network: string, env: string[], image:
   return ['run', ...sandboxArgs(name), '-e', 'HOME=/tmp', '--network', network, '--shm-size', '1g', ...env, image, 'sh', '-c', browserCommand(image)];
 }
 
+// Runs `docker` with its whole standard output, killing it after timeoutMs. A rejection is a timeout or a docker that did not start.
 function runBrowser(args: string[], timeoutMs: number, spawnFn: typeof spawn = spawn): Promise<BrowserExit> {
   const child = spawnFn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const stdout: Buffer[] = [];
@@ -161,20 +161,13 @@ function runBrowser(args: string[], timeoutMs: number, spawnFn: typeof spawn = s
 }
 
 function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps, tag?: string): [number, object] {
-  if (!sha || !SHA_PATTERN.test(sha)) return [HTTP_BAD_REQUEST, { error: 'sha must be a full 40-character commit id' }];
-  if (!observer || !config.observers.has(observer)) return [HTTP_BAD_REQUEST, { error: `observer ${observer} is not allowed` }];
-  if (tag !== undefined) {
-    try {
-      validateTag(tag);
-    } catch (error) {
-      return [HTTP_BAD_REQUEST, { error: (error as Error).message }];
-    }
-  }
-  const id = sandboxId(sha, observer, tag);
+  const refused = startError({ sha, observer, tag }, config.observers);
+  if (refused) return [HTTP_BAD_REQUEST, { error: refused }];
+  const id = sandboxId(sha as string, observer as string, tag);
   const existing = sandboxes.get(id);
   if (existing) return [HTTP_CREATED, describe(existing)];
   const ttlMs = config.ttlSeconds * MS_PER_SECOND;
-  const sandbox: LocalSandbox = { id, sha, observer, expiresAt: Date.now() + ttlMs };
+  const sandbox: LocalSandbox = { id, sha: sha as string, observer: observer as string, expiresAt: Date.now() + ttlMs };
   sandboxes.set(id, sandbox);
   armExpiry(sandbox, ttlMs, deps);
   log('sandbox requested', { id, sha, observer });
@@ -226,8 +219,6 @@ async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'fetch', fetched)) return;
   sandbox.build = 'running';
   const container = `${containerOf(sandbox)}-build`;
-  const cached = await ensureCache(deps);
-  if ((await cancelled(sandbox, deps)) || !record(sandbox, 'build', cached)) return;
   // nocopy: Docker would otherwise copy the image's /work into an empty volume and hand its root back to root.
   const build = ['run', '--rm', ...sandboxArgs(container), ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:nocopy`, settings.buildImage, 'sh', '-c', buildScript(settings)];
   const built = await deps.docker(build, { deadlineSeconds: config.buildDeadlineSeconds, container });

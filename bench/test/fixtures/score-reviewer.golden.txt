@@ -1,0 +1,9 @@
+| Type | Model | Runs | Recall | False-block rate | Errors | Total s | Total cost $ |
+|---|---|---|---|---|---|---|---|
+| code | p/m | 2 | 100% | 100% | 0 | 5.5 | 0.750 |
+
+L: errors: 0, seconds: 5.5, cost: $0.750
+
+| Model | Judge model | Runs | Recall | Clean-block rate | Median s | Mean cost $ |
+|---|---|---|---|---|---|---|
+| p/m | q/j | 2 | 100% | 100% | 5.0 | 2.000 |

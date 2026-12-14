@@ -2,7 +2,8 @@
 // Delivers each case's fixed brief through the coder, sandbox and judge, and prints one JSON line per run.
 // Runs go to the coder pods in CODER_URLS in parallel, one run per pod at a time, so each run's usage is its pod's.
 import { readFileSync } from 'node:fs';
-import { type Coder, CoderPool, codersOf, Factory, type Peers } from '../agent/orchestrator.ts';
+import { type Coder, CoderPool, codersOf } from '../agent/coder-pool.ts';
+import { Factory, type Peers } from '../agent/orchestrator.ts';
 import { required } from '../agent/service.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
@@ -28,6 +29,7 @@ async function runCase(coder: Coder, caseName: string, rep: number) {
     launcherUrl: required('LAUNCHER_URL'),
     codeRepo: required('CODE_REPO_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
+    reviewMerge: 'advisory',
   };
   const brief = readFileSync(new URL(`${caseName}/brief.md`, CASE_DIR), 'utf8');
   const feature = `${caseName}-${stamp}-${rep}`;

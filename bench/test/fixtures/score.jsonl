@@ -1,0 +1,8 @@
+{"label":"A","delivered":true,"rounds":1,"seconds":10,"usage":{"output":100,"cost":0.1}}
+{"label":"A","delivered":true,"rounds":2,"seconds":30,"usage":{"output":200,"cost":0.2}}
+
+{"label":"A","delivered":false,"rounds":3,"seconds":20,"usage":{"output":300,"cost":0.3}}
+{"label":"A","factoryError":true,"delivered":false,"rounds":0,"seconds":5,"usage":{"output":0,"cost":0}}
+{"label":"B","factoryError":true,"delivered":false,"rounds":0,"seconds":5,"usage":{"output":0,"cost":0}}
+{"label":"C","delivered":true,"rounds":1,"seconds":10,"usage":{"output":100,"cost":0.1}}
+{"label":"C","delivered":true,"rounds":3,"seconds":30,"usage":{"output":300,"cost":0.3}}

@@ -2,8 +2,8 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const OVERRIDE_KEYS = ['buildImage', 'buildCommand', 'runCommand'] as const;
-export type ProjectSandbox = { buildImage?: string; buildCommand?: string; runCommand?: string };
+const OVERRIDE_KEYS = ['buildImage', 'buildCommand', 'runCommand'] as const;
+type ProjectSandbox = { buildImage?: string; buildCommand?: string; runCommand?: string };
 
 // `label` names the file in errors; it must contain "sandbox.json".
 export function parseProjectSandbox(text: string, label = 'sandbox.json'): ProjectSandbox {

@@ -1,11 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { BadRequest, callerName, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, readJson, reply } from './service.ts';
+import { BadRequest, HTTP_NOT_FOUND, HTTP_OK, readJson, reply, requireCaller } from './service.ts';
 
-const HTTP_UNAUTHORIZED = 401;
 const OPERATOR = /^operator-\d+$/;
 const MAX_OPEN_QUESTIONS = 50;
-const MAX_NOTE_CHARS = 2000;
+export const MAX_NOTE_CHARS = 2000;
 const MAX_ANSWER_BODY_BYTES = 64 * 1024;
 const DEFAULT_HUMAN_TIMEOUT_SECONDS = 0;
 // The largest delay setTimeout honours; a larger one fires at once.
@@ -59,15 +58,7 @@ export async function questionsRoute(request: IncomingMessage, response: ServerR
   if (!match) return false;
   const id = match[1];
   if (request.method !== (id === undefined ? 'GET' : 'POST')) return false;
-  const caller = callerName(request);
-  if (caller === undefined) {
-    reply(response, HTTP_UNAUTHORIZED, { error: 'caller not authenticated' });
-    return true;
-  }
-  if (!OPERATOR.test(caller)) {
-    reply(response, HTTP_FORBIDDEN, { error: `caller ${caller} refused` });
-    return true;
-  }
+  if (requireCaller(request, response, OPERATOR) === undefined) return true;
   if (id === undefined) {
     // The wait restarts once, the first time a person sees the question.
     for (const entry of open.values()) {

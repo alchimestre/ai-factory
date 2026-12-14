@@ -24,7 +24,7 @@ export type Extension = {
   manifests: string[];
   tools: Record<string, string>;
 };
-export type Namespaces = { agents: string; sandboxes: string };
+type Namespaces = { agents: string; sandboxes: string };
 
 const EXTENSION_NAME = /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/;
 const REQUIRED_SANDBOX_KEYS = ['fetchImage', 'buildImage', 'buildCommand', 'runCommand', 'ttlSeconds'] as const;
