@@ -10,6 +10,7 @@ RUN apk add --no-cache git \
  && rm "$archive" "gitleaks_${GITLEAKS_VERSION}_checksums.txt"
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY patches patches
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY agent/*.ts agent/gitleaks.toml agent/
 COPY launcher/*.ts launcher/

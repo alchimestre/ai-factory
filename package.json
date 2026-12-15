@@ -6,6 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "postinstall": "patch-package",
     "prepare": "git config core.hooksPath .githooks || true",
     "check": "tsc",
     "test": "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node --test launcher/ agent/ deploy/ viewer/ bench/"
@@ -26,6 +27,7 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@leocavalcante/pi-a2a": "0.5.1",
+    "patch-package": "8.0.1",
     "typebox": "1.4.9",
     "undici": "8.14.1"
   },

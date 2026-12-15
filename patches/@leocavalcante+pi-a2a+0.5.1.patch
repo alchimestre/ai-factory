@@ -1,0 +1,13 @@
+diff --git a/node_modules/@leocavalcante/pi-a2a/dist/durable.js b/node_modules/@leocavalcante/pi-a2a/dist/durable.js
+index 80a93b6..225e5e0 100644
+--- a/node_modules/@leocavalcante/pi-a2a/dist/durable.js
++++ b/node_modules/@leocavalcante/pi-a2a/dist/durable.js
+@@ -624,7 +624,7 @@ export class DurableA2A {
+                     : [{ type: "text", text: provenance }, ...original]
+                 : original;
+             this.options.validateInput?.(structuredClone(content));
+-            const submissionId = await conversation.submit(tx, {
++            const submissionId = await conversation.admit(tx, {
+                 type: "input",
+                 content,
+                 requestId: `pi-a2a:${key}`,
