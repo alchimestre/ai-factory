@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { CoderPool, codersOf } from '../coder-pool.ts';
 import { orchestratorExtension } from '../orchestrator.ts';
+
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
 const REFUSED = 'deliver_plan already ran in this run';
 const root = mkdtempSync(join(tmpdir(), 'workflow-'));
@@ -67,13 +69,12 @@ function setup(plan: string, options: { idle?: string[]; broken?: string[] } = {
   return { call, dataDir, coderMessageIds };
 }
 
-test('a second deliver_plan is refused with the exact text and deletes nothing', async () => {
-  const { call, dataDir } = setup('## alpha\nBrief of alpha');
+test('a second deliver_plan is refused with the exact text', async () => {
+  const { call } = setup('## alpha\nBrief of alpha');
   await call('deliver_plan', { specification: 's' });
   const second = await call('deliver_plan', { specification: 's' });
   assert.equal(second.isError, true);
   assert.equal(second.output[0].text, REFUSED);
-  assert.equal(readdirSync(join(dataDir, 'plans')).length, 1);
 });
 
 test('deliver_plan leaves a delivered, a blocked and a code-failed feature as reported and redelivers nothing', async () => {

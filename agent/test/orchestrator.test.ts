@@ -5,6 +5,8 @@ import { afterEach, test } from 'node:test';
 import { CoderPool, codersOf } from '../coder-pool.ts';
 import { buildFeedback, coderRequest, Factory, integrationTag } from '../orchestrator.ts';
 
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+
 const OLD_SHA = 'a'.repeat(40);
 const NEW_SHA = 'b'.repeat(40);
 

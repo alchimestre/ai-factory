@@ -77,7 +77,6 @@ export async function runFinalIntegration(features: Delivered[], deps: FinalDeps
 // `ask` is the call to the planner and the coders; a parameter so tests can replace it. `skillModel` reuses the advisor's model: unset, the lesson loop is off.
 export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs = REVIEW_WAIT_MS, ask: typeof askAgent = askAgent, dataDir: string = DATA_DIR, models?: Models, skillModel?: ModelSpec) {
   // The planner's reply of each run, kept so a restarted process can still deliver the plan's briefs.
-  const planFile = (run: string) => join(dataDir, 'plans', `${encodeURIComponent(run)}.md`);
   // Lessons distilled from past rounds, shared by every coder replica and the planner through the orchestrator; loaded once, lazily.
   const skillsPath = join(dataDir, 'skills.json');
   let skillsLoaded: Promise<SkillSet> | undefined;
@@ -106,7 +105,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     if (!mine) reviews.set(run, (mine = new Map()));
     return mine;
   };
-  const plans = { briefs, skeletons, designs, file: planFile };
+  const plans = { briefs, skeletons, designs };
   // The latest result of every feature of each run and the order the features were delivered in.
   const results = new Map<string, Map<string, FeatureResult>>();
   const deliveryOrder = new Map<string, string[]>();
@@ -168,7 +167,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             return Promise.race([published, reply]).finally(() => waitingPlans.delete(id));
           },
           deliver: (feature, brief) => deliverOne(run, taskId, feature, brief),
-          store: (plan, skeleton) => storePlan(plans, run, plan, skeleton),
+          store: async (plan, skeleton) => storePlan(plans, run, plan, skeleton),
           integrate: (features) => runFinalIntegration(features, { factory: new Factory(peers, `${taskId}-integration`, report), reviews: reviewsOf(run), reviewWaitMs }),
           settled: (feature, result) => {
             reportSettled(run, feature, result);

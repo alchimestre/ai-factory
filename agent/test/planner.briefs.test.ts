@@ -138,3 +138,27 @@ test('with a plan id, finish_plan publishes Assumptions and Too large as two sec
     ['run-7', 'Too large', '- big: two subsystems'],
   ]);
 });
+
+test('a finish_plan the orchestrator refuses returns the refusal and leaves the turn open, so the planner can publish the Outline and finish', async () => {
+  const outlined = new Set<string>();
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const { planId, heading } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (heading === 'Outline') outlined.add(planId);
+      if (heading !== 'Outline' && !outlined.has(planId)) return void response.writeHead(400).end('publish the Outline first');
+      response.writeHead(204).end();
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const tools = toolsOf(conversation('Build it\n\nPlan id: run-9'), `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const refused = await tools.finish_plan.execute({ assumptions: [], tooLarge: [] }, api, {});
+  assert.equal(refused.isError, true);
+  assert.match(text(refused), /publish the Outline first/);
+  assert.equal(refused.control, undefined);
+  assert.equal((await tools.publish_brief.execute({ heading: 'Outline', text: '- greet — Depends on: none' }, api, {})).isError, false);
+  const finished = await tools.finish_plan.execute({ assumptions: [], tooLarge: [] }, api, {});
+  assert.deepEqual(finished.control, { terminate: true });
+});

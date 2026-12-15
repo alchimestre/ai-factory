@@ -4,6 +4,8 @@ import { CoderPool, codersOf } from '../coder-pool.ts';
 import { Factory } from '../orchestrator.ts';
 import type { PersonAnswer } from '../questions.ts';
 
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+
 const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: '', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };
 const UNSURE = { verdict: 'unsure', passed: 2, failed: [], unsure: ['the button shows'] };

@@ -22,7 +22,7 @@ async function workingCopy() {
   await runGit('pod', work, ['push', 'origin', 'HEAD']);
   writeFileSync(join(work, 'b.txt'), 'b');
   const git = (args: string[]) => runGit('pod', work, args);
-  return { remote, git };
+  return { remote, git, work };
 }
 
 test('a push with a message commits pending changes, pushes them and ends the run', async () => {
@@ -106,4 +106,20 @@ test('pushFacts counts every commit of a branch the remote does not have yet', a
   const { git } = await workingCopy();
   await git(['checkout', '-b', 'agents/pod/feature']);
   assert.match(await pushFacts(git), /branch agents\/pod\/feature; [1-9]\d* commit\(s\) not on the remote.*do not git_merge/);
+});
+
+test('pushFacts reports a merge in progress as not mergeable, whatever else is settled', async () => {
+  const { git, work } = await workingCopy();
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'feat: add b']);
+  await git(['push', 'origin', 'HEAD']);
+  await git(['checkout', '-b', 'other', 'HEAD~1']);
+  writeFileSync(join(work, 'b.txt'), 'other');
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'feat: other b']);
+  await git(['push', 'origin', 'HEAD']);
+  await git(['merge', 'main']).catch(() => undefined);
+  await git(['checkout', '--ours', 'b.txt']);
+  await git(['add', '--all']);
+  assert.match(await pushFacts(git), /merge in progress: yes; not everything is pushed: do not git_merge it yet\./);
 });

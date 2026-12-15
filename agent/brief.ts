@@ -1,23 +1,15 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { parsePlan, planDesign } from './plan.ts';
 import type { SkeletonFile } from './skeleton.ts';
 
-// Where a run's plan lives: the briefs and skeleton files in memory, keyed by run, and the plan file of a run.
-export type PlanStore = { briefs: Map<string, Map<string, string>>; skeletons: Map<string, SkeletonFile[]>; designs?: Map<string, string>; file: (run: string) => string };
+// Where a run's plan lives, in memory, keyed by run.
+export type PlanStore = { briefs: Map<string, Map<string, string>>; skeletons: Map<string, SkeletonFile[]>; designs?: Map<string, string> };
 
-// Beside the plan file, so a restarted process can still tell its briefs which shared files exist.
-export const skeletonFile = (store: Pick<PlanStore, 'file'>, run: string) => `${store.file(run)}.skeleton.json`;
-
-// Saves a run's plan, with the skeleton files published for it, to memory and to its plan file.
-export async function storePlan(store: PlanStore, run: string, text: string, skeleton: SkeletonFile[] = []): Promise<void> {
+// Keeps a run's plan, with the skeleton files published for it.
+export function storePlan(store: PlanStore, run: string, text: string, skeleton: SkeletonFile[] = []): void {
   store.briefs.set(run, parsePlan(text));
   if (skeleton.length) store.skeletons.set(run, skeleton);
   const design = planDesign(text);
   if (design !== undefined) store.designs?.set(run, design);
-  await mkdir(dirname(store.file(run)), { recursive: true });
-  await writeFile(store.file(run), text);
-  if (skeleton.length) await writeFile(skeletonFile(store, run), JSON.stringify(skeleton));
 }
 
 export const REVIEW_NAMES = ['code', 'ux', 'ui', 'safety'] as const;

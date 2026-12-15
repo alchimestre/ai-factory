@@ -172,7 +172,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       }
       const assumptionsResult = await publishSection(planId, 'Assumptions', assumptionsText);
       const result = assumptionsResult.isError || !tooLarge.length ? assumptionsResult : await publishSection(planId, 'Too large', tooLargeText);
-      return { ...result, control: { terminate: true as const } };
+      return result.isError ? result : { ...result, control: { terminate: true as const } };
     },
   });
   if (!designer) return defineExtension({ name: 'planner', tools: [publish, publishSkeleton, writeBrief, finishPlan] });

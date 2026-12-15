@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { CoderPool } from '../coder-pool.ts';
 import { Factory } from '../orchestrator.ts';
 
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+
 const SHA = 'c'.repeat(40);
 const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: 'http://launcher', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };

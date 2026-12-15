@@ -8,12 +8,13 @@
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "check": "tsc",
-    "test": "node --test launcher/ agent/ deploy/ viewer/ bench/"
+    "test": "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node --test launcher/ agent/ deploy/ viewer/ bench/"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
     "cdk8s": "2.70.132",
     "constructs": "10.8.1",
+    "fast-check": "4.11.0",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
   },
