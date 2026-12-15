@@ -313,6 +313,17 @@ In Orca, `viewer/` is a plugin that adds Factory Viewer to the tab bar's + menu;
 | `node bench/reviewer.ts <label> <reps> --model <provider/model[:thinking]> [--types code,ux,ui,safety] [--cases a,b] [--merge judge] [--judge-model <provider/model[:thinking]>]` | Reviewer model on the cases in `bench/review-cases`: one JSON line per case, rep and type (caught, false block, seconds, cost); with `--merge judge`, which adds the review-judge pass, one line per case and rep after merging as the reviewer service does (blocked, caught, clean block, seconds, cost) |
 | `node bench/score-reviewer.ts <file.jsonl>...` | Recall, false-block rate, median time and mean cost per review type and model |
 
+### Reference timings
+
+`bench/specs/toolbox` (three features, three coders), seconds per specification, median of three interleaved runs on one machine:
+
+| Configuration | Seconds |
+|---|---|
+| `review.merge: advisory` (default) | 54 |
+| `review.merge: judge` | 56 |
+
+Judge mode puts the review on the delivery path: about 4 s per feature of review wait, and a rework when the judge rejects. Where the time goes: plan 11, briefs 10, coder 13, build and judge 3, merge 2–3, final re-judge 4, closing report 4–6. Compare runs only on the same machine; the same commit varied by 10 s between days.
+
 ## Develop
 
 ```sh
