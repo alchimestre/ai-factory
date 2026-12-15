@@ -15,6 +15,7 @@ import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } fro
 import { A2A_CONNECTION, agentOf, DATA_DIR, TLS_DIR } from './service.ts';
 import { grepChecked } from './grep.ts';
 import { tracked } from './telemetry.ts';
+import { commitMessageProblem, pushRefusal } from './push-gate.ts';
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = `${DATA_DIR}/work`;
@@ -262,6 +263,8 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
 }
 
 async function commitAll(git: (args: string[]) => Promise<string>, message: string): Promise<string> {
+  const problem = commitMessageProblem(message);
+  if (problem) throw new Error(problem);
   await git(['add', '--all']);
   await git(['commit', '--message', message]);
   return `Committed ${await git(['rev-parse', '--short', 'HEAD'])}.`;
@@ -274,7 +277,7 @@ export async function pushBranch(git: (args: string[]) => Promise<string>, messa
     const checked = await attempt(async () => {
       const check = await checkDependencies(git);
       added = check.added;
-      return check.refusal ?? '';
+      return check.refusal ?? (await pushRefusal(git, await integrationBranch(git))) ?? '';
     });
     if (checked.isError) return checked;
     const refusal = (checked.output?.[0] as { text: string }).text;

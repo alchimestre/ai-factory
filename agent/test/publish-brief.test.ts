@@ -139,7 +139,7 @@ test('publish_skeleton refuses no files, 11 files, an absolute path, a .. path a
 });
 
 test('the skeleton route hands the files of a waiting plan on and refuses a bad body', async () => {
-  const files = [{ path: 'server.js', content: 'x' }];
+  const files = [{ path: 'server.js', content: 'listen(8080)' }];
   const received: unknown[] = [];
   waitingSkeletons.set('run', (given) => void received.push(given));
   const route = createServer((request, response) => publishSkeleton(request, response));

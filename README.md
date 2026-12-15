@@ -19,6 +19,8 @@ Needs Node.js 24+, Docker, and one key per model provider named in the factory f
    cp .env.example .env
    ```
 
+   `npm test` also needs `gitleaks` on the `PATH` (`brew install gitleaks`); the agent image installs it.
+
 2. Start Docker, then the factory:
 
    ```sh

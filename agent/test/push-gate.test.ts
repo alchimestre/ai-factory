@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { pushBranch, runGit } from '../coder.ts';
+import { skeletonProblem } from '../skeleton.ts';
+
+process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
+const TEST_SCRIPT = 'node --test';
+
+// A working copy on main holding a manifest, a test with one assertion and its code, all pushed.
+async function project() {
+  const root = mkdtempSync(join(tmpdir(), 'gate-'));
+  const remote = join(root, 'remote.git');
+  const work = join(root, 'work');
+  await runGit('pod', root, ['init', '--bare', '--initial-branch=main', remote]);
+  await runGit('pod', root, ['clone', remote, work]);
+  await runGit('pod', work, ['checkout', '-B', 'main']);
+  mkdirSync(join(work, 'test'));
+  writeFileSync(join(work, 'package.json'), JSON.stringify({ scripts: { test: TEST_SCRIPT } }));
+  writeFileSync(join(work, 'a.js'), 'export const a = 1;\n');
+  writeFileSync(join(work, 'test', 'a.test.js'), "import assert from 'node:assert';\nassert.equal(1, 1);\n");
+  const git = (args: string[]) => runGit('pod', work, args);
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'chore: first']);
+  await git(['push', 'origin', 'HEAD']);
+  return { work, remote, git };
+}
+
+async function refusal(change: (work: string) => void, message = 'feat: change') {
+  const { work, remote, git } = await project();
+  change(work);
+  const head = await git(['rev-parse', 'HEAD']);
+  const result = await pushBranch(git, message);
+  assert.equal(result.isError, true);
+  assert.equal(result.control, undefined);
+  assert.equal(await runGit('pod', remote, ['rev-parse', 'main']), head);
+  return (result.output?.[0] as { text: string }).text;
+}
+
+test('a clean change with a new test is pushed', async () => {
+  const { work, git } = await project();
+  writeFileSync(join(work, 'b.js'), 'export const b = 2;\n');
+  writeFileSync(join(work, 'test', 'b.test.js'), "import assert from 'node:assert';\nassert.equal(2, 2);\n");
+  const result = await pushBranch(git, 'feat: add b');
+  assert.notEqual(result.isError, true);
+  assert.deepEqual(result.control, { terminate: true });
+});
+
+test('a deleted test file is refused', async () => {
+  const text = await refusal((work) => rmSync(join(work, 'test', 'a.test.js')));
+  assert.match(text, /test\/a\.test\.js is a deleted test file/);
+});
+
+test('a removed assertion is refused, a replaced one is not', async () => {
+  const text = await refusal((work) => writeFileSync(join(work, 'test', 'a.test.js'), "import assert from 'node:assert';\n"));
+  assert.match(text, /loses 1 assertion/);
+  const { work, git } = await project();
+  writeFileSync(join(work, 'test', 'a.test.js'), "import assert from 'node:assert';\nassert.equal(2, 2);\n");
+  assert.notEqual((await pushBranch(git, 'test: reword')).isError, true);
+});
+
+test('a skipped test, a suppression and a stub are refused', async () => {
+  const text = await refusal((work) => {
+    writeFileSync(join(work, 'test', 'b.test.js'), "test.skip('x', () => {});\n");
+    writeFileSync(join(work, 'a.js'), '// @ts-ignore\nexport const a = 1; // TODO later\n');
+  });
+  assert.match(text, /b\.test\.js:1 skips or narrows a test/);
+  assert.match(text, /a\.js:1 silences a checker/);
+  assert.match(text, /a\.js:2 leaves unfinished work/);
+});
+
+test('a todo route or identifier is not unfinished work', async () => {
+  const { work, git } = await project();
+  writeFileSync(join(work, 'todos.js'), "app.get('/todo', () => todos);\nconst TODO_LIMIT = 5;\n");
+  assert.notEqual((await pushBranch(git, 'feat: todos')).isError, true);
+});
+
+test('a committed secret is refused by rule and location, and its value is never echoed', async () => {
+  const awsKey = `${'AKIA'}${'ABCDEFGHIJKLMNOP'}`;
+  const text = await refusal((work) => {
+    writeFileSync(join(work, 'config.js'), `export const id = '${awsKey}';\n`);
+  });
+  assert.match(text, /config\.js:1 contains a secret \(aws-access-token\)/);
+  assert.doesNotMatch(text, new RegExp(awsKey));
+});
+
+test('a secret in an earlier commit is refused at the final push', async () => {
+  const { work, remote, git } = await project();
+  writeFileSync(join(work, 'config.js'), `export const id = '${'AKIA'}${'ABCDEFGHIJKLMNOP'}';\n`);
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'feat: config']);
+  const result = await pushBranch(git, 'fix: nothing pending');
+  assert.equal(result.isError, true);
+  assert.match((result.output?.[0] as { text: string }).text, /config\.js:1 contains a secret/);
+  assert.notEqual(await runGit('pod', remote, ['rev-parse', 'main']), await git(['rev-parse', 'HEAD']));
+});
+
+test('reading a credential from the environment is not a secret', async () => {
+  const { work, git } = await project();
+  writeFileSync(join(work, 'config.js'), "export const token = process.env.API_TOKEN;\nconst secretName = 'db';\n");
+  assert.notEqual((await pushBranch(git, 'feat: config')).isError, true);
+});
+
+test('a changed or gutted test script is refused', async () => {
+  const text = await refusal((work) => writeFileSync(join(work, 'package.json'), JSON.stringify({ scripts: { test: 'exit 0' } })));
+  assert.match(text, /scripts\.test in package\.json changed/);
+  assert.match(text, /runs no tests/);
+});
+
+test('a removed factory/build is refused', async () => {
+  const { work, git } = await project();
+  mkdirSync(join(work, 'factory'));
+  writeFileSync(join(work, 'factory', 'build'), '#!/bin/sh\nnpm test\n');
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'chore: build script']);
+  await git(['push', 'origin', 'HEAD']);
+  rmSync(join(work, 'factory', 'build'));
+  const result = await pushBranch(git, 'fix: drop build');
+  assert.equal(result.isError, true);
+  assert.match((result.output?.[0] as { text: string }).text, /factory\/build was removed/);
+});
+
+test('a commit message outside the form is refused', async () => {
+  const text = await refusal((work) => writeFileSync(join(work, 'b.js'), 'export const b = 2;\n'), 'added b');
+  assert.match(text, /commit message must be <type>: <what and why>/);
+});
+
+const server = 'require("http").createServer().listen(8080);';
+const manifest = (scripts: object) => JSON.stringify({ scripts });
+
+test('a skeleton with a loader on 8080 and a test script is accepted', () => {
+  const files = [{ path: 'server.js', content: server }, { path: 'package.json', content: manifest({ test: 'node --test' }) }];
+  assert.equal(skeletonProblem(files), undefined);
+});
+
+test('a skeleton that breaks the planner rules is refused', () => {
+  const problem = (path: string, content: string) => skeletonProblem([{ path, content }]);
+  assert.match(problem('server.js', 'listen(3000)') ?? '', /port 8080/);
+  assert.match(problem('package.json', '{') ?? '', /not valid JSON/);
+  assert.match(problem('package.json', manifest({})) ?? '', /scripts\.test/);
+  assert.match(problem('package.json', manifest({ test: 'node --test', start: 'node server.js' })) ?? '', /scripts\.start/);
+});
