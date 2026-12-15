@@ -35,7 +35,8 @@ sandbox:
       esac
     done < "$CHANGED_FILES"
     [ -n "$mutate" ] || exit 0
-    printf '%s' '{"testRunner":"command","commandRunner":{"command":"npm test"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
+    printf '%s' '{"testRunner":"command","commandRunner":{"command":"npm test -- --test-timeout=3000 --test-force-exit"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
+    # A mutant that hangs a test leaves orphans that keep Stryker from ever exiting; the node:test flags in the command above end the run instead; a project on another test runner sets its own
     # --before freezes Stryker's transitive dependencies at that date; move it forward only together with the Stryker version
     npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --mutate "${mutate#,}" /tmp/stryker.config.json
   runCommand: if [ -f server.js ]; then exec node server.js; fi

@@ -48,6 +48,12 @@ test('only the files that differ from the base are mutated, and a failing mutati
   assert.equal(build('true', sandbox({ edits: changedA })).status, 0);
 });
 
+test('the test command Stryker runs ends a hung test instead of leaving it behind', () => {
+  build('true', sandbox({ edits: changedA }));
+  const { commandRunner } = JSON.parse(readFileSync('/tmp/stryker.config.json', 'utf8'));
+  assert.match(commandRunner.command, /--test-timeout=\d+ --test-force-exit/);
+});
+
 test('a new file counts as changed', () => {
   const added = sandbox({ edits: { 'src/new.js': 'export const n = 1;\n' } });
   build('true', added);
