@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
-import { extensionManifests, loadExtension, mergeSandbox, promptsWith, type Extension } from './extensions.ts';
+import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment, type Extension } from './extensions.ts';
 import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
@@ -175,7 +175,6 @@ function launcher(): void {
 }
 
 function launcherEnv(): PodEnv[] {
-  const json = (setting: object | undefined, name: string) => (setting && Object.keys(setting).length ? [value(name, JSON.stringify(setting))] : []);
   return [
     value('ORCHESTRATOR', LAUNCHER_CALLER),
     value('OBSERVERS', SANDBOX_OBSERVER),
@@ -183,18 +182,8 @@ function launcherEnv(): PodEnv[] {
     value('CODE_REPO', 'factory/code'),
     value('SANDBOX_NAMESPACE', sandboxNs),
     ...(sandbox.runtimeClass ? [value('RUNTIME_CLASS', sandbox.runtimeClass)] : []),
-    value('TTL_SECONDS', String(sandbox.ttlSeconds)),
-    value('FETCH_IMAGE', sandbox.fetchImage),
-    value('BUILD_IMAGE', sandbox.buildImage),
-    ...(sandbox.runImage ? [value('RUN_IMAGE', sandbox.runImage)] : []),
-    ...(sandbox.browserImage ? [value('BROWSER_IMAGE', sandbox.browserImage)] : []),
-    ...json(sandbox.env, 'SANDBOX_ENV'),
-    ...json(sandbox.resources, 'SANDBOX_RESOURCES'),
-    ...(sandbox.buildDeadlineSeconds ? [value('BUILD_DEADLINE_SECONDS', String(sandbox.buildDeadlineSeconds))] : []),
-    value('BUILD_COMMAND', sandbox.buildCommand),
-    ...(sandbox.mutationCommand ? [value('MUTATION_COMMAND', sandbox.mutationCommand)] : []),
+    ...Object.entries(sandboxEnvironment(sandbox)).map(([name, setting]) => value(name, setting)),
     value('NPM_REGISTRY', `http://${npmCacheHost(ns)}:${NPM_CACHE_PORT}/`),
-    value('RUN_COMMAND', sandbox.runCommand),
     { name: 'AGENTS_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
     { name: 'POD_IP', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
   ];

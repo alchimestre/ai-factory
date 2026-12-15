@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 import { LOCAL_PORTS_ENV } from '../agent/service.ts';
 import { destroyFactory, type Exit, removeContainers } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
-import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { loadExtension, mergeSandbox, promptsWith, sandboxEnvironment } from './extensions.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
 import { clearConversationStores, resetAgentState } from './reset.ts';
 import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
@@ -188,18 +188,8 @@ function launcherProcess(state: State): Process {
     ORCHESTRATOR: LAUNCHER_CALLER,
     OBSERVERS: SANDBOX_OBSERVER,
     CODE_REPO_DIR: join(home, 'code.git'),
-    TTL_SECONDS: String(sandbox.ttlSeconds),
-    FETCH_IMAGE: sandbox.fetchImage,
-    BUILD_IMAGE: sandbox.buildImage,
-    BUILD_COMMAND: sandbox.buildCommand,
-    RUN_COMMAND: sandbox.runCommand,
-    SANDBOX_ENV: JSON.stringify(sandbox.env ?? {}),
+    ...sandboxEnvironment(sandbox),
   };
-  if (sandbox.mutationCommand) env.MUTATION_COMMAND = sandbox.mutationCommand;
-  if (sandbox.runImage) env.RUN_IMAGE = sandbox.runImage;
-  if (sandbox.browserImage) env.BROWSER_IMAGE = sandbox.browserImage;
-  if (sandbox.buildDeadlineSeconds) env.BUILD_DEADLINE_SECONDS = String(sandbox.buildDeadlineSeconds);
-  if (sandbox.resources) env.SANDBOX_RESOURCES = JSON.stringify(sandbox.resources);
   return { pod: 'launcher-0', script: 'launcher/docker.ts', env };
 }
 

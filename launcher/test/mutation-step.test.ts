@@ -44,6 +44,7 @@ test('only the files that differ from the base are mutated, and a failing mutati
   const changed = sandbox({ mutationStatus: 1, edits: { 'src/b.js': 'export const b = 2;\n', 'README.md': 'y' } });
   assert.equal(build('true', changed).status, 1);
   assert.match(changed.args() ?? '', /--mutate src\/b\.js /);
+  assert.match(changed.args() ?? '', /--before=\d{4}-\d{2}-\d{2} @stryker-mutator\/core@\d+\.\d+\.\d+ run/);
   assert.equal(build('true', sandbox({ edits: changedA })).status, 0);
 });
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { extensionManifests, loadExtension, mergeSandbox, promptsWith } from '../extensions.ts';
+import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment } from '../extensions.ts';
 
 function extensionDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), 'extension-'));
@@ -53,4 +53,15 @@ test('manifests get the factory namespaces, and test files are not tools', () =>
 
 test('an extension needs a valid name', () => {
   assert.throws(() => loadExtension(extensionDir({ 'extension.yaml': 'name: Go_Ext\n' })), /needs a name/);
+});
+
+test('the launcher environment carries every sandbox setting that is set and leaves out the rest', () => {
+  const required = { fetchImage: 'f', buildImage: 'b', buildCommand: 'npm test', runCommand: 'node server.js', ttlSeconds: 60 };
+  assert.deepEqual(sandboxEnvironment(required), { TTL_SECONDS: '60', FETCH_IMAGE: 'f', BUILD_IMAGE: 'b', BUILD_COMMAND: 'npm test', RUN_COMMAND: 'node server.js' });
+  const full = { ...required, runImage: 'r', browserImage: 'w', env: { A: '1' }, resources: { cpu: 2 }, buildDeadlineSeconds: 9, mutationCommand: 'cargo mutants --in-diff x' };
+  assert.deepEqual(sandboxEnvironment(full), {
+    TTL_SECONDS: '60', FETCH_IMAGE: 'f', BUILD_IMAGE: 'b', RUN_IMAGE: 'r', BROWSER_IMAGE: 'w', SANDBOX_ENV: '{"A":"1"}', SANDBOX_RESOURCES: '{"cpu":2}',
+    BUILD_DEADLINE_SECONDS: '9', BUILD_COMMAND: 'npm test', MUTATION_COMMAND: 'cargo mutants --in-diff x', RUN_COMMAND: 'node server.js',
+  });
+  assert.equal('SANDBOX_ENV' in sandboxEnvironment({ ...required, env: {} }), false);
 });

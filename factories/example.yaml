@@ -43,7 +43,8 @@ sandbox:
     done < "$CHANGED_FILES"
     [ -n "$mutate" ] || exit 0
     printf '%s' '{"testRunner":"command","commandRunner":{"command":"npm test"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
-    npx --yes @stryker-mutator/core@10.1.1 run --mutate "${mutate#,}" /tmp/stryker.config.json
+    # --before freezes Stryker's transitive dependencies at that date; move it forward only together with the Stryker version
+    npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --mutate "${mutate#,}" /tmp/stryker.config.json
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200
 

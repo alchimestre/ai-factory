@@ -43,6 +43,25 @@ export function loadExtension(dir: string): Extension {
   };
 }
 
+// The launcher's environment variables for the sandbox settings, shared by every deployment target. Empty settings are left out.
+export function sandboxEnvironment(sandbox: SandboxSettings): Record<string, string> {
+  const json = (setting: object | undefined) => (setting && Object.keys(setting).length ? JSON.stringify(setting) : undefined);
+  const settings: Record<string, string | undefined> = {
+    TTL_SECONDS: String(sandbox.ttlSeconds),
+    FETCH_IMAGE: sandbox.fetchImage,
+    BUILD_IMAGE: sandbox.buildImage,
+    RUN_IMAGE: sandbox.runImage,
+    BROWSER_IMAGE: sandbox.browserImage,
+    SANDBOX_ENV: json(sandbox.env),
+    SANDBOX_RESOURCES: json(sandbox.resources),
+    BUILD_DEADLINE_SECONDS: sandbox.buildDeadlineSeconds ? String(sandbox.buildDeadlineSeconds) : undefined,
+    BUILD_COMMAND: sandbox.buildCommand,
+    MUTATION_COMMAND: sandbox.mutationCommand,
+    RUN_COMMAND: sandbox.runCommand,
+  };
+  return Object.fromEntries(Object.entries(settings).filter((entry): entry is [string, string] => Boolean(entry[1])));
+}
+
 // Extensions apply in the order listed, then the factory file's own sandbox, so the deployment has the last word on
 // single values; env entries merge and allowed hosts add up.
 export function mergeSandbox(own: Partial<SandboxSettings>, extensions: Extension[]): SandboxSettings {
