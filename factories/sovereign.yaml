@@ -21,8 +21,8 @@ roles:
 
 sandbox:
   egress: open
-  fetchImage: alpine:3.22
-  buildImage: node:24-alpine
+  fetchImage: alpine:3.25
+  buildImage: node:26-alpine
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200

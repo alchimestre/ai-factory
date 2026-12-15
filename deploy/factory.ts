@@ -16,7 +16,7 @@ const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
 const NPM_CACHE_SIZE = '10Gi';
 const AGENT_RESOURCES = { requests: { cpu: '100m', memory: '256Mi' }, limits: { memory: '2Gi' } };
-const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:7.1.3';
+const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:7.2.0';
 const AGENT_USER_GROUP = 1000;
 const CA_VALIDITY = '87600h';
 const PROMPT_DIR = new URL('../agent/prompts/', import.meta.url);
@@ -97,7 +97,7 @@ function forgejo(): void {
   const containers = [
     {
       name: 'forgejo',
-      image: 'codeberg.org/forgejo/forgejo:17.0.2',
+      image: 'codeberg.org/forgejo/forgejo:17.0.3',
       env: Object.entries(settings).map(([key, value]) => ({ name: `FORGEJO__${key}`, value })),
       volumeMounts: [{ name: 'data', mountPath: '/data' }],
     },
