@@ -6,6 +6,7 @@ const COMMIT_MESSAGE = /^(feat|fix|refactor|test|docs|chore): \S/;
 
 const TEST_FILE = /(\.test\.|\.spec\.|_test\.|(^|\/)test_|(^|\/)tests?\/)/;
 const ASSERTION = /\b(expect|assert|should)\b/;
+const ANY_ASSERTION = /\b(expect|assert|should|require|verify)\b|\bt\.(Error|Errorf|Fatal|Fatalf|Fail)\b|\braises\b|\btoBe|\btoEqual/;
 const SUPPRESSION = /@ts-ignore|@ts-nocheck|eslint-disable|biome-ignore|# *noqa|# *type: *ignore|istanbul ignore|c8 ignore|nosemgrep|gitleaks:allow|Stryker disable/;
 const STUB = /throw new Error\(.*not implemented|catch\s*(\(\w*\))?\s*\{\s*\}|(\/\/|#|\/\*)\s*TODO\b/i;
 const SKIP = /\.(skip|only|todo)\b|\bxit\(|\bxdescribe\(|@pytest\.mark\.skip|t\.Skip\(/;
@@ -54,6 +55,10 @@ export function diffProblems(diff: string): string[] {
     if (SUPPRESSION.test(text)) problems.push(`${file}:${line} silences a checker; fix the cause instead`);
     if (STUB.test(text)) problems.push(`${file}:${line} leaves unfinished work (stub, empty catch or TODO); implement it`);
     if (TEST_FILE.test(file) && SKIP.test(text)) problems.push(`${file}:${line} skips or narrows a test; make it pass instead`);
+  }
+  const addedByFile = Map.groupBy(added.filter((change) => TEST_FILE.test(change.file)), (change) => change.file);
+  for (const [file, lines] of addedByFile) {
+    if (!removed.some((change) => change.file === file) && !lines.some((change) => ANY_ASSERTION.test(change.text))) problems.push(`${file} adds tests that assert nothing; assert the behaviour`);
   }
   for (const file of deleted) if (TEST_FILE.test(file)) problems.push(`${file} is a deleted test file; restore it`);
   const assertions = (changes: Change[], file: string) => changes.filter((change) => change.file === file && ASSERTION.test(change.text)).length;

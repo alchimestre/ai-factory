@@ -73,6 +73,14 @@ test('a skipped test, a suppression and a stub are refused', async () => {
   assert.match(text, /a\.js:2 leaves unfinished work/);
 });
 
+test('a new test file with no assertion is refused, one with an assertion is not', async () => {
+  const text = await refusal((work) => writeFileSync(join(work, 'test', 'b.test.js'), "test('b', () => { b(); });\n"));
+  assert.match(text, /b\.test\.js adds tests that assert nothing/);
+  const { work, git } = await project();
+  writeFileSync(join(work, 'test', 'b.test.js'), "test('b', () => { assert.equal(b(), 2); });\n");
+  assert.notEqual((await pushBranch(git, 'test: b')).isError, true);
+});
+
 test('a todo route or identifier is not unfinished work', async () => {
   const { work, git } = await project();
   writeFileSync(join(work, 'todos.js'), "app.get('/todo', () => todos);\nconst TODO_LIMIT = 5;\n");
