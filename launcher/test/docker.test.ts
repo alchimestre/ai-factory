@@ -260,3 +260,26 @@ test('a failed volume create fails the sandbox with its error, starts no contain
     mock.timers.reset();
   }
 });
+
+test('a sandbox given a base commit extracts it beside the work tree after the commit, from its own archive', async () => {
+  const archived: string[] = [];
+  stub(() => undefined);
+  deps.archive = ((sha: string) => (archived.push(sha), { stdout: null, exit: Promise.resolve(ok) })) as typeof deps.archive;
+  const [, body] = start('e'.repeat(40), 'obs', deps, undefined, 'f'.repeat(40));
+  await until(() => calls.some(isBuildRun));
+  assert.deepEqual(archived, ['e'.repeat(40), 'f'.repeat(40)]);
+  const fetches = calls.filter(isFetchRun);
+  assert.equal(fetches.length, 2);
+  assert.match(fetches[1].at(-1) ?? '', /mkdir \/work\/\.factory-base && tar x -C \/work\/\.factory-base/);
+  await destroy((body as { id: string }).id);
+});
+
+test('a sandbox without a base commit extracts one archive, and a malformed base is refused', () => {
+  stub(() => undefined);
+  const [, body] = start('d'.repeat(40), 'obs', deps);
+  assert.equal(calls.filter(isFetchRun).length <= 1, true);
+  void destroy((body as { id: string }).id);
+  const [status, refusal] = start('d'.repeat(40), 'obs', deps, undefined, 'not-a-sha');
+  assert.equal(status, 400);
+  assert.match((refusal as { error: string }).error, /base must be a full 40-character commit id/);
+});

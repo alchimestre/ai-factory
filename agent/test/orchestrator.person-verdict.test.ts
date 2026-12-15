@@ -9,7 +9,7 @@ const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expires
 const UNSURE = { verdict: 'unsure', passed: 2, failed: [], unsure: ['the button shows'] };
 
 function check(factory: Factory) {
-  Object.assign(factory, { runSandbox: async () => READY, destroy: async () => {}, askJudge: async () => UNSURE });
+  Object.assign(factory, { tip: async () => 'c'.repeat(40), runSandbox: async () => READY, destroy: async () => {}, askJudge: async () => UNSURE });
   return (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', 'b'.repeat(40));
 }
 

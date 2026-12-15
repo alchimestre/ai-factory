@@ -325,7 +325,7 @@ function launcherFactory(fetchStub: (url: string, init: RequestInit) => Promise<
 const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };
 
 function stubbedRound(factory: Factory, judge: () => Promise<unknown>) {
-  Object.assign(factory, { runSandbox: async () => READY, askJudge: judge });
+  Object.assign(factory, { runSandbox: async () => READY, askJudge: judge, tip: async () => INTEGRATION_HEAD });
   return (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
 }
 
@@ -333,6 +333,7 @@ function rebuildingFactory(judgements: (() => unknown)[]) {
   const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
   const built: string[] = [];
   Object.assign(factory, {
+    tip: async () => INTEGRATION_HEAD,
     runSandbox: async (sha: string) => {
       built.push(sha);
       return READY;
@@ -397,7 +398,7 @@ test('a classifier error in a verdict is rebuilt like a thrown one', async () =>
 test('a rebuild that fails to build returns the build feedback', async () => {
   const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
   const sandboxes = [READY, { id: 'sb-2', status: 'failed', phases: { build: 'failed' }, failureLog: 'boom', address: '', expiresAt: 0 }];
-  Object.assign(factory, { runSandbox: async () => sandboxes.shift(), destroy: async () => {}, askJudge: async () => CLASSIFIER_FAILURE() });
+  Object.assign(factory, { tip: async () => INTEGRATION_HEAD, runSandbox: async () => sandboxes.shift(), destroy: async () => {}, askJudge: async () => CLASSIFIER_FAILURE() });
   const checked = await (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
   assert.ok('feedback' in (checked as object));
 });
@@ -541,4 +542,19 @@ test('a promotion answered with 500 still throws', async () => {
   await withIntegrator([500], async (factory) => {
     await assert.rejects(factory.merge([DELIVERED]), /replied 500/);
   });
+});
+
+test('a feature check asks for its sandbox with the integration tip as base, and the main tip when there is no integration branch', async () => {
+  const MAIN_HEAD = 'd'.repeat(40);
+  for (const [tips, expected] of [[{ integration: INTEGRATION_HEAD, main: MAIN_HEAD }, INTEGRATION_HEAD], [{ integration: null, main: MAIN_HEAD }, MAIN_HEAD]] as const) {
+    const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
+    const bases: unknown[] = [];
+    Object.assign(factory, {
+      tip: async (branch: 'integration' | 'main') => tips[branch],
+      runSandbox: async (_sha: string, _tag: string | undefined, base?: string) => (bases.push(base), READY),
+      askJudge: async () => PASS,
+    });
+    await (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
+    assert.deepEqual(bases, [expected]);
+  }
 });

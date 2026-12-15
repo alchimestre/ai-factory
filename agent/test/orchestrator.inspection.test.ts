@@ -16,6 +16,7 @@ function setup(inspection: () => unknown, verdict: object = PASS, address = 'app
   const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
   const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', (event, fields) => events.push({ event, fields: fields as Record<string, unknown> }));
   Object.assign(factory, {
+    tip: async () => 'a'.repeat(40),
     runSandbox: async () => ({ ...READY, address }),
     destroy: async () => {},
     askJudge: async () => verdict,

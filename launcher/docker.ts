@@ -10,7 +10,7 @@ import {
   callerName, createServer, HTTP_ACCEPTED, HTTP_BAD_REQUEST, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  AGENT_PORT, APP_PORT, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, startError,
+  AGENT_PORT, APP_PORT, BASE_DIR, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, startError,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { type Exit, LABEL_KEY } from '../deploy/destroy.ts';
@@ -71,8 +71,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   const [, collection, id, action] = new URL(request.url ?? '/', 'http://launcher').pathname.split('/');
   if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
   if (request.method === 'POST' && !id) {
-    const { sha, observer, tag } = await readJson<{ sha: string; observer: string; tag?: string }>(request);
-    const [status, body] = start(sha, observer, realDeps, tag);
+    const { sha, observer, tag, base } = await readJson<{ sha: string; observer: string; tag?: string; base?: string }>(request);
+    const [status, body] = start(sha, observer, realDeps, tag, base);
     return reply(response, status, body);
   }
   const sandbox = id ? sandboxes.get(id) : undefined;
@@ -160,14 +160,14 @@ function runBrowser(args: string[], timeoutMs: number, spawnFn: typeof spawn = s
   return promise.finally(() => clearTimeout(limit));
 }
 
-function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps, tag?: string): [number, object] {
-  const refused = startError({ sha, observer, tag }, config.observers);
+function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps, tag?: string, base?: string): [number, object] {
+  const refused = startError({ sha, observer, tag, base }, config.observers);
   if (refused) return [HTTP_BAD_REQUEST, { error: refused }];
   const id = sandboxId(sha as string, observer as string, tag);
   const existing = sandboxes.get(id);
   if (existing) return [HTTP_CREATED, describe(existing)];
   const ttlMs = config.ttlSeconds * MS_PER_SECOND;
-  const sandbox: LocalSandbox = { id, sha: sha as string, observer: observer as string, expiresAt: Date.now() + ttlMs };
+  const sandbox: LocalSandbox = { id, sha: sha as string, base, observer: observer as string, expiresAt: Date.now() + ttlMs };
   sandboxes.set(id, sandbox);
   armExpiry(sandbox, ttlMs, deps);
   log('sandbox requested', { id, sha, observer });
@@ -236,6 +236,18 @@ async function fetchSource(sandbox: LocalSandbox, deps: Deps): Promise<Exit> {
   const container = `${containerOf(sandbox)}-fetch`;
   const extract = `tar x -C ${WORK_DIR} && chown -R ${SANDBOX_UID}:${SANDBOX_UID} ${WORK_DIR} && chown ${SANDBOX_UID}:${SANDBOX_UID} ${CACHE_DIR}`;
   const args = ['run', '--rm', '--interactive', '--name', container, '--label', config.label, ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.fetchImage, 'sh', '-c', extract];
+  const [archived, extracted] = await Promise.all([archive.exit, deps.docker(args, { deadlineSeconds: FETCH_DEADLINE_SECONDS, container, input: archive.stdout ?? undefined })]);
+  if (archived.code !== 0) return archived;
+  return extracted.code === 0 && sandbox.base ? extractBase(sandbox, deps) : extracted;
+}
+
+// The base commit goes beside the work tree, where the build finds the files that differ from it.
+async function extractBase(sandbox: LocalSandbox, deps: Deps): Promise<Exit> {
+  const archive = deps.archive(sandbox.base as string);
+  const container = `${containerOf(sandbox)}-fetch-base`;
+  const baseDir = `${WORK_DIR}/${BASE_DIR}`;
+  const extract = `mkdir ${baseDir} && tar x -C ${baseDir} && chown -R ${SANDBOX_UID}:${SANDBOX_UID} ${baseDir}`;
+  const args = ['run', '--rm', '--interactive', '--name', container, '--label', config.label, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.fetchImage, 'sh', '-c', extract];
   const [archived, extracted] = await Promise.all([archive.exit, deps.docker(args, { deadlineSeconds: FETCH_DEADLINE_SECONDS, container, input: archive.stdout ?? undefined })]);
   return archived.code === 0 ? extracted : archived;
 }

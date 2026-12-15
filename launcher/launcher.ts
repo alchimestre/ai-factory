@@ -27,7 +27,7 @@ const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 type Kind = 'claim' | 'job' | 'pod' | 'service' | 'policy';
 type HttpError = Error & { status: number };
 interface KubeList { items: KubeObject[] }
-interface StartRequest { sha?: string; observer?: string; tag?: string }
+interface StartRequest { sha?: string; observer?: string; tag?: string; base?: string }
 
 const config = {
   orchestrator: required('ORCHESTRATOR'),
@@ -89,11 +89,11 @@ async function handleControl(request: IncomingMessage, response: ServerResponse)
 async function start(request: StartRequest) {
   const refused = startError(request, config.observers);
   if (refused) throw httpError(HTTP_BAD_REQUEST, refused);
-  const { sha, observer, tag } = request as { sha: string; observer: string; tag?: string };
+  const { sha, observer, tag, base } = request as { sha: string; observer: string; tag?: string; base?: string };
   await requireSingleReplica(roleOf(observer));
   const id = sandboxId(sha, observer, tag);
   const expiresAt = Date.now() + config.ttlSeconds * MS_PER_SECOND;
-  await createOrKeep('claim', workClaim(id, sha, observer, expiresAt));
+  await createOrKeep('claim', workClaim(id, sha, observer, expiresAt, base));
   log('sandbox requested', { id, sha, observer });
   return describe(id);
 }
@@ -163,7 +163,7 @@ async function advance(sandbox: Sandbox, action: Action): Promise<void> {
   const { id } = sandbox;
   if (action) log('sandbox step', { id, action });
   if (action === 'destroy') return removeSandbox(id);
-  if (action === 'fetch') return createOrKeep('job', fetchJob(id, issueArchiveUrl(sandbox), config));
+  if (action === 'fetch') return createOrKeep('job', fetchJob(id, issueArchiveUrl(sandbox), config, sandbox.base ? issueArchiveUrl({ id, sha: sandbox.base }) : undefined));
   if (action === 'build') return createOrKeep('job', buildJob(id, config));
   if (action !== 'run') return;
   await createOrKeep('service', appService(id));
@@ -181,7 +181,7 @@ async function removeSandbox(id: string): Promise<void> {
   for (const [token, entry] of archiveTokens) if (entry.id === id) archiveTokens.delete(token);
 }
 
-function issueArchiveUrl({ id, sha }: Sandbox): string {
+function issueArchiveUrl({ id, sha }: { id: string; sha: string }): string {
   const token = randomBytes(TOKEN_BYTES).toString('hex');
   archiveTokens.set(token, { id, sha });
   return `http://${config.podIp}:${ARCHIVE_PORT}/archive/${token}`;

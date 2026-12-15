@@ -340,6 +340,7 @@ npm test
 - One orchestrator: specifications run one at a time.
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
+- A feature's build ends with a Stryker mutation run over the JavaScript and TypeScript files it changed relative to the integration branch (not `server.js`, tests or `factory/`) and fails under a 60% score; the build image needs the npm registry for it. Integration builds do not run it.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
 - The factories view has no login: whoever reaches its port sees pod, feature and model names. Its buttons answer only callers on the same machine.
 - A command started from the factories view stops when the view does.

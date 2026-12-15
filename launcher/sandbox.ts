@@ -24,6 +24,26 @@ export const BUILD_LOG_TAIL_BYTES = 4000;
 // Fetch extracts as this uid, so the build (same uid) can write what fetch left; must match the build image's USER.
 export const SANDBOX_UID = 1000;
 
+export const MUTATION_SCORE_FLOOR = 60;
+const STRYKER_VERSION = '10.1.1';
+const MUTATION_CONFIG_FILE = '/tmp/stryker.config.json';
+const MUTATION_CONFIG = {
+  testRunner: 'command',
+  commandRunner: { command: 'npm test' },
+  coverageAnalysis: 'off',
+  reporters: ['clear-text'],
+  clearTextReporter: { allowColor: false, logTests: false },
+  thresholds: { high: 80, low: MUTATION_SCORE_FLOOR, break: MUTATION_SCORE_FLOOR },
+  cleanTempDir: 'always',
+};
+const NOT_MUTATED = ['**/*.test.*', '**/*.spec.*', 'test/**', 'tests/**', 'factory/**', 'server.js'].map((glob) => `--mutate '!${glob}'`).join(' ');
+// The base commit is extracted beside the work tree, so the files that differ from it are the change under test; it is removed before anything else runs.
+export const BASE_DIR = '.factory-base';
+const CHANGED_FILES = '/tmp/changed-files';
+const FIND_CHANGED = `if [ -d ${BASE_DIR} ]; then find . -path ./${BASE_DIR} -prune -o -type f -print | while IFS= read -r file; do cmp -s "$file" "${BASE_DIR}/$file" || echo "\${file#./}"; done > ${CHANGED_FILES}; rm -rf ${BASE_DIR}; else : > ${CHANGED_FILES}; fi`;
+// Only a build given a base commit mutates anything, and only the changed JavaScript and TypeScript files.
+const MUTATE_CHANGED = `if [ -s ${CHANGED_FILES} ]; then set --; while IFS= read -r file; do case "$file" in *.js|*.mjs|*.cjs|*.ts) set -- "$@" --mutate "$file";; esac; done < ${CHANGED_FILES}; if [ $# -gt 0 ]; then printf '%s' '${JSON.stringify(MUTATION_CONFIG)}' > ${MUTATION_CONFIG_FILE} && npx --yes @stryker-mutator/core@${STRYKER_VERSION} run ${NOT_MUTATED} "$@" ${MUTATION_CONFIG_FILE}; fi; fi`;
+
 type PhaseState = 'running' | 'succeeded' | 'failed';
 type RunState = 'starting' | 'ready' | 'none' | 'failed';
 export type Action = 'fetch' | 'build' | 'run' | 'destroy' | null;
@@ -32,6 +52,7 @@ export type Status = 'fetching' | 'building' | 'starting' | 'ready' | 'built' | 
 export interface Sandbox {
   id: string;
   sha: string;
+  base?: string;
   observer: string;
   expiresAt: number;
   deleting?: boolean;
@@ -70,8 +91,9 @@ export function validateTag(tag: string): void {
 }
 
 // The first reason a start request is refused, or undefined when it is valid.
-export function startError({ sha, observer, tag }: { sha?: string; observer?: string; tag?: string }, observers: ReadonlySet<string>): string | undefined {
+export function startError({ sha, observer, tag, base }: { sha?: string; observer?: string; tag?: string; base?: string }, observers: ReadonlySet<string>): string | undefined {
   if (!sha || !SHA_PATTERN.test(sha)) return 'sha must be a full 40-character commit id';
+  if (base !== undefined && !SHA_PATTERN.test(base)) return 'base must be a full 40-character commit id';
   if (!observer || !observers.has(observer)) return `observer ${observer} is not allowed`;
   if (tag === undefined) return undefined;
   try {
@@ -146,6 +168,7 @@ export function observe(claim: KubeObject, jobsByName: Map<string, KubeObject>, 
     id,
     sha: annotations[`${ANNOTATION_PREFIX}sha`] ?? '',
     observer: annotations[`${ANNOTATION_PREFIX}observer`] ?? '',
+    base: annotations[`${ANNOTATION_PREFIX}base`],
     expiresAt: Number(annotations[`${ANNOTATION_PREFIX}expires-at`]),
     deleting: Boolean(claim.metadata.deletionTimestamp),
     fetch: jobState(jobsByName.get(`${id}-fetch`)),
@@ -183,7 +206,7 @@ export function failureLog(pods: KubeObject[], phases: Record<string, string | u
   return pod?.status?.containerStatuses?.[0]?.state?.terminated?.message;
 }
 
-export function workClaim(id: string, sha: string, observer: string, expiresAt: number) {
+export function workClaim(id: string, sha: string, observer: string, expiresAt: number, base?: string) {
   return {
     apiVersion: 'v1',
     kind: 'PersistentVolumeClaim',
@@ -194,18 +217,19 @@ export function workClaim(id: string, sha: string, observer: string, expiresAt: 
         [`${ANNOTATION_PREFIX}sha`]: sha,
         [`${ANNOTATION_PREFIX}observer`]: observer,
         [`${ANNOTATION_PREFIX}expires-at`]: String(expiresAt),
+        ...(base && { [`${ANNOTATION_PREFIX}base`]: base }),
       },
     },
     spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: WORK_CLAIM_SIZE } } },
   };
 }
 
-export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig) {
+export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig, baseUrl?: string) {
   const container = {
     name: 'fetch',
     image: config.fetchImage,
-    env: [{ name: 'ARCHIVE_URL', value: archiveUrl }],
-    command: ['sh', '-c', `set -eo pipefail; wget -q -O - "$ARCHIVE_URL" | tar xz -C ${WORK_DIR} --strip-components=1`],
+    env: [{ name: 'ARCHIVE_URL', value: archiveUrl }, ...(baseUrl ? [{ name: 'BASE_URL', value: baseUrl }] : [])],
+    command: ['sh', '-c', `set -eo pipefail; wget -q -O - "$ARCHIVE_URL" | tar xz -C ${WORK_DIR} --strip-components=1; if [ -n "$BASE_URL" ]; then mkdir ${WORK_DIR}/${BASE_DIR}; wget -q -O - "$BASE_URL" | tar xz -C ${WORK_DIR}/${BASE_DIR} --strip-components=1; fi`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
   return job(id, 'fetch', FETCH_DEADLINE_SECONDS, container, config);
@@ -304,9 +328,9 @@ export function inspectionEgress(id: string, name: string, appPodIp: string, reg
   };
 }
 
-// A repository's factory/build and factory/run replace the factory's commands.
+// A repository's factory/build and factory/run replace the factory's commands. Mutation testing of the files that differ from the base commit follows either build, so the repository cannot skip it.
 export function buildScript({ buildCommand }: Pick<SandboxConfig, 'buildCommand'>): string {
-  return `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${buildCommand}; fi`;
+  return `${FIND_CHANGED}; if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${buildCommand}; fi && ${MUTATE_CHANGED}`;
 }
 
 export function runScript({ runCommand }: Pick<SandboxConfig, 'runCommand'>): string {

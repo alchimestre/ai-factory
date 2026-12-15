@@ -370,6 +370,7 @@ export class Factory {
 
   private async check(feature: string, commit: string, sha: string, brief?: string): Promise<Checked> {
     const built = () => ({ passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` });
+    const base = (await this.tip(INTEGRATION)) ?? (await this.tip('main')) ?? undefined;
     return this.withSandbox<Checked>(sha, undefined, feature, async (sandbox) => {
       const verdict = await this.judgeAndRebuild(feature, sha, sandbox.address);
       if ('feedback' in verdict) return verdict;
@@ -382,13 +383,13 @@ export class Factory {
       }
       if (verdict.verdict === 'unsure') return { outcome: stopText({ feature, commit, scenarios: verdict.unsure }) };
       return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map((behaviour) => `- ${behaviour}`).join('\n')}` };
-    }, { built });
+    }, { built, base });
   }
 
   // The one place a sandbox lives: run it, report it, answer a failed build with its feedback, refuse a status that is neither ready nor built, and destroy it however `use` ends.
   // `use` sees a ready sandbox; a built one goes to `options.built`, which a caller without it treats as an unexpected end.
-  private async withSandbox<T>(sha: string, tag: string | undefined, feature: string, use: (sandbox: Sandbox) => Promise<T>, options: { extra?: object; built?: (sandbox: Sandbox) => T | Promise<T> } = {}): Promise<T | { feedback: string }> {
-    const sandbox = await this.runSandbox(sha, tag);
+  private async withSandbox<T>(sha: string, tag: string | undefined, feature: string, use: (sandbox: Sandbox) => Promise<T>, options: { extra?: object; base?: string; built?: (sandbox: Sandbox) => T | Promise<T> } = {}): Promise<T | { feedback: string }> {
+    const sandbox = await this.runSandbox(sha, tag, options.base);
     this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases, ...options.extra });
     try {
       if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
@@ -588,13 +589,13 @@ export class Factory {
   }
 
   // One tracked call for the whole wait: the polls beneath it would log a line each second.
-  private runSandbox(sha: string, tag?: string): Promise<Sandbox> {
-    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha, tag));
+  private runSandbox(sha: string, tag?: string, base?: string): Promise<Sandbox> {
+    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha, tag, base));
   }
 
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
-  private async polledSandbox(sha: string, tag?: string): Promise<Sandbox> {
-    const body = JSON.stringify({ sha, observer: this.peers.observer, ...(tag && { tag }) });
+  private async polledSandbox(sha: string, tag?: string, base?: string): Promise<Sandbox> {
+    const body = JSON.stringify({ sha, observer: this.peers.observer, ...(tag && { tag }), ...(base && { base }) });
     let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
       if (!sandbox.id) throw new Error(`launcher refused the sandbox: ${sandbox.error}`);

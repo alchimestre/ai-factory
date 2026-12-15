@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits } from '../sandbox.ts';
+import { workClaim, observe, nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits } from '../sandbox.ts';
 import { startError } from '../sandbox.ts';
 import type { KubeObject, Sandbox, SandboxConfig } from '../sandbox.ts';
 
@@ -113,4 +113,15 @@ test('local sandboxes take the pod limits in Docker units, and the pod defaults 
   assert.deepEqual(dockerLimits({ limits: { cpu: '500m', memory: '512Mi' } }), ['--cpus', '0.5', '--memory', '512m']);
   assert.deepEqual(dockerLimits({ limits: { cpu: '4', memory: '8Gi' } }), ['--cpus', '4', '--memory', '8g']);
   assert.deepEqual(dockerLimits({}), ['--cpus', '2', '--memory', '2g']);
+});
+
+test('a base commit is kept on the claim and read back, and the fetch job extracts it only when there is one', () => {
+  const base = 'b'.repeat(40);
+  const claim = workClaim('sb', 'a'.repeat(40), 'obs', 1, base);
+  assert.equal(observe(claim, new Map(), new Map()).base, base);
+  assert.equal(observe(workClaim('sb', 'a'.repeat(40), 'obs', 1), new Map(), new Map()).base, undefined);
+  const envNames = (job: object) => (job as { spec: { template: { spec: { containers: { env: { name: string }[] }[] } } } }).spec.template.spec.containers[0].env.map((entry) => entry.name);
+  assert.deepEqual(envNames(fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG, 'https://example.invalid/b.tgz')), ['ARCHIVE_URL', 'BASE_URL']);
+  assert.deepEqual(envNames(fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG)), ['ARCHIVE_URL']);
+  assert.match(startError({ sha: 'a'.repeat(40), observer: 'obs', base: 'zz' }, new Set(['obs'])) ?? '', /base must be/);
 });
