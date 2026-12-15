@@ -6,6 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "check": "tsc",
     "test": "node --test launcher/ agent/ deploy/ viewer/ bench/"
   },
