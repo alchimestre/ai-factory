@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
-import { skeletonProblem, type SkeletonFile } from './skeleton.ts';
+import { SKELETON_COMMIT_SUBJECT, skeletonProblem, type SkeletonFile } from './skeleton.ts';
 import { BadRequest, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
@@ -150,7 +150,7 @@ export async function installSkeleton(repo: Repo, files: SkeletonFile[]): Promis
   }
   if (written.length) {
     await git(['--literal-pathspecs', 'add', '--', ...written]);
-    await git(['commit', '--message', 'chore: shared skeleton']);
+    await git(['commit', '--message', SKELETON_COMMIT_SUBJECT]);
     await git(['push', 'origin', `HEAD:refs/heads/${INTEGRATION}`]);
   }
   const recorded = await recordedSkeleton(repo);

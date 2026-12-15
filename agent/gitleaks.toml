@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "hardcoded-credential"
+description = "A quoted literal assigned to a credential-named variable"
+regex = '''(?i)\b[\w.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key)\b["']?\s*[:=]\s*["']([^"'\s$]{12,})["']'''
+keywords = ["pass", "secret", "token", "key"]
+
+[rules.allowlist]
+stopwords = ["example", "placeholder", "changeme", "dummy", "fake", "sample", "xxxx", "your-", "<"]
+paths = ['''(^|/)(tests?|__tests__|spec)/''', '''[._]test\.''', '''[._]spec\.''', '''_test\.''']

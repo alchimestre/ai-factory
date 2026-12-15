@@ -115,6 +115,42 @@ test('reading a credential from the environment is not a secret', async () => {
   assert.notEqual((await pushBranch(git, 'feat: config')).isError, true);
 });
 
+test('a hardcoded password in any language is refused even when it has low entropy, and is never echoed', async () => {
+  const text = await refusal((work) => {
+    writeFileSync(join(work, 'db.py'), "DB_PASSWORD = 'hunter2hunter2hunter2'\n");
+    writeFileSync(join(work, 'conf.go'), 'var apiKey = "abcabcabcabcabcabc"\n');
+  });
+  assert.match(text, /db\.py:1 contains a secret \(hardcoded-credential\)/);
+  assert.match(text, /conf\.go:1 contains a secret \(hardcoded-credential\)/);
+  assert.doesNotMatch(text, /hunter2/);
+});
+
+test('a placeholder credential, a test fixture and an environment read are not refused', async () => {
+  const { work, git } = await project();
+  mkdirSync(join(work, 'test'), { recursive: true });
+  writeFileSync(join(work, 'config.py'), "PASSWORD = 'changeme-changeme-changeme'\nTOKEN = os.environ['TOKEN']\n");
+  writeFileSync(join(work, 'test', 'login.test.js'), "const password = 'hunter2hunter2hunter2';\nassert.ok(password);\n");
+  const result = await pushBranch(git, 'feat: config');
+  assert.notEqual(result.isError, true, JSON.stringify(result.output));
+});
+
+test('a shared skeleton file is refused when edited or deleted, and a new file beside it is not', async () => {
+  const { work, git } = await project();
+  writeFileSync(join(work, 'server.js'), 'const a = 1;\n');
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'chore: shared skeleton']);
+  await git(['push', 'origin', 'HEAD']);
+  writeFileSync(join(work, 'server.js'), 'const a = 2;\n');
+  const edited = await pushBranch(git, 'feat: edit skeleton');
+  assert.equal(edited.isError, true);
+  assert.match((edited.output?.[0] as { text: string }).text, /server\.js is a shared skeleton file/);
+  rmSync(join(work, 'server.js'));
+  assert.match(((await pushBranch(git, 'feat: delete skeleton')).output?.[0] as { text: string }).text, /server\.js is a shared skeleton file/);
+  await git(['checkout', 'HEAD', '--', 'server.js']);
+  writeFileSync(join(work, 'feature.js'), 'export const f = 1;\n');
+  assert.notEqual((await pushBranch(git, 'feat: feature')).isError, true);
+});
+
 test('a changed or gutted test script is refused', async () => {
   const text = await refusal((work) => writeFileSync(join(work, 'package.json'), JSON.stringify({ scripts: { test: 'exit 0' } })));
   assert.match(text, /scripts\.test in package\.json changed/);

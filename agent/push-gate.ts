@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { SKELETON_COMMIT_SUBJECT } from './skeleton.ts';
 import { promisify } from 'node:util';
 
 export const COMMIT_MESSAGE_FORM = '<type>: <what and why>, with type feat, fix, refactor, test, docs or chore';
@@ -83,10 +85,11 @@ type Leak = { RuleID: string; File: string; StartLine: number };
 const runFile = promisify(execFile);
 const GITLEAKS_LEAKS_FOUND = 1;
 const GITLEAKS_MAX_OUTPUT_BYTES = 10_000_000;
+const GITLEAKS_CONFIG = fileURLToPath(new URL('./gitleaks.toml', import.meta.url));
 
 // Leaks in the staged changes and in the commits since `base`, as `rule file:line`. The values are redacted. A gitleaks error throws, so a scan that did not run never reads as clean.
 async function leaks(root: string, base: string): Promise<string[]> {
-  const common = ['--redact', '--no-banner', '--no-color', '--report-format', 'json', '--report-path', '-'];
+  const common = ['--config', GITLEAKS_CONFIG, '--redact', '--no-banner', '--no-color', '--report-format', 'json', '--report-path', '-'];
   const found: Leak[] = [];
   for (const scope of [['--staged'], ['--log-opts', `${base}..HEAD`]]) {
     try {
@@ -100,12 +103,20 @@ async function leaks(root: string, base: string): Promise<string[]> {
   return [...new Set(found.map(({ RuleID, File, StartLine }) => `${File}:${StartLine} contains a secret (${RuleID}); remove it and read it from the environment`))];
 }
 
+// The staged paths that the skeleton commit on `source` installed: they are shared, and the merge refuses a branch that changes them.
+async function skeletonEdits(git: Git, source: string, base: string): Promise<string[]> {
+  const installed = await git(['log', `origin/${source}`, '--format=', '--name-only', `--grep=^${SKELETON_COMMIT_SUBJECT}$`]);
+  const shared = new Set(installed.split('\n').filter(Boolean));
+  const changed = (await git(['diff', '--cached', '--name-only', '--no-renames', base, '--'])).split('\n').filter(Boolean);
+  return changed.filter((path) => shared.has(path)).map((path) => `${path} is a shared skeleton file; never edit it, build on it instead`);
+}
+
 // The refusal text for the branch's pending state against its merge base with `source`, else undefined. Stages everything, as the commit will.
 export async function pushRefusal(git: Git, source: string): Promise<string | undefined> {
   await git(['add', '--all']);
   const base = await git(['merge-base', 'HEAD', `origin/${source}`]);
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
-  const problems = [...diffProblems(diff), ...(await leaks(await git(['rev-parse', '--show-toplevel']), base))];
+  const problems = [...diffProblems(diff), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), base))];
   const show = async (spec: string) => git(['show', spec]).catch(() => undefined);
   const testScriptOf = (manifest: string | undefined) => {
     const scripts: unknown = manifest === undefined ? undefined : JSON.parse(manifest).scripts;
