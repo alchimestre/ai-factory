@@ -4,12 +4,11 @@ import { promisify } from 'node:util';
 export const COMMIT_MESSAGE_FORM = '<type>: <what and why>, with type feat, fix, refactor, test, docs or chore';
 const COMMIT_MESSAGE = /^(feat|fix|refactor|test|docs|chore): \S/;
 
-const TEST_FILE = /(\.test\.|\.spec\.|_test\.|(^|\/)test_|(^|\/)tests?\/)/;
-const ASSERTION = /\b(expect|assert|should)\b/;
-const ANY_ASSERTION = /\b(expect|assert|should|require|verify)\b|\bt\.(Error|Errorf|Fatal|Fatalf|Fail)\b|\braises\b|\btoBe|\btoEqual/;
-const SUPPRESSION = /@ts-ignore|@ts-nocheck|eslint-disable|biome-ignore|# *noqa|# *type: *ignore|istanbul ignore|c8 ignore|nosemgrep|gitleaks:allow|Stryker disable/;
-const STUB = /throw new Error\(.*not implemented|catch\s*(\(\w*\))?\s*\{\s*\}|(\/\/|#|\/\*)\s*TODO\b/i;
-const SKIP = /\.(skip|only|todo)\b|\bxit\(|\bxdescribe\(|@pytest\.mark\.skip|t\.Skip\(/;
+const TEST_FILE = /(\.test\.|\.spec\.|_test\.|_spec\.|Tests?\.(java|kt|scala|cs|swift|php)$|(^|\/)test_|(^|\/)(tests?|__tests__|spec)\/)/;
+const ASSERTION = /assert|expect|\bshould\.|\.should\b|verify|raises|panics|\bmust\b|\brequire\.[A-Z]|\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b|toBe|toEqual/i;
+const SUPPRESSION = /@ts-ignore|@ts-nocheck|eslint-disable|biome-ignore|# *noqa|# *type: *ignore|# *pyright: *ignore|# *pylint: *disable|rubocop:disable|istanbul ignore|c8 ignore|pragma: no cover|nosemgrep|nosec|nolint|NOLINT|@SuppressWarnings|#pragma warning disable|#\[allow\(|noinspection|gitleaks:allow|Stryker disable/;
+const STUB = /throw new Error\(.*not implemented|\b(unimplemented|todo)!\(|raise NotImplementedError|NotImplementedException|panic\(["']not implemented|except\b[^:\n]*:\s*pass\b|catch\s*(\([^)]*\))?\s*\{\s*\}|(\/\/|#|\/\*)\s*TODO\b/i;
+const SKIP = /\.(skip|only|todo)\b|\bx(it|describe|context|test)\(|^\s*x(it|describe|context)\b|^\s*skip\s+['"]|@pytest\.mark\.(skip|xfail)|pytest\.skip\(|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore\]|@Disabled|@Ignore\b|markTestSkipped/;
 const GUTTED_TEST_SCRIPT = /^\s*(exit\s+0|true|echo\b|:)/;
 const GATE_SCRIPTS = ['factory/build', 'factory/run'];
 
@@ -58,7 +57,7 @@ export function diffProblems(diff: string): string[] {
   }
   const addedByFile = Map.groupBy(added.filter((change) => TEST_FILE.test(change.file)), (change) => change.file);
   for (const [file, lines] of addedByFile) {
-    if (!removed.some((change) => change.file === file) && !lines.some((change) => ANY_ASSERTION.test(change.text))) problems.push(`${file} adds tests that assert nothing; assert the behaviour`);
+    if (!removed.some((change) => change.file === file) && !lines.some((change) => ASSERTION.test(change.text))) problems.push(`${file} adds tests that assert nothing; assert the behaviour`);
   }
   for (const file of deleted) if (TEST_FILE.test(file)) problems.push(`${file} is a deleted test file; restore it`);
   const assertions = (changes: Change[], file: string) => changes.filter((change) => change.file === file && ASSERTION.test(change.text)).length;

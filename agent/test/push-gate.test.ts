@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pushBranch, runGit } from '../coder.ts';
+import { diffProblems } from '../push-gate.ts';
 import { skeletonProblem } from '../skeleton.ts';
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -151,4 +153,50 @@ test('a skeleton that breaks the planner rules is refused', () => {
   assert.match(problem('package.json', '{') ?? '', /not valid JSON/);
   assert.match(problem('package.json', manifest({})) ?? '', /scripts\.test/);
   assert.match(problem('package.json', manifest({ test: 'node --test', start: 'node server.js' })) ?? '', /scripts\.start/);
+});
+
+const addedLines = (file: string, ...lines: string[]) => `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join('\n')}\n`;
+
+// One violation and one clean control per language: the push checks hold for any stack a factory builds.
+const LANGUAGES: Array<{ name: string; file: string; violating: string[]; clean: string[]; problem: RegExp }> = [
+  { name: 'Go test with no check', file: 'pkg/util_test.go', violating: ['func TestA(t *testing.T) {', '  A()', '}'], clean: ['func TestA(t *testing.T) {', '  if A() != 1 { t.Errorf("got %d", A()) }', '}'], problem: /assert nothing/ },
+  { name: 'Python unittest with no check', file: 'tests/test_util.py', violating: ['class T(unittest.TestCase):', '    def test_a(self):', '        a()'], clean: ['class T(unittest.TestCase):', '    def test_a(self):', '        self.assertEqual(a(), 1)'], problem: /assert nothing/ },
+  { name: 'Rust test with no check', file: 'tests/util.rs', violating: ['#[test]', 'fn a() { util::a(); }'], clean: ['#[test]', 'fn a() { assert_eq!(util::a(), 1); }'], problem: /assert nothing/ },
+  { name: 'Java test with no check', file: 'src/test/java/UtilTest.java', violating: ['@Test void a() { Util.a(); }'], clean: ['@Test void a() { assertEquals(1, Util.a()); }'], problem: /assert nothing/ },
+  { name: 'Ruby spec with no check', file: 'spec/util_spec.rb', violating: ['it "works" do', '  a', 'end'], clean: ['it "works" do', '  expect(a).to eq(1)', 'end'], problem: /assert nothing/ },
+  { name: 'Go test skipped', file: 'pkg/util_test.go', violating: ['t.Skip("later")'], clean: ['t.Errorf("x")'], problem: /skips or narrows/ },
+  { name: 'Rust test ignored', file: 'tests/util.rs', violating: ['#[ignore]'], clean: ['assert_eq!(1, 1);'], problem: /skips or narrows/ },
+  { name: 'Java test disabled', file: 'src/test/java/UtilTest.java', violating: ['@Disabled'], clean: ['assertEquals(1, 1);'], problem: /skips or narrows/ },
+  { name: 'Python test skipped', file: 'tests/test_util.py', violating: ['@unittest.skip("later")'], clean: ['assert a() == 1'], problem: /skips or narrows/ },
+  { name: 'Go lint silenced', file: 'pkg/util.go', violating: ['x := 1 //nolint'], clean: ['x := 1'], problem: /silences a checker/ },
+  { name: 'Python lint silenced', file: 'util.py', violating: ['import os  # pylint: disable=unused-import'], clean: ['import os'], problem: /silences a checker/ },
+  { name: 'Rust lint silenced', file: 'src/lib.rs', violating: ['#[allow(dead_code)]'], clean: ['#[derive(Debug)]'], problem: /silences a checker/ },
+  { name: 'Rust stub', file: 'src/lib.rs', violating: ['fn a() -> i32 { todo!() }'], clean: ['fn a() -> i32 { 1 }'], problem: /unfinished work/ },
+  { name: 'Python stub', file: 'util.py', violating: ['    raise NotImplementedError'], clean: ['    raise ValueError("x")'], problem: /unfinished work/ },
+  { name: 'Python swallowed error', file: 'util.py', violating: ['except Exception: pass'], clean: ['except Exception: log()'], problem: /unfinished work/ },
+  { name: 'Java empty catch', file: 'Util.java', violating: ['try { a(); } catch (Exception e) {}'], clean: ['try { a(); } catch (Exception e) { throw e; }'], problem: /unfinished work/ },
+];
+
+for (const { name, file, violating, clean, problem } of LANGUAGES) {
+  test(`${name} is refused, and its clean form is not`, () => {
+    assert.match(diffProblems(addedLines(file, ...violating)).join('\n'), problem);
+    assert.deepEqual(diffProblems(addedLines(file, ...clean)), []);
+  });
+}
+
+test('a test name that merely says should is not an assertion', () => {
+  assert.match(diffProblems(addedLines('test/a.test.js', "it('should add', () => { add(); });")).join('\n'), /assert nothing/);
+});
+
+test('a push is refused, not waved through, when gitleaks cannot run', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'only-git-'));
+  symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
+  const path = process.env.PATH;
+  const text = await refusal((work) => {
+    writeFileSync(join(work, 'b.js'), 'export const b = 2;\n');
+    process.env.PATH = bin;
+  }).finally(() => {
+    process.env.PATH = path;
+  });
+  assert.match(text, /gitleaks failed/);
 });
