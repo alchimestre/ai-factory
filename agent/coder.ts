@@ -189,10 +189,10 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
   });
   const status = defineTool({
     name: 'git_status',
-    description: 'Show the current branch, uncommitted changes and the last commits of the working copy.',
+    description: 'Show the current branch, uncommitted changes and the last commits of the working copy, then whether everything is pushed.',
     parameters: obj({}),
     replay: 'safe',
-    execute: async () => attempt(async () => `${await git(WORK_DIR, ['status', '--short', '--branch'])}\n\n${await git(WORK_DIR, ['log', '--oneline', '-5'])}`),
+    execute: async () => attempt(async () => `${await git(WORK_DIR, ['status', '--short', '--branch'])}\n\n${await git(WORK_DIR, ['log', '--oneline', '-5'])}\n\n${await pushFacts((args) => git(WORK_DIR, args))}`),
   });
   const askPeer = defineTool({
     name: 'ask_coder',
@@ -260,6 +260,17 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
   return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askPeer] });
+}
+
+// One line of facts about the working copy: its branch, and whether the code on it can be merged by another coder yet.
+export async function pushFacts(git: (args: string[]) => Promise<string>): Promise<string> {
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const uncommitted = (await git(['status', '--porcelain'])).split('\n').filter(Boolean).length;
+  const unpushed = await git(['rev-list', '--count', `origin/${branch}..HEAD`]).then(Number, async () => Number(await git(['rev-list', '--count', 'HEAD'])));
+  const merging = await git(['rev-parse', '--quiet', '--verify', 'MERGE_HEAD']).then(() => true, () => false);
+  const settled = unpushed === 0 && uncommitted === 0 && !merging;
+  const verdict = settled ? `everything is pushed: git_merge ${branch}` : 'not everything is pushed: do not git_merge it yet';
+  return `Facts: branch ${branch}; ${unpushed} commit(s) not on the remote; ${uncommitted} uncommitted file(s); merge in progress: ${merging ? 'yes' : 'no'}; ${verdict}.`;
 }
 
 async function commitAll(git: (args: string[]) => Promise<string>, message: string): Promise<string> {

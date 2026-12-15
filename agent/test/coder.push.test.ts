@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { pushBranch, runGit } from '../coder.ts';
+import { pushBranch, pushFacts, runGit } from '../coder.ts';
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
 process.env.GIT_CONFIG_NOSYSTEM = '1';
@@ -90,4 +90,20 @@ test('a failing push does not end the run', async () => {
   const result = await pushBranch(git, 'feat: add b');
   assert.equal(result.isError, true);
   assert.equal(result.control, undefined);
+});
+
+test('pushFacts says everything is pushed only when nothing is unpushed, uncommitted or mid-merge', async () => {
+  const { git } = await workingCopy();
+  assert.match(await pushFacts(git), /0 commit\(s\) not on the remote; 1 uncommitted file\(s\); merge in progress: no; not everything is pushed: do not git_merge it yet\./);
+  await git(['add', '--all']);
+  await git(['commit', '--message', 'feat: add b']);
+  assert.match(await pushFacts(git), /1 commit\(s\) not on the remote; 0 uncommitted.*do not git_merge/);
+  await git(['push', 'origin', 'HEAD']);
+  assert.match(await pushFacts(git), /branch main; 0 commit\(s\) not on the remote; 0 uncommitted file\(s\); merge in progress: no; everything is pushed: git_merge main\./);
+});
+
+test('pushFacts counts every commit of a branch the remote does not have yet', async () => {
+  const { git } = await workingCopy();
+  await git(['checkout', '-b', 'agents/pod/feature']);
+  assert.match(await pushFacts(git), /branch agents\/pod\/feature; [1-9]\d* commit\(s\) not on the remote.*do not git_merge/);
 });
