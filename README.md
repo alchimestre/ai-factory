@@ -21,7 +21,7 @@ Needs Node.js 24+, Docker, and one key per model provider named in the factory f
 
    `npm test` also needs `gitleaks` on the `PATH` (`brew install gitleaks`); the agent image installs it.
 
-   CI also runs `osv-scanner scan source --lockfile package-lock.json` (`brew install osv-scanner`); a known vulnerability in a dependency fails it.
+   CI also runs `osv-scanner scan source --lockfile package-lock.json` (`brew install osv-scanner`) as its own `audit` job, on every push and weekly; a known vulnerability in a dependency fails that job, not the tests.
 
 2. Start Docker, then the factory:
 

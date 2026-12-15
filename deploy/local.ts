@@ -14,10 +14,11 @@ import { parse } from 'yaml';
 import { LOCAL_PORTS_ENV } from '../agent/service.ts';
 import { destroyFactory, type Exit, removeContainers } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
-import { loadExtension, mergeSandbox, promptsWith, sandboxEnvironment } from './extensions.ts';
+import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { localLauncherEnvironment } from './launcher-env.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
 import { clearConversationStores, resetAgentState } from './reset.ts';
-import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER } from './roles.ts';
+import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, providersEnv } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
 
 type State = { token: string; ports: Record<string, number>; pids: Record<string, number> };
@@ -184,11 +185,7 @@ function launcherProcess(state: State): Process {
   const sandbox = mergeSandbox(config.sandbox, extensions);
   const env: Record<string, string> = {
     ...common(state, 'launcher-0'),
-    FACTORY_NAME: config.name,
-    ORCHESTRATOR: LAUNCHER_CALLER,
-    OBSERVERS: SANDBOX_OBSERVER,
-    CODE_REPO_DIR: join(home, 'code.git'),
-    ...sandboxEnvironment(sandbox),
+    ...localLauncherEnvironment(config.name, join(home, 'code.git'), sandbox),
   };
   return { pod: 'launcher-0', script: 'launcher/docker.ts', env };
 }
