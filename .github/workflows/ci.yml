@@ -3,6 +3,7 @@ on: push
 
 env:
   GITLEAKS_VERSION: 8.30.1
+  OSV_SCANNER_VERSION: 2.7.1
 
 jobs:
   check:
@@ -13,7 +14,7 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - name: Install gitleaks and librsvg
+      - name: Install gitleaks, osv-scanner and librsvg
         run: |
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
@@ -23,6 +24,12 @@ jobs:
           curl -fsSLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
           grep " $archive\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -
           sudo tar -xzf "$archive" -C /usr/local/bin gitleaks
+          osv="https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}"
+          curl -fsSLO "$osv/osv-scanner_linux_amd64"
+          curl -fsSLO "$osv/osv-scanner_SHA256SUMS"
+          grep " osv-scanner_linux_amd64\$" osv-scanner_SHA256SUMS | sha256sum -c -
+          sudo install osv-scanner_linux_amd64 /usr/local/bin/osv-scanner
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: osv-scanner scan source --lockfile package-lock.json

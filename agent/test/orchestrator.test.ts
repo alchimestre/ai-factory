@@ -546,17 +546,38 @@ test('a promotion answered with 500 still throws', async () => {
   });
 });
 
-test('a feature check asks for its sandbox with the integration tip as base, and the main tip when there is no integration branch', async () => {
-  const MAIN_HEAD = 'd'.repeat(40);
-  for (const [tips, expected] of [[{ integration: INTEGRATION_HEAD, main: MAIN_HEAD }, INTEGRATION_HEAD], [{ integration: null, main: MAIN_HEAD }, MAIN_HEAD]] as const) {
-    const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
-    const bases: unknown[] = [];
-    Object.assign(factory, {
-      tip: async (branch: 'integration' | 'main') => tips[branch],
-      runSandbox: async (_sha: string, _tag: string | undefined, base?: string) => (bases.push(base), READY),
-      askJudge: async () => PASS,
-    });
-    await (factory as unknown as { check: (f: string, c: string, s: string) => Promise<unknown> }).check('greet', 'commit', NEW_SHA);
-    assert.deepEqual(bases, [expected]);
-  }
+test('a feature check asks for its sandbox with the merge base of its branch, and with none when it has no branch', async () => {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
+  const bases: unknown[] = [];
+  Object.assign(factory, {
+    baseOf: async () => INTEGRATION_HEAD,
+    runSandbox: async (_sha: string, _tag: string | undefined, base?: string) => (bases.push(base), READY),
+    askJudge: async () => PASS,
+  });
+  const check = (factory as unknown as { check: (f: string, c: string, s: string, b?: string, branch?: string) => Promise<unknown> }).check.bind(factory);
+  await check('greet', 'commit', NEW_SHA, undefined, 'agents/coder-0/greet');
+  await check('greet', 'commit', NEW_SHA);
+  assert.deepEqual(bases, [INTEGRATION_HEAD, undefined]);
+});
+
+test('a delivered feature is checked by its branch name', async () => {
+  const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:60365'])), ...NO_PEERS }, 'run', () => {});
+  const branches: unknown[] = [];
+  Object.assign(factory, {
+    ask: async () => 'Done.',
+    tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : NEW_SHA),
+    check: async (_feature: string, _commit: string, _sha: string, _brief: string | undefined, branch: string | undefined) => (branches.push(branch), { feedback: 'again' }),
+  });
+  await factory.deliver('greet', 'Say hello.');
+  assert.ok(branches.length > 0);
+  assert.deepEqual([...new Set(branches)].map((branch) => String(branch).replace(/^agents\/[^/]+\//, 'agents/<coder>/')), ['agents/<coder>/greet']);
+});
+
+test('when the merge base cannot be computed the integration tip stands in and the failure is reported', async () => {
+  const events: string[] = [];
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS, codeRepo: '/nonexistent/repo.git' }, 'run', (event) => events.push(event));
+  Object.assign(factory, { tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : null) });
+  const baseOf = (factory as unknown as { baseOf: (f: string, b: string) => Promise<string | undefined> }).baseOf.bind(factory);
+  assert.equal(await baseOf('greet', 'agents/coder-0/greet'), INTEGRATION_HEAD);
+  assert.deepEqual(events, ['merge base failed']);
 });

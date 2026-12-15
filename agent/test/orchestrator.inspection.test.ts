@@ -10,7 +10,7 @@ Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM
 const SHA = 'c'.repeat(40);
 const NO_PEERS = { plannerUrl: '', reviewerUrl: '', integratorUrl: '', judgeUrl: '', launcherUrl: 'http://launcher', codeRepo: '', observer: '', reviewMerge: 'advisory' as const };
 const READY = { id: 'sb-1', status: 'ready', phases: {}, address: 'app', expiresAt: 0 };
-const EVIDENCE = { inspections: [{ path: '/', screenshot: 'AAAA', violations: [{ id: 'color-contrast', impact: 'serious', help: 'Contrast', nodes: 2 }] }] };
+const EVIDENCE = { inspections: [{ path: '/', screenshot: 'AAAA', violations: [{ id: 'color-contrast', impact: 'moderate', help: 'Contrast', nodes: 2 }] }] };
 const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
 
 function setup(inspection: () => unknown, verdict: object = PASS, address = 'app') {
@@ -115,4 +115,25 @@ test('the review request carries the evidence', async () => {
   Object.assign(factory, { call: async (_b: string, _p: string, init: RequestInit) => (bodies.push(JSON.parse(String(init.body))), { approved: true, findings: [] }) });
   await (factory as unknown as { review(w: object, s: string, p: string, e: object): Promise<unknown> }).review({ feature: 'greet', brief: 'B\nReviews: ui', scenarioSet: '' }, SHA, 'Passed.', EVIDENCE);
   assert.deepEqual(bodies[0].evidence, EVIDENCE);
+});
+
+const BLOCKED = { inspections: [{ path: '/', screenshot: '', violations: [
+  { id: 'image-alt', impact: 'critical', help: 'Images must have alternate text', nodes: 2 },
+  { id: 'color-contrast', impact: 'serious', help: 'Elements must meet contrast ratios', nodes: 1 },
+  { id: 'region', impact: 'moderate', help: 'All content should be contained by landmarks', nodes: 1 },
+] }] };
+
+test('critical and serious axe violations send the feature back to its coder, moderate ones do not', async () => {
+  const { check } = setup(() => BLOCKED);
+  const checked = await check(UI_BRIEF) as unknown as { feedback: string };
+  assert.match(checked.feedback, /^The accessibility check \(axe-core\) found violations that block the merge:/);
+  assert.match(checked.feedback, /- \/: image-alt \(critical, 2 nodes\)/);
+  assert.match(checked.feedback, /- \/: color-contrast \(serious, 1 nodes\)/);
+  assert.doesNotMatch(checked.feedback, /region/);
+});
+
+test('moderate and minor violations alone do not block the merge', async () => {
+  const lenient = { inspections: [{ path: '/', screenshot: '', violations: [{ id: 'region', impact: 'moderate', help: 'h', nodes: 1 }, { id: 'x', impact: null, help: 'h', nodes: 1 }] }] };
+  const { check } = setup(() => lenient);
+  assert.match((await check(UI_BRIEF)).passed, /Delivered/);
 });

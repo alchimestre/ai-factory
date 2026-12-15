@@ -21,6 +21,8 @@ Needs Node.js 24+, Docker, and one key per model provider named in the factory f
 
    `npm test` also needs `gitleaks` on the `PATH` (`brew install gitleaks`); the agent image installs it.
 
+   CI also runs `osv-scanner scan source --lockfile package-lock.json` (`brew install osv-scanner`); a known vulnerability in a dependency fails it.
+
 2. Start Docker, then the factory:
 
    ```sh
@@ -198,7 +200,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.buildImage` (required), `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
 | `sandbox.fetchImage` (required) | Image of the pod that fetches the commit's source before the build |
 | `sandbox.ttlSeconds` (required) | Seconds a sandbox lives before it is removed |
-| `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks the `ui` and `ux` reviewers see (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
+| `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks of briefs with a `ui` or `ux` review: the reviewers see them, and critical or serious axe-core violations send the feature back to its coder (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.mutationCommand` | Optional shell command run after a feature's build passes, with `$CHANGED_FILES` naming a file that lists the paths the feature changed relative to the integration branch; its exit status fails the build. Unset: no mutation run. The example factories run Stryker over changed JavaScript and TypeScript files; set another tool's command for another stack |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |

@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { branchTip } from '../branch-tip.ts';
+import { branchTip, mergeBase } from '../branch-tip.ts';
 
 // A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -29,4 +29,21 @@ test('a branch that does not exist is null, and a name that only ends like one i
 
 test('an unknown remote throws instead of answering null', async () => {
   await assert.rejects(branchTip(join(dir, 'nowhere'), 'main'));
+});
+
+test('the merge base is the newest integration commit a branch contains, even after integration moved on', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'merge-base-'));
+  const run = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' }).trim();
+  run('init', '--quiet', '--initial-branch=integration');
+  run('commit', '--quiet', '--allow-empty', '-m', 'first');
+  run('checkout', '--quiet', '-b', 'agents/coder-0/greet');
+  run('commit', '--quiet', '--allow-empty', '-m', 'feature work');
+  run('checkout', '--quiet', 'integration');
+  run('commit', '--quiet', '--allow-empty', '-m', 'other feature');
+  const merged = run('rev-parse', 'HEAD');
+  run('checkout', '--quiet', 'agents/coder-0/greet');
+  run('merge', '--quiet', '--no-edit', 'integration');
+  run('checkout', '--quiet', 'integration');
+  run('commit', '--quiet', '--allow-empty', '-m', 'a third feature, after the merge');
+  assert.equal(await mergeBase(repo, 'agents/coder-0/greet', 'integration'), merged);
 });

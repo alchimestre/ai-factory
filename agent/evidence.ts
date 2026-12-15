@@ -34,6 +34,15 @@ export function violationsText(evidence: Evidence): string {
   return `EVIDENCE: the running app, one screenshot per page below, in this order, and the accessibility violations axe-core found:\n${lines.join('\n')}`;
 }
 
+const BLOCKING_IMPACTS = ['critical', 'serious'];
+
+// The accessibility violations a feature may not merge with: axe-core's critical and serious ones, one line each with its page.
+export function blockingViolations(evidence: Evidence): string[] {
+  return evidence.inspections.flatMap(({ path, violations }) => violations
+    .filter((violation) => violation.impact !== null && BLOCKING_IMPACTS.includes(violation.impact))
+    .map((violation) => `${path}: ${violation.id} (${violation.impact}, ${violation.nodes} nodes): ${violation.help}`));
+}
+
 export function screenshotsOf(evidence: Evidence): string[] {
   return evidence.inspections.map((inspection) => inspection.screenshot).filter(Boolean);
 }

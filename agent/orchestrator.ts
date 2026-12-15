@@ -7,9 +7,9 @@ import { askAgent, INTEGRATION } from './coder.ts';
 import type { ModelSpec } from './model.ts';
 import { agentOf, DATA_DIR, MAX_BODY_BYTES } from './service.ts';
 import { applyLesson, loadSkillSet, renderSkills, type SkillSet } from './skills.ts';
-import { type Evidence, fitEvidence } from './evidence.ts';
+import { blockingViolations, type Evidence, fitEvidence, parseEvidence } from './evidence.ts';
 import { tracked } from './telemetry.ts';
-import { branchTip } from './branch-tip.ts';
+import { branchTip, mergeBase } from './branch-tip.ts';
 import { type Review, type ReviewMerge } from './reviewer.ts';
 import type { SkeletonFile } from './skeleton.ts';
 import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
@@ -311,7 +311,7 @@ export class Factory {
         return { delivered: false, rounds: round, text, branch, history };
       }
       lastDelivered = sha;
-      let checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha, brief);
+      let checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha, brief, branch);
       if ('feedback' in checked) {
         feedback = checked.feedback;
         history.push(feedback);
@@ -367,9 +367,9 @@ export class Factory {
     return branchTip(this.peers.codeRepo, branch);
   }
 
-  private async check(feature: string, commit: string, sha: string, brief?: string): Promise<Checked> {
+  private async check(feature: string, commit: string, sha: string, brief?: string, branch?: string): Promise<Checked> {
     const built = () => ({ passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` });
-    const base = (await this.tip(INTEGRATION)) ?? (await this.tip('main')) ?? undefined;
+    const base = branch === undefined ? undefined : await this.baseOf(feature, branch);
     return this.withSandbox<Checked>(sha, undefined, feature, async (sandbox) => {
       const verdict = await this.judgeAndRebuild(feature, sha, sandbox.address);
       if ('feedback' in verdict) return verdict;
@@ -378,11 +378,26 @@ export class Factory {
       if (verdict.verdict === 'pass') {
         const passed = `Delivered ${commit}: ${verdict.passed} acceptance scenarios pass.`;
         const evidence = brief === undefined ? undefined : await this.inspect(feature, sha, sandbox, brief, verdict);
+        const parsed = parseEvidence(evidence);
+        const blocking = typeof parsed === 'string' ? [] : blockingViolations(parsed);
+        if (blocking.length) return { feedback: `The accessibility check (axe-core) found violations that block the merge:\n${blocking.map((line) => `- ${line}`).join('\n')}\nFix them and push again.` };
         return evidence ? { passed, evidence } : { passed };
       }
       if (verdict.verdict === 'unsure') return { outcome: stopText({ feature, commit, scenarios: verdict.unsure }) };
       return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map((behaviour) => `- ${behaviour}`).join('\n')}` };
     }, { built, base });
+  }
+
+  // What a feature changed is measured against the integration state it builds on: the newest commit it shares with the integration branch (main while there is none).
+  // When that cannot be computed, the whole difference to the integration tip stands in: more files than the feature changed, never fewer.
+  private async baseOf(feature: string, branch: string): Promise<string | undefined> {
+    const integration = (await this.tip(INTEGRATION)) === null ? 'main' : INTEGRATION;
+    try {
+      return await mergeBase(this.peers.codeRepo, branch, integration);
+    } catch (error) {
+      this.report('merge base failed', { feature, branch, error: String(error).slice(0, MAX_REVIEW_ERROR_CHARS) });
+      return (await this.tip(integration)) ?? undefined;
+    }
   }
 
   // The one place a sandbox lives: run it, report it, answer a failed build with its feedback, refuse a status that is neither ready nor built, and destroy it however `use` ends.
