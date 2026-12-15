@@ -15,7 +15,7 @@ import type { SkeletonFile } from './skeleton.ts';
 import { deliverPlan, type FeatureResult } from './deliver-plan.ts';
 
 import { briefFor, parsePages, parseReviews, storePlan } from './brief.ts';
-import { requestedDesigns, waitingPlans, waitingSkeletons } from './publish-brief.ts';
+import { outlinedPlans, requestedDesigns, waitingPlans, waitingSkeletons } from './publish-brief.ts';
 import { askPerson, humanTimeoutMs, type About, type PersonAnswer } from './questions.ts';
 import { firstUserText } from './conversation.ts';
 import type { Coder, CoderPool } from './coder-pool.ts';
@@ -181,6 +181,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
         return outcome(`The planner failed: ${error}`, true);
       } finally {
         requestedDesigns.delete(run);
+        outlinedPlans.delete(run);
       }
     },
   });

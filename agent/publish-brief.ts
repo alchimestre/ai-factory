@@ -20,6 +20,11 @@ export const SKELETON_HEADING_REFUSAL = 'publish the shared skeleton with publis
 export const requestedDesigns = new Set<string>();
 const MAX_DESIGN_REQUEST_BODY_BYTES = 1024;
 
+// The plans, by plan id, whose Outline was accepted; the skeleton and the closing sections are refused before it. The orchestrator drops an id when that plan's delivery ends.
+export const outlinedPlans = new Set<string>();
+const AFTER_OUTLINE_HEADINGS = new Set(['assumptions', 'too large']);
+const OUTLINE_FIRST = 'publish the Outline first';
+
 // POST /plan/design-requested: a planner tells that it asked the designer for this plan. Repeating it is harmless.
 export async function recordDesignRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (requireCaller(request, response, PLANNER) === undefined) return;
@@ -56,8 +61,11 @@ export async function publishBrief(request: IncomingMessage, response: ServerRes
   if ((heading as string).trim().toLowerCase() === 'shared skeleton') throw new BadRequest(SKELETON_HEADING_REFUSAL);
   const accept = waitingPlans.get(planId as string);
   if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
-  if ((heading as string).trim().toLowerCase() === 'outline') refuseUnreadableOutline(text as string);
+  const name = (heading as string).trim().toLowerCase();
+  if (AFTER_OUTLINE_HEADINGS.has(name) && !outlinedPlans.has(planId as string)) throw new BadRequest(OUTLINE_FIRST);
+  if (name === 'outline') refuseUnreadableOutline(text as string);
   accept((heading as string).trim(), text as string);
+  if (name === 'outline') outlinedPlans.add(planId as string);
   response.writeHead(HTTP_NO_CONTENT).end();
 }
 
@@ -70,6 +78,7 @@ export async function publishSkeleton(request: IncomingMessage, response: Server
   if (problem) throw new BadRequest(problem);
   const accept = waitingSkeletons.get(planId);
   if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
+  if (!outlinedPlans.has(planId)) throw new BadRequest(OUTLINE_FIRST);
   accept(files as SkeletonFile[]);
   response.writeHead(HTTP_NO_CONTENT).end();
 }

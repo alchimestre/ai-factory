@@ -6,7 +6,7 @@ const TOKEN = 'factory-test-token';
 process.env.FACTORY_TOKEN = TOKEN;
 // service.ts reads FACTORY_TOKEN when loaded, so everything that imports it is loaded after the variable is set.
 const { createServer } = await import('../service.ts');
-const { MAX_BRIEF_BODY_BYTES, publishBrief, publishSkeleton, waitingPlans, waitingSkeletons } = await import('../publish-brief.ts');
+const { MAX_BRIEF_BODY_BYTES, outlinedPlans, publishBrief, publishSkeleton, waitingPlans, waitingSkeletons } = await import('../publish-brief.ts');
 const { plannerExtension } = await import('../planner.ts');
 
 const server = createServer((request, response) => publishBrief(request, response));
@@ -141,19 +141,37 @@ test('publish_skeleton refuses no files, 11 files, an absolute path, a .. path a
 test('the skeleton route hands the files of a waiting plan on and refuses a bad body', async () => {
   const files = [{ path: 'server.js', content: 'listen(8080)' }];
   const received: unknown[] = [];
+  outlinedPlans.delete('run');
   waitingSkeletons.set('run', (given) => void received.push(given));
   const route = createServer((request, response) => publishSkeleton(request, response));
   await new Promise<void>((resolve) => route.listen(0, '127.0.0.1', resolve));
   const send = (body: unknown) => fetch(`http://127.0.0.1:${(route.address() as AddressInfo).port}/plan/skeleton`, { method: 'POST', headers: { 'x-factory-caller': 'planner-0', 'x-factory-token': TOKEN }, body: JSON.stringify(body) });
   try {
+    assert.equal((await send({ planId: 'run', files })).status, 400);
+    assert.deepEqual(received, []);
+    outlinedPlans.add('run');
     assert.equal((await send({ planId: 'run', files })).status, 204);
     assert.deepEqual(received, [files]);
     assert.equal((await send({ planId: 'run', files: [] })).status, 400);
     assert.equal((await send({ planId: 'other', files })).status, 404);
   } finally {
+    outlinedPlans.delete('run');
     route.closeAllConnections();
     route.close();
   }
+});
+
+test('Assumptions and Too large are refused until the Outline is accepted', async () => {
+  accepted.length = 0;
+  outlinedPlans.delete('run');
+  const outline = '- alpha — Depends on: none';
+  assert.equal((await post({ planId: 'run', heading: 'Assumptions', text: '- a' })).status, 400);
+  assert.equal((await post({ planId: 'run', heading: 'Too large', text: '- a: why' })).status, 400);
+  assert.equal(accepted.length, 0);
+  assert.equal((await post({ planId: 'run', heading: 'Outline', text: outline })).status, 204);
+  assert.equal((await post({ planId: 'run', heading: 'Assumptions', text: '- a' })).status, 204);
+  assert.deepEqual(accepted.map(([heading]) => heading), ['Outline', 'Assumptions']);
+  outlinedPlans.delete('run');
 });
 
 test('publish_brief refuses a feature heading and points at write_brief', async () => {
