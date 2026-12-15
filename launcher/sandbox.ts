@@ -36,13 +36,13 @@ const MUTATION_CONFIG = {
   thresholds: { high: 80, low: MUTATION_SCORE_FLOOR, break: MUTATION_SCORE_FLOOR },
   cleanTempDir: 'always',
 };
-const NOT_MUTATED = ['**/*.test.*', '**/*.spec.*', 'test/**', 'tests/**', 'factory/**', 'server.js'].map((glob) => `--mutate '!${glob}'`).join(' ');
+const NOT_MUTATED = ['**/*.test.*', '**/*.spec.*', 'test/**', 'tests/**', 'factory/**', 'server.js'].map((glob) => `,!${glob}`).join('');
 // The base commit is extracted beside the work tree, so the files that differ from it are the change under test; it is removed before anything else runs.
 export const BASE_DIR = '.factory-base';
 const CHANGED_FILES = '/tmp/changed-files';
-const FIND_CHANGED = `if [ -d ${BASE_DIR} ]; then find . -path ./${BASE_DIR} -prune -o -type f -print | while IFS= read -r file; do cmp -s "$file" "${BASE_DIR}/$file" || echo "\${file#./}"; done > ${CHANGED_FILES}; rm -rf ${BASE_DIR}; else : > ${CHANGED_FILES}; fi`;
-// Only a build given a base commit mutates anything, and only the changed JavaScript and TypeScript files.
-const MUTATE_CHANGED = `if [ -s ${CHANGED_FILES} ]; then set --; while IFS= read -r file; do case "$file" in *.js|*.mjs|*.cjs|*.ts) set -- "$@" --mutate "$file";; esac; done < ${CHANGED_FILES}; if [ $# -gt 0 ]; then printf '%s' '${JSON.stringify(MUTATION_CONFIG)}' > ${MUTATION_CONFIG_FILE} && npx --yes @stryker-mutator/core@${STRYKER_VERSION} run ${NOT_MUTATED} "$@" ${MUTATION_CONFIG_FILE}; fi; fi`;
+const FIND_CHANGED = `if [ -d ${BASE_DIR} ]; then find . -path ./${BASE_DIR} -prune -o -type f -print | while IFS= read -r file; do cmp -s "$file" "${BASE_DIR}/$file" 2>/dev/null || echo "\${file#./}"; done > ${CHANGED_FILES}; rm -rf ${BASE_DIR}; else : > ${CHANGED_FILES}; fi`;
+// Only a build given a base commit mutates anything, and only the changed JavaScript and TypeScript files. One --mutate value: a repeated flag replaces the one before it; the exclusions come last because the last matching pattern wins. A file name with a comma is not mutated.
+const MUTATE_CHANGED = `if [ -s ${CHANGED_FILES} ]; then mutate=''; while IFS= read -r file; do case "$file" in *.js|*.mjs|*.cjs|*.ts) mutate="$mutate,$file";; esac; done < ${CHANGED_FILES}; if [ -n "$mutate" ]; then printf '%s' '${JSON.stringify(MUTATION_CONFIG)}' > ${MUTATION_CONFIG_FILE} && npx --yes @stryker-mutator/core@${STRYKER_VERSION} run --mutate "\${mutate#,}${NOT_MUTATED}" ${MUTATION_CONFIG_FILE}; fi; fi`;
 
 type PhaseState = 'running' | 'succeeded' | 'failed';
 type RunState = 'starting' | 'ready' | 'none' | 'failed';

@@ -36,15 +36,15 @@ test('only the files that differ from the base are mutated, and a failing mutati
   const changed = sandbox({ mutationStatus: 1, edits: { 'src/b.js': 'export const b = 2;\n', 'README.md': 'y' } });
   assert.equal(build('true', changed).status, 1);
   const args = changed.args() ?? '';
-  assert.match(args, /--mutate src\/b\.js/);
-  assert.doesNotMatch(args, /--mutate a\.js|README/);
+  assert.match(args, /--mutate src\/b\.js,!/);
+  assert.doesNotMatch(args, /a\.js|README/);
   assert.equal(build('true', sandbox({ edits: { 'a.js': 'export const a = 2;\n' } })).status, 0);
 });
 
 test('a new file counts as changed', () => {
   const added = sandbox({ edits: { 'src/new.js': 'export const n = 1;\n' } });
   build('true', added);
-  assert.match(added.args() ?? '', /--mutate src\/new\.js/);
+  assert.match(added.args() ?? '', /--mutate src\/new\.js,!/);
 });
 
 test('nothing runs when no source file differs, or when there is no base commit', () => {
@@ -78,5 +78,16 @@ test('the mutation run is configured to break under the score floor and to leave
   const config = JSON.parse(readFileSync(join(run.root, 'config.json'), 'utf8'));
   assert.equal(config.thresholds.break, MUTATION_SCORE_FLOOR);
   const args = run.args() ?? '';
-  for (const glob of ['**/*.test.*', 'test/**', 'factory/**', 'server.js']) assert.ok(args.includes(`--mutate !${glob}`), glob);
+  for (const glob of ['**/*.test.*', 'test/**', 'factory/**', 'server.js']) assert.ok(args.includes(`,!${glob}`), glob);
+});
+
+test('several changed files go in one list, with the exclusions after them as one --mutate value', () => {
+  const run = sandbox({ edits: { 'a.js': 'export const a = 2;\n', 'src/b.js': 'export const b = 2;\n', 'src/c.ts': 'export const c = 1;\n' } });
+  build('true', run);
+  const args = run.args() ?? '';
+  assert.equal(args.match(/--mutate/g)?.length, 1);
+  const [, list] = args.match(/--mutate (\S+)/) ?? [];
+  const entries = list.split(',');
+  assert.deepEqual(entries.filter((entry) => !entry.startsWith('!')).sort(), ['a.js', 'src/b.js', 'src/c.ts']);
+  assert.ok(entries.findIndex((entry) => entry.startsWith('!')) > entries.findLastIndex((entry) => !entry.startsWith('!')));
 });
