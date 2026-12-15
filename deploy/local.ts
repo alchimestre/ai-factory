@@ -195,6 +195,7 @@ function launcherProcess(state: State): Process {
     RUN_COMMAND: sandbox.runCommand,
     SANDBOX_ENV: JSON.stringify(sandbox.env ?? {}),
   };
+  if (sandbox.mutationCommand) env.MUTATION_COMMAND = sandbox.mutationCommand;
   if (sandbox.runImage) env.RUN_IMAGE = sandbox.runImage;
   if (sandbox.browserImage) env.BROWSER_IMAGE = sandbox.browserImage;
   if (sandbox.buildDeadlineSeconds) env.BUILD_DEADLINE_SECONDS = String(sandbox.buildDeadlineSeconds);

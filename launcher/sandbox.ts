@@ -24,25 +24,11 @@ export const BUILD_LOG_TAIL_BYTES = 4000;
 // Fetch extracts as this uid, so the build (same uid) can write what fetch left; must match the build image's USER.
 export const SANDBOX_UID = 1000;
 
-export const MUTATION_SCORE_FLOOR = 60;
-const STRYKER_VERSION = '10.1.1';
-const MUTATION_CONFIG_FILE = '/tmp/stryker.config.json';
-const MUTATION_CONFIG = {
-  testRunner: 'command',
-  commandRunner: { command: 'npm test' },
-  coverageAnalysis: 'off',
-  reporters: ['clear-text'],
-  clearTextReporter: { allowColor: false, logTests: false },
-  thresholds: { high: 80, low: MUTATION_SCORE_FLOOR, break: MUTATION_SCORE_FLOOR },
-  cleanTempDir: 'always',
-};
-const NOT_MUTATED = ['**/*.test.*', '**/*.spec.*', 'test/**', 'tests/**', 'factory/**', 'server.js'].map((glob) => `,!${glob}`).join('');
 // The base commit is extracted beside the work tree, so the files that differ from it are the change under test; it is removed before anything else runs.
 export const BASE_DIR = '.factory-base';
+// The mutation command reads the changed files, one path per line, from the file this variable names.
 const CHANGED_FILES = '/tmp/changed-files';
 const FIND_CHANGED = `if [ -d ${BASE_DIR} ]; then find . -path ./${BASE_DIR} -prune -o -type f -print | while IFS= read -r file; do cmp -s "$file" "${BASE_DIR}/$file" 2>/dev/null || echo "\${file#./}"; done > ${CHANGED_FILES}; rm -rf ${BASE_DIR}; else : > ${CHANGED_FILES}; fi`;
-// Only a build given a base commit mutates anything, and only the changed JavaScript and TypeScript files. One --mutate value: a repeated flag replaces the one before it; the exclusions come last because the last matching pattern wins. A file name with a comma is not mutated.
-const MUTATE_CHANGED = `if [ -s ${CHANGED_FILES} ]; then mutate=''; while IFS= read -r file; do case "$file" in *.js|*.mjs|*.cjs|*.ts) mutate="$mutate,$file";; esac; done < ${CHANGED_FILES}; if [ -n "$mutate" ]; then printf '%s' '${JSON.stringify(MUTATION_CONFIG)}' > ${MUTATION_CONFIG_FILE} && npx --yes @stryker-mutator/core@${STRYKER_VERSION} run --mutate "\${mutate#,}${NOT_MUTATED}" ${MUTATION_CONFIG_FILE}; fi; fi`;
 
 type PhaseState = 'running' | 'succeeded' | 'failed';
 type RunState = 'starting' | 'ready' | 'none' | 'failed';
@@ -67,6 +53,7 @@ export interface SandboxConfig {
   buildImage: string;
   runImage?: string;
   buildCommand: string;
+  mutationCommand?: string;
   runCommand: string;
   npmRegistry: string;
   env?: Record<string, string>;
@@ -224,11 +211,13 @@ export function workClaim(id: string, sha: string, observer: string, expiresAt: 
   };
 }
 
-export function fetchJob(id: string, archiveUrl: string, config: SandboxConfig, baseUrl?: string) {
+// `archiveUrl` issues a one-use download address for a commit. The base commit is fetched only for a factory that has a mutation command to use it.
+export function fetchJob({ id, sha, base }: Pick<Sandbox, 'id' | 'sha' | 'base'>, config: SandboxConfig, archiveUrl: (sha: string) => string) {
+  const baseUrl = base && config.mutationCommand ? archiveUrl(base) : undefined;
   const container = {
     name: 'fetch',
     image: config.fetchImage,
-    env: [{ name: 'ARCHIVE_URL', value: archiveUrl }, ...(baseUrl ? [{ name: 'BASE_URL', value: baseUrl }] : [])],
+    env: [{ name: 'ARCHIVE_URL', value: archiveUrl(sha) }, ...(baseUrl ? [{ name: 'BASE_URL', value: baseUrl }] : [])],
     command: ['sh', '-c', `set -eo pipefail; wget -q -O - "$ARCHIVE_URL" | tar xz -C ${WORK_DIR} --strip-components=1; if [ -n "$BASE_URL" ]; then mkdir ${WORK_DIR}/${BASE_DIR}; wget -q -O - "$BASE_URL" | tar xz -C ${WORK_DIR}/${BASE_DIR} --strip-components=1; fi`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
@@ -328,10 +317,14 @@ export function inspectionEgress(id: string, name: string, appPodIp: string, reg
   };
 }
 
-// A repository's factory/build and factory/run replace the factory's commands. Mutation testing of the files that differ from the base commit follows either build, so the repository cannot skip it.
-export function buildScript({ buildCommand }: Pick<SandboxConfig, 'buildCommand'>): string {
-  return `${FIND_CHANGED}; if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${buildCommand}; fi && ${MUTATE_CHANGED}`;
+// A repository's factory/build and factory/run replace the factory's commands. The mutation command, when the factory sets one, runs after either build on the files that differ from the base commit, so the repository cannot skip it; its exit status is the build's.
+export function buildScript({ buildCommand, mutationCommand }: Pick<SandboxConfig, 'buildCommand' | 'mutationCommand'>): string {
+  const build = `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${buildCommand}; fi`;
+  if (!mutationCommand) return build;
+  return `${FIND_CHANGED}; ${build} && if [ -s ${CHANGED_FILES} ]; then CHANGED_FILES=${CHANGED_FILES} sh -c ${shellQuote(mutationCommand)}; fi`;
 }
+
+const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
 export function runScript({ runCommand }: Pick<SandboxConfig, 'runCommand'>): string {
   return `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${runCommand}; fi`;

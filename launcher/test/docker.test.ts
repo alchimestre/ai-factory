@@ -11,6 +11,7 @@ Object.assign(process.env, {
   FETCH_IMAGE: 'fetch',
   BUILD_IMAGE: 'build',
   BUILD_COMMAND: 'true',
+  MUTATION_COMMAND: 'true',
   RUN_COMMAND: 'true',
 });
 const { sandboxes, start, destroy: destroyWith, runDocker } = (await import('../docker.ts')).testing;
@@ -271,6 +272,17 @@ test('a sandbox given a base commit extracts it beside the work tree after the c
   const fetches = calls.filter(isFetchRun);
   assert.equal(fetches.length, 2);
   assert.match(fetches[1].at(-1) ?? '', /mkdir \/work\/\.factory-base && tar x -C \/work\/\.factory-base/);
+  await destroy((body as { id: string }).id);
+});
+
+test('a base commit whose archive fails fails the fetch and starts no build', async () => {
+  stub(() => undefined);
+  deps.archive = ((sha: string) => ({ stdout: null, exit: Promise.resolve(sha.startsWith('b') ? { code: 128, output: 'bad object' } : ok) })) as typeof deps.archive;
+  const [, body] = start('c'.repeat(40), 'obs', deps, undefined, 'b'.repeat(40));
+  const sandbox = sandboxes.get((body as { id: string }).id);
+  await until(() => sandbox?.fetch === 'failed');
+  assert.match(sandbox?.failureLog ?? '', /bad object/);
+  assert.equal(calls.some(isBuildRun), false);
   await destroy((body as { id: string }).id);
 });
 

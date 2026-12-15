@@ -117,3 +117,10 @@ test('only the keys present replace the factory settings', () => {
   const base = { buildImage: 'a', buildCommand: 'b', runCommand: 'c' };
   assert.deepEqual(mergeOverrides(base, { buildImage: 'z' }), { buildImage: 'z', buildCommand: 'b', runCommand: 'c' });
 });
+
+test('a project may override the mutation command, and only that key changes', () => {
+  assert.deepEqual(parseProjectSandbox('{"mutationCommand":"cargo mutants"}'), { mutationCommand: 'cargo mutants' });
+  const base = { buildImage: 'a', buildCommand: 'b', mutationCommand: 'm', runCommand: 'c' };
+  assert.deepEqual(mergeOverrides(base, { mutationCommand: 'cargo mutants' }), { ...base, mutationCommand: 'cargo mutants' });
+  assert.throws(() => parseProjectSandbox('{"mutationCommand":1}'), /must be a string/);
+});

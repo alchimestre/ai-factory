@@ -200,6 +200,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.ttlSeconds` (required) | Seconds a sandbox lives before it is removed |
 | `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks the `ui` and `ux` reviewers see (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
+| `sandbox.mutationCommand` | Optional shell command run after a feature's build passes, with `$CHANGED_FILES` naming a file that lists the paths the feature changed relative to the integration branch; its exit status fails the build. Unset: no mutation run. The example factories run Stryker over changed JavaScript and TypeScript files; set another tool's command for another stack |
 | `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
 | `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
@@ -340,7 +341,7 @@ npm test
 - One orchestrator: specifications run one at a time.
 - Coders cannot run code; every check happens in a sandbox.
 - Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
-- A feature's build ends with a Stryker mutation run over the JavaScript and TypeScript files it changed relative to the integration branch (not `server.js`, tests or `factory/`) and fails under a 60% score; the build image needs the npm registry for it. Integration builds do not run it.
+- A feature's build ends with `sandbox.mutationCommand` when the factory sets one, over the files the feature changed relative to the integration branch. The example factories mutate changed JavaScript and TypeScript files (not `server.js`, tests or `factory/`) with Stryker and fail under a 60% score, which needs the npm registry in the build image. Integration builds do not run it.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
 - The factories view has no login: whoever reaches its port sees pod, feature and model names. Its buttons answer only callers on the same machine.
 - A command started from the factories view stops when the view does.

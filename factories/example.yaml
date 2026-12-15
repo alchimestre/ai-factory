@@ -31,6 +31,19 @@ sandbox:
   fetchImage: alpine:3.25
   buildImage: node:26-alpine
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
+  # Runs after the build of a feature, with the files it changed listed in $CHANGED_FILES; a non-zero exit fails the build. Unset: no mutation testing.
+  mutationCommand: |
+    set -e
+    mutate=''
+    while IFS= read -r file; do
+      case "$file" in
+        *.test.*|*.spec.*|test/*|tests/*|*/test/*|*/tests/*|*/__tests__/*|factory/*|server.js) ;;
+        *.js|*.mjs|*.cjs|*.ts) mutate="$mutate,$file" ;;
+      esac
+    done < "$CHANGED_FILES"
+    [ -n "$mutate" ] || exit 0
+    printf '%s' '{"testRunner":"command","commandRunner":{"command":"npm test"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
+    npx --yes @stryker-mutator/core@10.1.1 run --mutate "${mutate#,}" /tmp/stryker.config.json
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   ttlSeconds: 7200
 

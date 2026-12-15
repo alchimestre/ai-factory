@@ -47,6 +47,7 @@ const config = {
   buildImage: required('BUILD_IMAGE'),
   runImage: process.env.RUN_IMAGE || required('BUILD_IMAGE'),
   buildCommand: required('BUILD_COMMAND'),
+  mutationCommand: process.env.MUTATION_COMMAND || undefined,
   runCommand: required('RUN_COMMAND'),
   browserImage: process.env.BROWSER_IMAGE || DEFAULT_BROWSER_IMAGE,
   env: JSON.parse(process.env.SANDBOX_ENV ?? '{}') as Record<string, string>,
@@ -215,7 +216,7 @@ async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   const settings = mergeOverrides(config, loadOverrides(join(dirname(config.codeRepo), 'project-sandbox.json')));
   if (!process.env.RUN_IMAGE) settings.runImage = settings.buildImage;
   sandbox.fetch = 'running';
-  const fetched = await fetchSource(sandbox, deps);
+  const fetched = await fetchSource(sandbox, deps, settings);
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'fetch', fetched)) return;
   sandbox.build = 'running';
   const container = `${containerOf(sandbox)}-build`;
@@ -227,7 +228,7 @@ async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
 }
 
 // Extracts the commit as root, then hands the files to the uid that builds and runs them.
-async function fetchSource(sandbox: LocalSandbox, deps: Deps): Promise<Exit> {
+async function fetchSource(sandbox: LocalSandbox, deps: Deps, settings: typeof config): Promise<Exit> {
   const created = await deps.docker(['volume', 'create', '--label', config.label, volumeOf(sandbox)]);
   if (sandbox.deleting || created.code !== 0) return created;
   const cached = await ensureCache(deps);
@@ -238,7 +239,7 @@ async function fetchSource(sandbox: LocalSandbox, deps: Deps): Promise<Exit> {
   const args = ['run', '--rm', '--interactive', '--name', container, '--label', config.label, ...cacheArgs(), '--volume', `${volumeOf(sandbox)}:${WORK_DIR}`, config.fetchImage, 'sh', '-c', extract];
   const [archived, extracted] = await Promise.all([archive.exit, deps.docker(args, { deadlineSeconds: FETCH_DEADLINE_SECONDS, container, input: archive.stdout ?? undefined })]);
   if (archived.code !== 0) return archived;
-  return extracted.code === 0 && sandbox.base ? extractBase(sandbox, deps) : extracted;
+  return extracted.code === 0 && sandbox.base && settings.mutationCommand ? extractBase(sandbox, deps) : extracted;
 }
 
 // The base commit goes beside the work tree, where the build finds the files that differ from it.

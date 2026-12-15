@@ -10,6 +10,7 @@ export type SandboxSettings = {
   runImage?: string;
   browserImage?: string;
   buildCommand: string;
+  mutationCommand?: string;
   runCommand: string;
   ttlSeconds: number;
   allowedHosts?: string[];

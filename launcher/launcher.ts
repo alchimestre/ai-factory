@@ -42,6 +42,7 @@ const config = {
   fetchImage: required('FETCH_IMAGE'),
   buildImage: required('BUILD_IMAGE'),
   buildCommand: required('BUILD_COMMAND'),
+  mutationCommand: process.env.MUTATION_COMMAND || undefined,
   runCommand: required('RUN_COMMAND'),
   browserImage: process.env.BROWSER_IMAGE || DEFAULT_BROWSER_IMAGE,
   npmRegistry: required('NPM_REGISTRY'),
@@ -163,7 +164,7 @@ async function advance(sandbox: Sandbox, action: Action): Promise<void> {
   const { id } = sandbox;
   if (action) log('sandbox step', { id, action });
   if (action === 'destroy') return removeSandbox(id);
-  if (action === 'fetch') return createOrKeep('job', fetchJob(id, issueArchiveUrl(sandbox), config, sandbox.base ? issueArchiveUrl({ id, sha: sandbox.base }) : undefined));
+  if (action === 'fetch') return createOrKeep('job', fetchJob(sandbox, config, (sha) => issueArchiveUrl({ id, sha })));
   if (action === 'build') return createOrKeep('job', buildJob(id, config));
   if (action !== 'run') return;
   await createOrKeep('service', appService(id));

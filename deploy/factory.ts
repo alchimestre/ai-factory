@@ -192,6 +192,7 @@ function launcherEnv(): PodEnv[] {
     ...json(sandbox.resources, 'SANDBOX_RESOURCES'),
     ...(sandbox.buildDeadlineSeconds ? [value('BUILD_DEADLINE_SECONDS', String(sandbox.buildDeadlineSeconds))] : []),
     value('BUILD_COMMAND', sandbox.buildCommand),
+    ...(sandbox.mutationCommand ? [value('MUTATION_COMMAND', sandbox.mutationCommand)] : []),
     value('NPM_REGISTRY', `http://${npmCacheHost(ns)}:${NPM_CACHE_PORT}/`),
     value('RUN_COMMAND', sandbox.runCommand),
     { name: 'AGENTS_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },

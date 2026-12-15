@@ -86,7 +86,7 @@ const SANDBOX_CONFIG: SandboxConfig = {
 type PodManifest = { spec: { securityContext?: { runAsUser?: number }; template?: { spec: { securityContext?: { runAsUser?: number } } } } };
 
 test('fetch, build and run pods share one uid, so files fetch extracts stay writable by the build', () => {
-  const manifests = [fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG), buildJob('sb', SANDBOX_CONFIG), runPod('sb', SANDBOX_CONFIG)] as PodManifest[];
+  const manifests = [fetchJob({ id: 'sb', sha: 'a'.repeat(40) }, SANDBOX_CONFIG, archiveAt), buildJob('sb', SANDBOX_CONFIG), runPod('sb', SANDBOX_CONFIG)] as PodManifest[];
   for (const manifest of manifests) assert.equal((manifest.spec.template?.spec ?? manifest.spec).securityContext?.runAsUser, SANDBOX_UID);
 });
 
@@ -115,13 +115,20 @@ test('local sandboxes take the pod limits in Docker units, and the pod defaults 
   assert.deepEqual(dockerLimits({}), ['--cpus', '2', '--memory', '2g']);
 });
 
+const archiveAt = (sha: string) => `https://example.invalid/${sha}.tgz`;
+
 test('a base commit is kept on the claim and read back, and the fetch job extracts it only when there is one', () => {
   const base = 'b'.repeat(40);
   const claim = workClaim('sb', 'a'.repeat(40), 'obs', 1, base);
   assert.equal(observe(claim, new Map(), new Map()).base, base);
   assert.equal(observe(workClaim('sb', 'a'.repeat(40), 'obs', 1), new Map(), new Map()).base, undefined);
   const envNames = (job: object) => (job as { spec: { template: { spec: { containers: { env: { name: string }[] }[] } } } }).spec.template.spec.containers[0].env.map((entry) => entry.name);
-  assert.deepEqual(envNames(fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG, 'https://example.invalid/b.tgz')), ['ARCHIVE_URL', 'BASE_URL']);
-  assert.deepEqual(envNames(fetchJob('sb', 'https://example.invalid/a.tgz', SANDBOX_CONFIG)), ['ARCHIVE_URL']);
+  const sandbox = { id: 'sb', sha: 'a'.repeat(40), base };
+  const mutating = { ...SANDBOX_CONFIG, mutationCommand: 'true' };
+  assert.deepEqual(envNames(fetchJob(sandbox, mutating, archiveAt)), ['ARCHIVE_URL', 'BASE_URL']);
+  assert.deepEqual(envNames(fetchJob({ ...sandbox, base: undefined }, mutating, archiveAt)), ['ARCHIVE_URL']);
+  assert.deepEqual(envNames(fetchJob(sandbox, SANDBOX_CONFIG, archiveAt)), ['ARCHIVE_URL']);
+  const values = (job: object) => Object.fromEntries((job as { spec: { template: { spec: { containers: { env: { name: string; value: string }[] }[] } } } }).spec.template.spec.containers[0].env.map((entry) => [entry.name, entry.value]));
+  assert.deepEqual(values(fetchJob(sandbox, mutating, archiveAt)), { ARCHIVE_URL: archiveAt('a'.repeat(40)), BASE_URL: archiveAt(base) });
   assert.match(startError({ sha: 'a'.repeat(40), observer: 'obs', base: 'zz' }, new Set(['obs'])) ?? '', /base must be/);
 });
