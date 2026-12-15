@@ -63,7 +63,7 @@ test('without any entries the call is blocked', async () => {
 });
 
 test('a call to another tool passes untouched and reads no entries', async () => {
-  const { result, queries } = await hook([[{ kind: 'input', model: [{ role: 'user', content: 'spec' }] }]], 'deliver_feature');
+  const { result, queries } = await hook([[{ kind: 'input', model: [{ role: 'user', content: 'spec' }] }]], 'other_tool');
   assert.equal(result, undefined);
   assert.deepEqual(queries, []);
 });

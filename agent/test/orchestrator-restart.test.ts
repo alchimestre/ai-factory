@@ -43,34 +43,6 @@ function instance(dir: string, plans: (string | Error)[] = []) {
   return { requests, call };
 }
 
-test('a restarted instance delivers the stored brief with the skeleton paths named', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'restart-'));
-  await instance(dir, [PLAN]).call('deliver_plan', 'run', { specification: 's' });
-  const restarted = instance(dir);
-  await restarted.call('deliver_feature', 'run', { feature: 'alpha' });
-  assert.equal(restarted.requests.length, 1);
-  assert.ok(restarted.requests[0].includes('Objective.\nThe shared files server.js exist on integration; never edit them.'));
-});
-
-test('a fresh instance without a plan file refuses delivery', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'restart-'));
-  const fresh = instance(dir);
-  const result = await fresh.call('deliver_feature', 'run', { feature: 'alpha' });
-  assert.equal(result.isError, true);
-  assert.match(result.output[0].text, /none \(no plan was stored; call deliver_plan first\)/);
-  assert.deepEqual(fresh.requests, []);
-});
-
-test('a failed planning stores no plan, so a restart refuses delivery', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'restart-'));
-  const first = instance(dir, [new Error('down')]);
-  await first.call('deliver_plan', 'run', { specification: 's' });
-  const restarted = instance(dir);
-  const result = await restarted.call('deliver_feature', 'run', { feature: 'beta' });
-  assert.equal(result.isError, true);
-  assert.deepEqual(restarted.requests, []);
-});
-
 test('runs are stored apart, and an id with path characters stays inside the plans directory', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'restart-'));
   const planner = instance(dir, ['## alpha\nBrief one', '## alpha\nBrief two']);
@@ -78,9 +50,4 @@ test('runs are stored apart, and an id with path characters stays inside the pla
   await planner.call('deliver_plan', 'a/b', { specification: 's' });
   assert.deepEqual(await readdir(dir), ['plans']);
   assert.equal((await readdir(join(dir, 'plans'))).length, 2);
-  const restarted = instance(dir);
-  await restarted.call('deliver_feature', '../../x/..', { feature: 'alpha' });
-  await restarted.call('deliver_feature', 'a/b', { feature: 'alpha' });
-  assert.match(restarted.requests[0], /Brief one/);
-  assert.match(restarted.requests[1], /Brief two/);
 });

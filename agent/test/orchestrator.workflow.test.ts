@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { CoderPool, codersOf } from '../coder-pool.ts';
 import { orchestratorExtension } from '../orchestrator.ts';
 
-const REFUSED = 'deliver_plan already ran in this run; call deliver_feature for a feature whose outcome says the factory failed';
+const REFUSED = 'deliver_plan already ran in this run';
 const root = mkdtempSync(join(tmpdir(), 'workflow-'));
 const repo = join(root, 'code.git');
 const work = join(root, 'work');
@@ -41,13 +41,19 @@ const tip = (feature: string) => execFileSync('git', ['ls-remote', '--heads', re
 type Result = { output: { text: string }[]; isError: boolean; control?: { terminate: boolean } };
 
 // The planner answers `plan`. A coder pushes a commit on its feature's branch, except for the features in `idle`
-// (no commit: not delivered) and the features in `broken`, whose first call throws (a factory failure).
+// (no commit: not delivered) and the features in `broken`, whose calls throw (a factory failure), once per listing.
 function setup(plan: string, options: { idle?: string[]; broken?: string[] } = {}) {
-  const broken = new Set(options.broken);
+  const coderMessageIds: string[] = [];
+  const broken = [...(options.broken ?? [])];
   const ask = async (target: string, _id: string, text: string) => {
     if (target === 'planner') return plan;
     const feature = /^Feature: (\S+)/.exec(text)![1];
-    if (broken.delete(feature)) throw new Error('coder unreachable');
+    coderMessageIds.push(_id);
+    const failing = broken.indexOf(feature);
+    if (failing >= 0) {
+      broken.splice(failing, 1);
+      throw new Error('coder unreachable');
+    }
     if (!options.idle?.includes(feature)) {
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-m', `${feature} ${Math.random()}`], { cwd: work });
       execFileSync('git', ['push', '--force', repo, `HEAD:refs/heads/agents/coder-0/${feature}`], { cwd: work });
@@ -58,7 +64,7 @@ function setup(plan: string, options: { idle?: string[]; broken?: string[] } = {
   const dataDir = mkdtempSync(join(tmpdir(), 'workflow-data-'));
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<Result> }[] };
   const call = (name: string, args: object = {}, run = 'run') => extension.tools.find((tool) => tool.name === name)!.execute(args, { conversationId: run, taskId: run }, {});
-  return { call, dataDir };
+  return { call, dataDir, coderMessageIds };
 }
 
 test('a second deliver_plan is refused with the exact text and deletes nothing', async () => {
@@ -70,21 +76,13 @@ test('a second deliver_plan is refused with the exact text and deletes nothing',
   assert.equal(readdirSync(join(dataDir, 'plans')).length, 1);
 });
 
-test('deliver_feature refuses a delivered, a blocked and a code-failed feature, naming the feature and its outcome', async () => {
+test('deliver_plan leaves a delivered, a blocked and a code-failed feature as reported and redelivers nothing', async () => {
   const { call } = setup('## alpha\nBrief of alpha\n\n## beta\nBrief of beta\nDepends on: gamma\n\n## gamma\nBrief of gamma', { idle: ['gamma'] });
-  await call('deliver_plan', { specification: 's' });
-  const delivered = await call('deliver_feature', { feature: 'alpha' });
-  assert.equal(delivered.isError, true);
-  assert.match(delivered.output[0].text, /alpha/);
-  assert.match(delivered.output[0].text, /Delivered agents\/coder-0\/alpha at /);
-  const blocked = await call('deliver_feature', { feature: 'beta' });
-  assert.equal(blocked.isError, true);
-  assert.match(blocked.output[0].text, /beta/);
-  assert.match(blocked.output[0].text, /Not started: blocked by gamma/);
-  const failed = await call('deliver_feature', { feature: 'gamma' });
-  assert.equal(failed.isError, true);
-  assert.match(failed.output[0].text, /gamma/);
-  assert.match(failed.output[0].text, /the coder pushed no new commit/);
+  const result = await call('deliver_plan', { specification: 's' });
+  assert.doesNotMatch(result.output[0].text, /Redelivered after a factory failure/);
+  assert.match(result.output[0].text, /Delivered agents\/coder-0\/alpha at /);
+  assert.match(result.output[0].text, /beta: blocked by gamma/);
+  assert.match(result.output[0].text, /the coder pushed no new commit/);
 });
 
 // No control.terminate here even on success: ending the orchestrator's own turn atomically on the tool call would
@@ -98,36 +96,28 @@ test('deliver_plan does not force control.terminate, so the orchestrator still g
   assert.deepEqual(report.sort(), ['alpha: delivered; on integration: yes', 'beta: blocked; on integration: no', 'gamma: not delivered; on integration: no']);
 });
 
-test('deliver_plan with a factory failure does not end the run, and deliver_feature accepts that feature', async () => {
-  const { call } = setup('## alpha\nBrief of alpha', { broken: ['alpha'] });
+test('deliver_plan redelivers a feature whose outcome says the factory failed, and integrates it', async () => {
+  const { call } = setup('## alpha\nBrief of alpha\n\n## beta\nBrief of beta', { broken: ['alpha'] });
+  const before = merges.length;
   const result = await call('deliver_plan', { specification: 's' });
   assert.equal(result.control, undefined);
-  assert.match(result.output[0].text, /Report:\nalpha: not delivered; on integration: no/);
-  const retry = await call('deliver_feature', { feature: 'alpha' });
-  assert.equal(retry.isError, false);
-  assert.match(retry.output[0].text, /^Delivered /);
-});
-
-test('integrate_features refuses when deliver_feature delivered nothing', async () => {
-  const { call } = setup('## alpha\nBrief of alpha');
-  await call('deliver_plan', { specification: 's' });
-  const before = merges.length;
-  const result = await call('integrate_features');
-  assert.equal(result.isError, true);
-  assert.equal(result.control, undefined);
-  assert.equal(merges.length, before);
-});
-
-test('integrate_features merges the stored branches and SHAs in delivery order', async () => {
-  const { call } = setup('## alpha\nBrief of alpha\n\n## beta\nBrief of beta', { broken: ['alpha'] });
-  await call('deliver_plan', { specification: 's' });
-  await call('deliver_feature', { feature: 'alpha' });
-  const before = merges.length;
-  const result = await call('integrate_features');
-  assert.equal(result.isError, false);
-  assert.equal(result.control, undefined);
+  assert.match(result.output[0].text, /Redelivered after a factory failure:\nalpha: Delivered /);
+  assert.match(result.output[0].text, /Integration of the redelivered features:/);
   const final = merges.slice(before);
-  assert.deepEqual(final.map((merge) => merge.feature), ['beta', 'alpha']);
-  assert.deepEqual(final.map((merge) => merge.branch), ['agents/coder-0/beta', 'agents/coder-0/alpha']);
-  assert.deepEqual(final.map((merge) => merge.sha), [tip('beta'), tip('alpha')]);
+  assert.deepEqual(final.slice(-2).map((merge) => merge.feature), ['beta', 'alpha']);
+  assert.deepEqual(final.slice(-2).map((merge) => merge.sha), [tip('beta'), tip('alpha')]);
+});
+
+test('a redelivery sends the coder a message id of its own', async () => {
+  const { call, coderMessageIds } = setup('## alpha\nBrief of alpha', { broken: ['alpha'] });
+  await call('deliver_plan', { specification: 's' });
+  assert.equal(coderMessageIds.length, 2);
+  assert.notEqual(coderMessageIds[0], coderMessageIds[1]);
+});
+
+test('a feature that fails as the factory again is redelivered once only', async () => {
+  const { call } = setup('## alpha\nBrief of alpha', { broken: ['alpha', 'alpha'] });
+  const result = await call('deliver_plan', { specification: 's' });
+  assert.equal((result.output[0].text.match(/Redelivered after a factory failure/g) ?? []).length, 1);
+  assert.doesNotMatch(result.output[0].text, /Integration of the redelivered features/);
 });

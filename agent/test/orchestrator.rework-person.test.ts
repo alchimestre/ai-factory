@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -70,8 +70,6 @@ test('a review that rejects does not change the delivery and leaves no unhandled
 
 test('the factory built for a merge-conflict rework gets the same person callback as the first delivery', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rework-person-'));
-  mkdirSync(join(dir, 'plans'));
-  writeFileSync(join(dir, 'plans', 'run.md'), '## greet\nBrief of greet');
   const callbacks: unknown[] = [];
   const original = { deliver: Factory.prototype.deliver, merge: Factory.prototype.merge };
   let merges = 0;
@@ -85,9 +83,10 @@ test('the factory built for a merge-conflict rework gets the same person callbac
     },
   });
   try {
-    const extension = orchestratorExtension({ coders: new CoderPool([]), ...NO_PEERS }, () => {}, 1_000, (async () => '') as never, dir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<unknown> }[] };
-    const tool = extension.tools.find((candidate) => candidate.name === 'deliver_feature')!;
-    await tool.execute({ feature: 'greet' }, { conversationId: 'run', taskId: 'run' }, {});
+    const planner = (async () => '## greet\nBrief of greet') as never;
+    const extension = orchestratorExtension({ coders: new CoderPool([]), ...NO_PEERS }, () => {}, 1_000, planner, dir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<unknown> }[] };
+    const tool = extension.tools.find((candidate) => candidate.name === 'deliver_plan')!;
+    await tool.execute({ specification: 's' }, { conversationId: 'run', taskId: 'run' }, {});
   } finally {
     Object.assign(Factory.prototype, original);
     rmSync(dir, { recursive: true, force: true });

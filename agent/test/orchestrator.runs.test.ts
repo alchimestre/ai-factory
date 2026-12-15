@@ -52,7 +52,6 @@ function setup(plans: Record<string, string | Error>, skeletons: Record<string, 
   const tool = (name: string) => extension.tools.find((candidate) => candidate.name === name)!;
   const call = (name: string, run: string, args: object) => tool(name).execute(args, { conversationId: run, taskId: `${run}`, entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 's' }] }] }) }, {});
   // Plans through `deliver_plan`, which also delivers the plan's features; their requests are kept per run.
-  // deliver_feature refuses a feature that was not a factory failure, so the plan's own delivery is what is read.
   const sent = new Map<string, string[]>();
   const plan = async (run: string) => {
     requests.length = 0;
@@ -102,29 +101,18 @@ test('a run names its own skeleton paths in place of the marker line, without fi
   assert.ok(!request.includes('Shared skeleton: yes'));
 });
 
-test('a feature only another run planned is unknown: an error and no delivery', async () => {
-  const { requests, call, plan } = setup({ A: '## alpha\nBrief of A', B: '## beta\nBrief of B' });
-  await plan('A');
-  await plan('B');
-  const result = await call('deliver_feature', 'B', { feature: 'alpha' });
-  assert.equal(result.isError, true);
-  assert.deepEqual(requests, []);
-});
-
 test('a marked brief in a plan without a skeleton is refused and nothing is delivered', async () => {
-  const { requests, call, plan } = setup({ A: '## alpha\nShared skeleton: yes' });
-  await plan('A');
-  const result = await call('deliver_feature', 'A', { feature: 'alpha' });
-  assert.equal(result.isError, true);
+  const { requests, plan } = setup({ A: '## alpha\nShared skeleton: yes' });
+  const result = await plan('A');
+  assert.match(result.output[0].text, /relies on the shared skeleton/);
+  assert.doesNotMatch(result.output[0].text, /Redelivered/);
   assert.deepEqual(requests, []);
 });
 
 test('a planner failure leaves the run with no plan, so nothing is delivered', async () => {
-  const { requests, call, plan } = setup({ A: new Error('planner down') });
+  const { requests, plan } = setup({ A: new Error('planner down') });
   const failed = await plan('A');
   assert.equal(failed.isError, true);
-  const result = await call('deliver_feature', 'A', { feature: 'alpha' });
-  assert.equal(result.isError, true);
   assert.deepEqual(requests, []);
 });
 

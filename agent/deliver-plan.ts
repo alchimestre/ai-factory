@@ -3,13 +3,13 @@ import { DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { completeSections, dependenciesOf, parseOutline, parsePlan, planDesign, planSection } from './plan.ts';
 import type { SkeletonFile } from './skeleton.ts';
 
-// The outcome of delivering and integrating one feature, as `deliver_feature` words it.
+// The outcome of delivering and integrating one feature, as `deliver_plan` words it.
 export type FeatureResult = { text: string; isError: boolean; delivered: boolean; integrated: boolean; branch?: string; sha?: string };
 export type PlanDeps = {
   // The planner's whole reply.
   reply: Promise<string>;
   deliver: (feature: string, brief: string) => Promise<FeatureResult>;
-  // Keeps the plan so `deliver_feature` can deliver one feature again.
+  // Keeps the plan so features the factory failed to deliver can be delivered again.
   store: (plan: string, skeleton?: SkeletonFile[]) => Promise<void>;
   // Registers where the planner's skeleton files go; returns the call that stops them. Without it none are published.
   subscribeSkeleton?: (accept: (files: SkeletonFile[]) => void) => () => void;

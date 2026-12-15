@@ -73,7 +73,7 @@
 
   <path d="M300,144 L300,430" class="line" marker-end="url(#a)"/>
   <path d="M100,380 L700,380" class="line"/>
-  <text x="310" y="372" class="edge">deliver_feature: build, judge, review, merge</text>
+  <text x="310" y="372" class="edge">deliver: build, judge, review, merge</text>
   <path d="M100,380 L100,430" class="line" marker-end="url(#a)"/>
   <path d="M140,380 L140,430" class="call" marker-end="url(#c)"/><text x="148" y="410" class="edge">inspections (ui, ux)</text>
   <path d="M500,380 L500,430" class="line" marker-end="url(#a)"/>
