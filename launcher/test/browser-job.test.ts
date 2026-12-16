@@ -52,7 +52,7 @@ test('an inspection answers the browser log and deletes the job and its policy',
   bothDeleted(calls);
 });
 
-test('the browser job reaches the app by pod address and its policy allows only that address, the registry and DNS', async () => {
+test('the browser job opens the app by pod address and its policy allows only the sandbox app pod, the registry and DNS', async () => {
   const { calls, k } = stub();
   await inspectSandbox('sb-1', {}, k, CONFIG, 'x');
   const job = calls.find((call) => call.method === 'POST' && call.path.endsWith('/jobs'))?.body;
@@ -62,7 +62,7 @@ test('the browser job reaches the app by pod address and its policy allows only 
   assert.deepEqual(policy.spec.policyTypes, ['Egress']);
   const [app, registry, dns, ...rest] = policy.spec.egress;
   assert.deepEqual(rest, []);
-  assert.deepEqual(app, { to: [{ ipBlock: { cidr: '10.1.2.3/32' } }], ports: [{ port: 8080, protocol: 'TCP' }] });
+  assert.deepEqual(app, { to: [{ podSelector: { matchLabels: { 'factory.example/sandbox': 'sb-1', phase: 'run' } } }], ports: [{ port: 8080, protocol: 'TCP' }] });
   assert.deepEqual(registry.ports, [{ port: 4873, protocol: 'TCP' }]);
   assert.equal(registry.to[0].podSelector.matchLabels.app, 'npm-cache');
   assert.equal(dns.to[0].podSelector.matchLabels['k8s-app'], 'kube-dns');

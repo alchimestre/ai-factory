@@ -296,9 +296,10 @@ export function inspectionPolicy(id: string) {
   };
 }
 
-// The browser pod of one inspection may reach the app's pod address on the app port and the npm registry, and nothing else.
+// The browser pod of one inspection may reach the sandbox's app pod on the app port and the npm registry, and nothing else.
+// The app is chosen by label: Cilium does not match an ipBlock against pod addresses inside the cluster, so an address rule would block the browser.
 // DNS is allowed because the registry is named by its service host.
-export function inspectionEgress(id: string, name: string, appPodIp: string, registryUrl: string, observerNamespace: string) {
+export function inspectionEgress(id: string, name: string, registryUrl: string, observerNamespace: string) {
   const registry = new URL(registryUrl);
   const registryPort = Number(registry.port) || (registry.protocol === 'https:' ? 443 : 80);
   return {
@@ -309,7 +310,7 @@ export function inspectionEgress(id: string, name: string, appPodIp: string, reg
       podSelector: { matchLabels: { 'job-name': name } },
       policyTypes: ['Egress'],
       egress: [
-        { to: [{ ipBlock: { cidr: `${appPodIp}/32` } }], ports: [{ port: APP_PORT, protocol: 'TCP' }] },
+        { to: [{ podSelector: { matchLabels: labels(id, 'run') } }], ports: [{ port: APP_PORT, protocol: 'TCP' }] },
         { to: [npmCachePeer(observerNamespace)], ports: [{ port: registryPort, protocol: 'TCP' }] },
         { to: [KUBE_DNS_PEER], ports: [{ port: DNS_PORT, protocol: 'UDP' }, { port: DNS_PORT, protocol: 'TCP' }] },
       ],

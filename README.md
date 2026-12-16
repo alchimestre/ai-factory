@@ -160,6 +160,13 @@ flowchart LR
 
 Each factory file deploys to its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
+After pulling a new version, reapply the shared policies before `deploy/up.sh`; an older `deploy/cluster.yaml` refuses pods the new launcher creates, such as the browser pod of an inspection:
+
+```sh
+kubectl apply -f deploy/cluster.yaml
+deploy/up.sh factories/example.yaml
+```
+
 ## Run locally
 
 Each role runs as one process on `localhost`, with bare git repositories in place of Forgejo and Docker containers as sandboxes. `deploy/roles.ts` holds what both bindings share: roles, who may call each, and their settings.

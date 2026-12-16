@@ -41,7 +41,7 @@ export async function inspectSandbox(id: string, body: { paths?: unknown }, k: B
   const job = inspectionJob(id, name, browserEnv(`http://${appIp}:${APP_PORT}`, requested), config.browserImage, browserCommand(config.browserImage), TOTAL_DEADLINE_MS / MS_PER_SECOND, config);
   try {
     await createOrKeep(k, kinds.policy, inspectionPolicy(id));
-    await k.kube('POST', kinds.policy, inspectionEgress(id, name, appIp, config.npmRegistry, config.observerNamespace));
+    await k.kube('POST', kinds.policy, inspectionEgress(id, name, config.npmRegistry, config.observerNamespace));
     await k.kube('POST', kinds.job, job);
     return parseInspections(await browserOutput(id, name, k, kinds));
   } catch (error) {
