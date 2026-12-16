@@ -53,6 +53,11 @@ test('a new OPTIONAL finding with a null source is dropped and a new CRITICAL on
   assert.deepEqual(critical, { approved: false, findings: 'CRITICAL: a.ts:2 new; escape' });
 });
 
+test('findings with the same file, line and issue collapse into one', async () => {
+  const judged = await judgeReviews(async () => judgement(kept(), kept()), 'x', REVIEWS);
+  assert.deepEqual(judged, { approved: false, findings: 'CRITICAL: a.ts:2 injection; escape' });
+});
+
 test('a REQUIRED finding blocks and OPTIONAL and NIT findings do not', async () => {
   assert.equal((await judgeReviews(async () => judgement(kept({ level: 'REQUIRED' })), 'x', REVIEWS)).approved, false);
   assert.equal((await judgeReviews(async () => judgement(kept({ level: 'OPTIONAL' }), kept({ level: 'NIT', source: 1 })), 'x', REVIEWS)).approved, true);

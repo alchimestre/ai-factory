@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { askForCall } from '../advisor.ts';
 import { REVIEW_NAMES } from '../brief.ts';
-import { instructionsFor, newSideRanges, parseTypes, REVIEW_TOOL, reviewAll, type ReviewType } from '../reviewer.ts';
+import { addedLines, instructionsFor, parseTypes, REVIEW_TOOL, reviewAll, type ReviewType } from '../reviewer.ts';
 
 const DIFF = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +10,3 @@\n x\n+y\n z\n';
 const CONTENT = `BRIEF:\nThe API must answer 404.\n\nDIFF:\n${DIFF}`;
@@ -51,6 +51,20 @@ test('a CRITICAL finding outside the diff new side becomes OPTIONAL and the revi
   }
 });
 
+test('a blocking finding on a context line of the diff becomes OPTIONAL', async () => {
+  for (const line of [10, 12]) {
+    const review = await reviewAll(['code'], answering([{ type: 'code', findings: [finding({ line })] }]), CONTENT);
+    assert.ok('reviews' in review);
+    assert.match(review.reviews[0].findings[0], /^OPTIONAL: /);
+  }
+});
+
+test('a blocking finding with an empty fix becomes OPTIONAL', async () => {
+  const review = await reviewAll(['code'], answering([{ type: 'code', findings: [finding({ fix: '' })] }]), CONTENT);
+  assert.ok('reviews' in review);
+  assert.match(review.reviews[0].findings[0], /^OPTIONAL: /);
+});
+
 test('a REQUIRED finding whose briefQuote is not in the brief does not block, one whose quote is there does', async () => {
   const invented = await reviewAll(['code'], answering([{ type: 'code', findings: [finding({ level: 'REQUIRED', briefQuote: 'must answer 500' })] }]), CONTENT);
   assert.equal('approved' in invented && invented.approved, true);
@@ -84,9 +98,9 @@ test('a model that throws or fails to answer gives an error', async () => {
   assert.ok('error' in failed);
 });
 
-test('newSideRanges lists the new-side range of each hunk by file and skips deleted files', () => {
+test('addedLines lists the new-side line of each added line by file, not context lines, and skips deleted files', () => {
   const diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-x\n+++ not a header\n z\n@@ -9 +9,0 @@\n-gone\ndiff --git a/d b/d\n--- a/d\n+++ /dev/null\n@@ -1 +0,0 @@\n-d\n';
-  assert.deepEqual([...newSideRanges(diff)], [['a', [[1, 2]]]]);
+  assert.deepEqual([...addedLines(diff)], [['a', new Set([1])]]);
 });
 
 test('askForCall returns the arguments of the first call to the tool and sends only that tool', async () => {

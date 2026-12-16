@@ -47,5 +47,4 @@ A finding blocks only if you can name a concrete input, request or line that sho
 
 - One defect, one finding. A test that encodes the same wrong behaviour goes into the fix of the code finding, not into a second blocking finding.
 - A passing test does not make code right: an input whose outcome the brief states, handled by the success path, is CRITICAL even when every test passes.
-- Diff lines without a `+` are context. Never block on them.
 - Brief wording that reads two ways, where the code, the test and the brief's own example agree on one reading, is not a defect.

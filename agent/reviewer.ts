@@ -137,17 +137,26 @@ function bySeverity<T extends { level: Level }>(items: T[]): T[] {
 
 const REJECTED_BY = (reason: string) => `REQUIRED: ${reason}`;
 
-// The new-side line ranges of every file in a unified diff, one range per hunk.
-export function newSideRanges(diff: string): Map<string, [number, number][]> {
-  const ranges = new Map<string, [number, number][]>();
+// The new-side line number of every added (+) line in a unified diff, by file.
+export function addedLines(diff: string): Map<string, Set<number>> {
+  const added = new Map<string, Set<number>>();
   let file: string | undefined;
   let oldLeft = 0;
   let newLeft = 0;
+  let newLine = 0;
   for (const line of diff.split('\n')) {
     if (oldLeft > 0 || newLeft > 0) {
       if (line.startsWith('-')) oldLeft--;
-      else if (line.startsWith('+')) newLeft--;
-      else if (!line.startsWith('\\')) { oldLeft--; newLeft--; }
+      else if (line.startsWith('+')) {
+        newLeft--;
+        markAdded(added, file, newLine);
+        newLine++;
+      }
+      else if (!line.startsWith('\\')) {
+        oldLeft--;
+        newLeft--;
+        newLine++;
+      }
       continue;
     }
     if (line.startsWith('+++ ')) {
@@ -159,10 +168,14 @@ export function newSideRanges(diff: string): Map<string, [number, number][]> {
     if (!hunk) continue;
     oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
     newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
-    const start = Number(hunk[2]);
-    if (file && newLeft > 0) ranges.set(file, [...(ranges.get(file) ?? []), [start, start + newLeft - 1]]);
+    newLine = Number(hunk[2]);
   }
-  return ranges;
+  return added;
+}
+
+function markAdded(added: Map<string, Set<number>>, file: string | undefined, line: number): void {
+  if (file === undefined) return;
+  added.set(file, (added.get(file) ?? new Set<number>()).add(line));
 }
 
 // The request content is `BRIEF:\n<brief>\n\nDIFF:\n<diff>`; without that marker there is no diff and every finding is off it.
@@ -172,15 +185,16 @@ function splitContent(content: string): { brief: string; diff: string } {
   return at < 0 ? { brief: content, diff: '' } : { brief: content.slice(0, at), diff: content.slice(at + marker.length) };
 }
 
-// What one type answered, as code reads it: a blocking finding off the diff's new side, or quoting words the brief does not hold, drops to OPTIONAL.
-function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: string, ranges: Map<string, [number, number][]>): TypeReview {
+// What one type answered, as code reads it: a blocking finding not on an added line, with no fix, or quoting words the brief does not hold, drops to OPTIONAL.
+function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: string, added: Map<string, Set<number>>): TypeReview {
   const submitted = Array.isArray(entry.findings) ? entry.findings : [];
   const findings = submitted.map(findingOf).filter((finding): finding is Finding => finding !== undefined).map((finding) => {
     if (!blocks(finding)) return finding;
     const file = finding.file.replace(/^\.\//, '');
-    const onDiff = (ranges.get(file) ?? []).some(([from, to]) => finding.line >= from && finding.line <= to);
+    const onAdded = added.get(file)?.has(finding.line) ?? false;
     const quoted = finding.briefQuote === undefined || brief.includes(finding.briefQuote);
-    return onDiff && quoted ? finding : { ...finding, level: 'OPTIONAL' as const };
+    const fixed = finding.fix.trim() !== '';
+    return onAdded && quoted && fixed ? finding : { ...finding, level: 'OPTIONAL' as const };
   });
   const kept = bySeverity(findings).slice(0, MAX_FINDINGS);
   return { type, approved: !kept.some(blocks), findings: kept.map(render) };
@@ -207,11 +221,28 @@ export async function judgeReviews(askJudge: AskJudge, content: string, reviews:
     if (sourced || finding.level === 'CRITICAL') kept.push({ index, level: finding.level, finding });
   });
   const sorted = bySeverity(kept);
-  const text = sorted.map(({ finding }) => render(finding)).join('\n') || 'no findings';
   const marked = Array.isArray(answer.args.disputed) ? answer.args.disputed : [];
-  const disputed = sorted.filter(({ index, level }) => level === 'CRITICAL' && marked.includes(index)).map(({ finding }) => render(finding));
+  const disputedKeys = new Set(sorted.filter(({ index, level }) => level === 'CRITICAL' && marked.includes(index)).map(({ finding }) => keyOf(finding)));
+  const unique = collapsed(sorted);
+  const text = unique.map(({ finding }) => render(finding)).join('\n') || 'no findings';
+  const disputed = unique.filter(({ finding }) => disputedKeys.has(keyOf(finding))).map(({ finding }) => render(finding));
   if (disputed.length) return { approved: false, unsure: true, disputed, findings: text };
-  return { approved: !kept.some(({ finding }) => blocks(finding)), findings: text };
+  return { approved: !unique.some(({ finding }) => blocks(finding)), findings: text };
+}
+
+// One defect, one finding: entries with the same file, line and issue keep only the first, which is the most severe.
+function collapsed<T extends { finding: Finding }>(sorted: T[]): T[] {
+  const seen = new Set<string>();
+  return sorted.filter(({ finding }) => {
+    const key = keyOf(finding);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function keyOf(finding: Finding): string {
+  return JSON.stringify([finding.file, finding.line, finding.issue]);
 }
 
 // The instructions for one call: the prompts of its types, then the shared rules once; several types also get the one-entry-per-type note.
@@ -280,7 +311,7 @@ export async function reviewAll(types: ReviewType[], ask: Ask, content: string, 
     answer: await (shown ? ask(group, content, shown) : ask(group, content)).catch((error: unknown) => ({ error: String(error) })),
   })));
   const { brief, diff } = splitContent(content);
-  const ranges = newSideRanges(diff);
+  const added = addedLines(diff);
   const byType = new Map<ReviewType, TypeReview>();
   for (const { group, answer } of answers) {
     // A model that answered without the call is a rejection; a model that did not answer at all is a review that did not run.
@@ -290,7 +321,7 @@ export async function reviewAll(types: ReviewType[], ask: Ask, content: string, 
       if ('error' in answer) byType.set(type, { type, approved: false, findings: [REJECTED_BY(`reviewer returned ${answer.error}`)] });
       else {
         const entry = Array.isArray(reviews) ? reviews.find((item) => isRecord(item) && item.type === type) : undefined;
-        byType.set(type, entry ? reviewOf(type, entry, brief, ranges) : { type, approved: false, findings: [REJECTED_BY(`no review for type ${type}`)] });
+        byType.set(type, entry ? reviewOf(type, entry, brief, added) : { type, approved: false, findings: [REJECTED_BY(`no review for type ${type}`)] });
       }
     }
   }

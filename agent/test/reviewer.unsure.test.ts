@@ -11,6 +11,11 @@ test('a disputed CRITICAL finding makes the verdict unsure and lists it', async 
   assert.deepEqual(judged, { approved: false, unsure: true, disputed: ['CRITICAL: a.ts:2 CRITICAL issue; fix'], findings: 'CRITICAL: a.ts:2 CRITICAL issue; fix\nREQUIRED: a.ts:2 REQUIRED issue; fix' });
 });
 
+test('a disputed CRITICAL copy of a duplicate finding disputes the one kept', async () => {
+  const judged = await judgeReviews(answer([finding('CRITICAL'), finding('CRITICAL')], [1]), 'x', REVIEWS);
+  assert.deepEqual(judged, { approved: false, unsure: true, disputed: ['CRITICAL: a.ts:2 CRITICAL issue; fix'], findings: 'CRITICAL: a.ts:2 CRITICAL issue; fix' });
+});
+
 test('a disputed index pointing at a REQUIRED or OPTIONAL finding does not make the verdict unsure', async () => {
   const judged = await judgeReviews(answer([finding('REQUIRED', 2), finding('OPTIONAL')], [0, 1]), 'x', REVIEWS);
   assert.equal(judged.unsure, undefined);
