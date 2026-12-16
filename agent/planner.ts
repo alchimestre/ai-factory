@@ -106,7 +106,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
   });
   const publishSkeleton = defineTool({
     name: 'publish_skeleton',
-    description: 'Publish the shared files of the plan (entry file, package.json, loader) to the orchestrator, which puts those that are absent on the integration branch '
+    description: 'Publish the shared files of the plan (entry file with its loader, build manifest) to the orchestrator, which puts those that are absent on the integration branch '
       + 'before the first feature starts and refuses every later change to them. Call it once, right after the outline. Returns `published`, or the error.',
     parameters: obj({
       files: arr(obj({

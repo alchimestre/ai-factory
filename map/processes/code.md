@@ -24,7 +24,7 @@ The orchestrator can tell whether a round delivered only by comparing the branch
 1. `agent/orchestrator.ts:303-306` loops over the rounds. `agent/orchestrator.ts:305-306` builds the request with `coderRequest` (`:697-704`) and sends it with `ask`.
 2. `agent/prompts/coder.md:8` sets the sandbox contract. `agent/prompts/coder.md:21` says the push with a `message` ends the run.
 3. `agent/coder.ts:120`, `:152` expose `git_checkout` and `git_commit`. `agent/coder.ts:281-284` (`notOnFeatureBranch`) refuses commits off the feature branch. `agent/coder.ts:286-292` (`commitAll`) stages and commits.
-4. `agent/coder.ts:166` exposes `git_push`. `agent/coder.ts:295-318` (`pushBranch`) runs `checkDependencies` and `pushRefusal` at `:300-304`, commits the pending changes at `:311`, pushes with `push origin HEAD` at `:312`, and ends the run at `:317`.
+4. `agent/coder.ts:166` exposes `git_push`. `agent/coder.ts` (`pushBranch`) fetches and runs `pushRefusal`, with the extensions' push gates, commits the pending changes at `:311`, pushes with `push origin HEAD` at `:312`, and ends the run at `:317`.
 5. `agent/push-gate.ts:91-104` (`leaks`) scans the staged changes and `base..HEAD`. `agent/push-gate.ts:115-133` (`pushRefusal`) runs `add --all` at `:116`, `diffProblems` at `:119`, and `gateProblems` at `:127-130`, and returns the refusal text at `:132`.
 6. `agent/orchestrator.ts:309-312` treats a round with no new tip as "Not delivered" and returns. Otherwise the tip goes to the judge (`agent/orchestrator.ts:314`).
 

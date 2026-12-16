@@ -6,7 +6,7 @@ Give ai-factory a written specification and LLM agents plan the features, code e
 
 | Runs on | Builds | Status | License |
 |---|---|---|---|
-| Kubernetes, or local processes with Docker sandboxes | Node apps by default; other stacks through [extensions](#extensions) | Experimental: tested on single-node k3s and OrbStack | [MIT](LICENSE) |
+| Kubernetes, or local processes with Docker sandboxes | Any stack through a language [extension](#extensions); `extensions/node` ships | Experimental: tested on single-node k3s and OrbStack | [MIT](LICENSE) |
 
 ## Quick start (local)
 
@@ -91,8 +91,8 @@ flowchart LR
 
 | Step | Detail |
 |---|---|
-| Build | `npm install && npm test`, or the repository's `factory/build` |
-| Start | `node server.js` on port 8080, or the repository's `factory/run` |
+| Build | The language extension's `buildCommand` (Node: `npm install && npm test`), or the repository's `factory/build` |
+| Start | The language extension's `runCommand` (Node: `node server.js`) on port 8080, or the repository's `factory/run` |
 | Retries | Build and check failures go back to the coder, up to 3 rounds in total |
 | Candidates | Merged under `refs/candidates/`; only a green candidate is fast-forwarded onto `integration` |
 | Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `advisory` (default) reports findings and never blocks; `judge` waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
@@ -100,7 +100,7 @@ flowchart LR
 ### Planning
 
 1. Given a `Plan id:` line, the planner publishes one shared `Outline` (every feature with its dependencies, then the shared contracts) to the orchestrator with `publish_brief`, which posts to `POST /plan/brief` on `ORCHESTRATOR_URL` (planner callers only). `finish_plan` publishes the assumptions and the features too large to build as sections over the same channel, so both reach the run report.
-2. When several features extend an application whose shared files (`server.js`, `package.json`) do not exist yet, the planner also publishes the shared files with `publish_skeleton`: a loader over a per-feature module directory. Before the first feature starts, the orchestrator has the integrator commit those absent on integration (`POST /skeleton`, one `chore: shared skeleton` commit) and the integrator then refuses (409) any candidate that changes them. Each brief marked `Shared skeleton: yes` names the files instead of carrying them, so those features run in one wave without merge conflicts.
+2. When several features extend an application whose shared files (entry file and build manifest, such as Node's `server.js` and `package.json`) do not exist yet, the planner also publishes the shared files with `publish_skeleton`: a loader over a per-feature module directory. Before the first feature starts, the orchestrator has the integrator commit those absent on integration (`POST /skeleton`, one `chore: shared skeleton` commit) and the integrator then refuses (409) any candidate that changes them. Each brief marked `Shared skeleton: yes` names the files instead of carrying them, so those features run in one wave without merge conflicts.
 3. The orchestrator asks the planner for every feature's brief concurrently, each in its own A2A conversation (`Feature: <name>`, the outline and a `Brief id:` line). A standalone `write_brief` call ends the planner's turn with no model text, so the planner publishes the rendered brief to `POST /plan/brief` under that id and the orchestrator races that publish against the A2A reply. A failed request is retried once.
 4. Each feature starts as soon as its brief arrives (published, or found in the planner's reply) and its dependencies are integrated.
 
@@ -111,7 +111,7 @@ flowchart LR
 | Agent identity | mTLS certificates from cert-manager's CSI driver, one per pod, checked by admission policy (`deploy/cluster.yaml`) | Plain HTTP on loopback; a caller names itself in `x-factory-caller` and proves it with the factory's token, kept in `.factory/<name>/state.json` |
 | Branch ownership | Forgejo push rules: a coder pushes only `agents/<its pod>/**`; only the integrator pushes `integration` | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
 | Hidden scenarios | Only the judge can read the `scenarios` repository | Coders' file tools stop at their working copy, and `scenarios.git` is outside it |
-| Untrusted builds | Sandboxes run in their own namespace, in a VM runtime when configured; builds reach only HTTPS, or only the npm registry with Cilium (`deploy/sandbox-policies.ts`) | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 512`; open egress; the app is published on `127.0.0.1` only; every Docker call has a deadline (60 s unless it has its own) and is killed when it passes |
+| Untrusted builds | Sandboxes run in their own namespace, in a VM runtime when configured; builds reach only HTTPS, or only the factory's npm cache and `sandbox.allowedHosts` with Cilium (`deploy/sandbox-policies.ts`) | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 512`; open egress; the app is published on `127.0.0.1` only; every Docker call has a deadline (60 s unless it has its own) and is killed when it passes |
 
 ## Deploy on Kubernetes
 
@@ -123,7 +123,7 @@ flowchart LR
 | Node.js | 24 or later, for `deploy/up.sh` |
 | Docker | builds the agent image |
 | Keys | one per model provider in the factory config |
-| Optional | a VM runtime class such as Kata for sandboxes; Cilium to limit builds to the npm registry |
+| Optional | a VM runtime class such as Kata for sandboxes; Cilium to limit builds to the npm cache and allowed hosts |
 
 1. Install cert-manager and its CSI driver, once per cluster:
 
@@ -177,8 +177,8 @@ Each role runs as one process on `localhost`, with bare git repositories in plac
 | `/factory up <factory.yaml>` | Creates `.factory/<name>/` next to the factory file (repositories, prompts, agent data, logs) and starts every agent |
 | `/factory status <factory.yaml>` | Each agent's process, URL and log |
 | `/factory run <factory.yaml> <project>` | Starts `code.git` afresh from `<project>/base` or `<project>/seed` (empty without either), pushes its scenarios, sends its spec and prints the result JSON; `patch` names the integrated work as a diff under `.factory/<name>/runs/` |
-| `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data and the npm cache volume stay, and `up` resumes durable work |
-| `/factory destroy <factory.yaml>` | Runs `down`, then removes every container and Docker volume labelled for this factory (the npm cache included) and deletes `.factory/<name>`; exits 1 if any step failed |
+| `/factory down <factory.yaml>` | Stops the agents and removes their sandboxes; data and the build cache volume stay, and `up` resumes durable work |
+| `/factory destroy <factory.yaml>` | Runs `down`, then removes every container and Docker volume labelled for this factory (the build cache included) and deletes `.factory/<name>`; exits 1 if any step failed |
 
 `/factory` is a slash command in `.claude/commands/factory.md`; without an agent, run `node deploy/local.ts` with the same arguments.
 
@@ -202,15 +202,15 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `providers.<id>.baseUrl` | OpenAI-compatible endpoint of a provider outside pi-ai's catalog, such as a llama.cpp server; a role uses it as `<id>/<model id>`, and `providerKeys.<id>` names its key; every request carries the factory's namespace in `X-Caller-Namespace` |
 | `providers.<id>.models` | Its models: `id`, `contextWindow`, `maxTokens`, optional `reasoning` |
 | `sandbox.runtimeClass` | Runtime class for sandbox pods; omit for the cluster default |
-| `sandbox.egress` | `cilium`: builds reach only the npm registry; `open`: builds reach any HTTPS host |
+| `sandbox.egress` | `cilium`: builds reach only the factory's npm cache and `allowedHosts`; `open`: builds reach any HTTPS host |
 | `sandbox.allowedHosts` | Extra HTTPS hosts build pods may reach under `cilium`, e.g. a language's package registry; `open` already allows any HTTPS host |
 | `sandbox.buildImage` (required), `runImage` | Build image; the app runs in `runImage`, or in the build image when omitted |
 | `sandbox.fetchImage` (required) | Image of the pod that fetches the commit's source before the build |
 | `sandbox.ttlSeconds` (required) | Seconds a sandbox lives before it is removed |
 | `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks of briefs with a `ui` or `ux` review: the reviewers see them, and critical or serious axe-core violations send the feature back to its coder (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
-| `sandbox.mutationCommand` | Optional shell command run after a feature's build passes, with `$CHANGED_FILES` naming a file that lists the paths the feature changed relative to the integration branch; its exit status fails the build. Unset: no mutation run. The example factories run Stryker over changed JavaScript and TypeScript files; set another tool's command for another stack |
-| `sandbox.env` | Environment variables for build and run pods; `PORT` and `npm_config_registry` stay the factory's |
+| `sandbox.mutationCommand` | Optional shell command run after a feature's build passes, with `$CHANGED_FILES` naming a file that lists the paths the feature changed relative to the integration branch; its exit status fails the build. Unset or `""`: no mutation run. The Node extension runs Stryker over changed JavaScript and TypeScript files |
+| `sandbox.env` | Environment variables for build and run pods; `PORT` stays the factory's. A value may name `${NPM_REGISTRY}` (the factory's npm cache, Kubernetes only) or `${BUILD_CACHE}` (a directory kept across builds, local only); an entry naming one the target lacks is left out |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
 | `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
 | `humanTimeoutSeconds` / `HUMAN_TIMEOUT_SECONDS` | Optional seconds the orchestrator waits for a person to answer an `unsure` verdict; default `0` (no waiting: the feature stops at once), set it to opt into waiting. The wait restarts once, when the question is first listed by `GET /questions` |
@@ -218,7 +218,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 
 ## Extensions
 
-An extension adds a project's stack to a factory without changing this repository. It is a directory, usually in the project's own repository:
+An extension adds a language stack, or one project's specifics, to a factory without changing the core. Core code names no language; `extensions/node` is the shipped Node.js stack, and a factory lists it or another:
 
 | Path | Effect |
 |---|---|
@@ -226,10 +226,16 @@ An extension adds a project's stack to a factory without changing this repositor
 | `prompts/<role>.md` | Appended to that role's prompt, e.g. `coder.md`, `planner.md`, `reviewer-code.md` |
 | `manifests/*.yaml` | Applied with the factory; `${AGENTS_NAMESPACE}` and `${SANDBOX_NAMESPACE}` are replaced |
 | `tools/*.ts` | Agent tools: a default export `(context) => Extension` from `@earendil-works/pi-durable`, plus an optional `export const roles = ['coder']`; `context` holds `role` and `podName`. A tool imports only packages the agent image has |
+| `tools/*.ts` exporting `gates` | Stack checks of type `Gates` (`agent/gates.ts`), registered in every agent role: `skeletonFile(path, content)` and `brief(text)` return a refusal or `undefined`; `push({ show, base, integration })` returns `{ problems, notes }`, where problems refuse the push and notes reach the coder |
+| `test/*.test.ts` | The extension's own tests; not mounted |
 
 ```yaml
-extensions: [../../my-project/factory/extension]
+extensions: [../extensions/node, ../../my-project/factory/extension]
 ```
+
+| Shipped | Stack |
+|---|---|
+| `extensions/node` | `node:26-alpine`; `npm install && npm test`; `node server.js`; Stryker mutation run; `server.js` + `package.json` skeleton rules; refuses a changed `scripts.test` or a changed version of an existing dependency; lists added dependencies |
 
 The project builds and loads any image its extension names, such as a build image, into the cluster, like the agent image.
 
@@ -349,8 +355,10 @@ npm test
 - `bench/swebench.ts` needs arm64 SWE-bench images and the Python `swebench` package.
 - One orchestrator: specifications run one at a time.
 - Coders cannot run code; every check happens in a sandbox.
-- Apps must follow the runtime contract: port 8080, `server.js` at the root, `npm test`.
-- A feature's build ends with `sandbox.mutationCommand` when the factory sets one, over the files the feature changed relative to the integration branch. The example factories mutate changed JavaScript and TypeScript files (not `server.js`, tests or `factory/`) with Stryker and fail under a 60% score, which needs the npm registry in the build image. Integration builds do not run it.
+- Apps must follow the runtime contract: port 8080, and the language extension's build and run commands or the repository's `factory/build` and `factory/run`.
+- A factory needs a language extension, or its own `sandbox.buildImage`, `buildCommand` and `runCommand`.
+- A feature's build ends with `sandbox.mutationCommand` when the factory sets one, over the files the feature changed relative to the integration branch. The Node extension mutates changed JavaScript and TypeScript files (not `server.js`, tests or `factory/`) with Stryker and fails under a 60% score, which needs the npm registry in the build image. Integration builds do not run it.
+- The integrator re-checks a skeleton's paths only; the stack's skeleton rules run in the planner and orchestrator.
 - A sandbox is keyed by SHA, so two builds of the same commit share one.
 - The factories view has no login: whoever reaches its port sees pod, feature and model names. Its buttons answer only callers on the same machine.
 - A command started from the factories view stops when the view does.

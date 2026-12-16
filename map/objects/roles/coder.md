@@ -20,7 +20,7 @@ The refusals a coder hits are code, not prompt: a push with a changed dependency
 
 - Tools are registered in `coderExtension` (`agent/coder.ts:116`): `git_checkout` (`:120`), `git_commit` (`:152`), `git_push` (`:166`), `git_merge` (`:176`), `git_status` (`:195`), `ask_coder` (`:202`), `list_files` (`:224`), `grep` (`:234`), `delete_file` (`:249`). `agent/prompts/coder.md:5` names the same set; file reads and edits are `read`, `write`, `edit`.
 - Branch: the refusal at `:280-283` says nothing is committed or pushed until the working copy is on an `agents/<pod>/<feature>` branch (`AGENT_BRANCH`, `:26`).
-- `git_push` checks dependencies (`checkDependencies`, `:89-114`: a version change to an existing package is refused, new packages are listed), then runs `pushRefusal` (`agent/push-gate.ts:115`) through `pushBranch` (`:295-303`).
+- `git_push` fetches, then runs `pushRefusal` (`agent/push-gate.ts:112`) through `pushBranch`; language extensions add their push gates there (Node: a version change to an existing package is refused, new packages are listed, `extensions/node/tools/gates.ts`).
 - `git_push` with a message ends the run: the result carries `terminate: true` when the push did not error (`:317`). The tool description says so (`:168`).
 - `git_merge` (`mergeSource`, `:62-71`; `mergeReport`, `:73-77`) reports conflicted files; the coder resolves them and calls `git_commit`.
 - `ask_coder` (`:202-219`): each feature may be asked at most `QUESTIONS_PER_FEATURE` = 3 times (`:30`, `:45`). Answers are capped at `PEER_ANSWER_MAX_LINES` = 15 (`:32`, `capAnswer` `:35`).

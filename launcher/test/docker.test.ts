@@ -13,6 +13,7 @@ Object.assign(process.env, {
   BUILD_COMMAND: 'true',
   MUTATION_COMMAND: 'true',
   RUN_COMMAND: 'true',
+  SANDBOX_ENV: JSON.stringify({ CACHE_PATH: '${BUILD_CACHE}/npm', REGISTRY: '${NPM_REGISTRY}' }),
 });
 const { sandboxes, start, destroy: destroyWith, runDocker } = (await import('../docker.ts')).testing;
 
@@ -185,19 +186,18 @@ test('a docker call that finishes before its deadline resolves with its exit and
   assert.deepEqual(killed, []);
 });
 
-const cacheMount = 't-npm-cache:/npm-cache';
-const isCacheCreate = (args: string[]) => args[0] === 'volume' && args[1] === 'create' && args.at(-1) === 't-npm-cache';
+const cacheMount = 't-build-cache:/build-cache';
+const isCacheCreate = (args: string[]) => args[0] === 'volume' && args[1] === 'create' && args.at(-1) === 't-build-cache';
 
-test('fetch and build containers mount the labelled npm cache, created before either starts', async () => {
+test('fetch and build containers mount the labelled build cache, created before either starts, and sandbox env can name it', async () => {
   stub((args) => (isAppRun(args) ? never() : undefined));
   begin('3');
   await until(() => calls.some(isAppRun));
   const fetch = calls.find(isFetchRun) ?? [];
   const build = calls.find(isBuildRun) ?? [];
-  for (const args of [fetch, build]) {
-    assert.ok(args.includes(cacheMount));
-    assert.ok(args.includes('npm_config_cache=/npm-cache'));
-  }
+  for (const args of [fetch, build]) assert.ok(args.includes(cacheMount));
+  assert.ok(build.includes('CACHE_PATH=/build-cache/npm'));
+  assert.equal(build.some((arg) => arg.startsWith('REGISTRY=')), false, 'no npm cache runs locally, so an entry naming it is left out');
   const create = calls.findIndex(isCacheCreate);
   assert.ok(create >= 0 && create < calls.indexOf(fetch));
   assert.deepEqual(calls[create].slice(0, 4), ['volume', 'create', '--label', 'factory.local=t']);
@@ -242,7 +242,7 @@ test('a failed cache volume create fails the sandbox naming the volume and start
   stub((args) => (isCacheCreate(args) ? { code: 1, output: 'boom' } : undefined));
   const id = begin('4');
   await until(() => sandboxes.get(id)?.fetch === 'failed');
-  assert.match(sandboxes.get(id)?.failureLog ?? '', /t-npm-cache/);
+  assert.match(sandboxes.get(id)?.failureLog ?? '', /t-build-cache/);
   assert.equal(calls.some((args) => args[0] === 'run'), false);
 });
 

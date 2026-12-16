@@ -76,17 +76,6 @@ test('write_brief refuses another port and quotes it, and accepts port 8080', as
   assert.equal(accepted.isError, false);
 });
 
-test('write_brief refuses a start command and accepts an ordinary brief', async () => {
-  const tools = toolsOf(conversation('Feature: greet'));
-  for (const command of ['npm start', 'node server.js', 'yarn start']) {
-    const result = await tools.write_brief.execute({ ...fields, projectFacts: [`Run it with ${command}`] }, api, {});
-    assert.equal(result.isError, true, command);
-    assert.match(text(result), /start command/);
-  }
-  const accepted = await tools.write_brief.execute({ ...fields, projectFacts: ['Node modules are installed by the factory'] }, api, {});
-  assert.equal(accepted.isError, false);
-});
-
 test('write_brief refuses a dependsOn that differs from its outline line', async () => {
   const outline = 'Outline:\n- other — Depends on: none\n- greet — Depends on: other\n\nFeature: greet';
   const tools = toolsOf(conversation(`Feature: greet\n\n${outline}`));

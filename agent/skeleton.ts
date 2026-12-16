@@ -1,3 +1,5 @@
+import { skeletonFileProblem } from './gates.ts';
+
 export type SkeletonFile = { path: string; content: string };
 export const MAX_SKELETON_FILES = 10;
 export const RELATIVE_PATH = /^(?![\\/])(?![\s\S]*(?:^|[\\/])\.\.(?:[\\/]|$))[\s\S]+$/;
@@ -18,26 +20,8 @@ export function skeletonProblem(files: unknown): string | undefined {
     if (segments.includes('.git')) return 'path must not be inside .git';
     if (seen.has(path)) return `path ${path} is given twice`;
     seen.add(path);
-    const problem = contentProblem(path, content);
+    const problem = skeletonFileProblem(path, content);
     if (problem) return problem;
   }
-  return undefined;
-}
-
-const FACTORY_PORT = '8080';
-
-// The shared files the planner prompt describes: server.js listens on the factory port, package.json has a test script and no start script.
-function contentProblem(path: string, content: string): string | undefined {
-  if (path === 'server.js' && !content.includes(FACTORY_PORT)) return `server.js must listen on port ${FACTORY_PORT}`;
-  if (path !== 'package.json') return undefined;
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(content);
-  } catch {
-    return 'package.json is not valid JSON';
-  }
-  const scripts = manifest && typeof manifest === 'object' && 'scripts' in manifest && manifest.scripts && typeof manifest.scripts === 'object' ? manifest.scripts : {};
-  if (!('test' in scripts) || typeof scripts.test !== 'string' || scripts.test.trim() === '') return 'package.json needs a scripts.test that discovers every feature\'s tests';
-  if ('start' in scripts) return 'package.json must not have a scripts.start';
   return undefined;
 }

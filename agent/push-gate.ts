@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { pushCheck } from './gates.ts';
 import { SKELETON_COMMIT_SUBJECT } from './skeleton.ts';
 import { promisify } from 'node:util';
 
@@ -11,7 +12,6 @@ const ASSERTION = /assert|expect|\bshould\.|\.should\b|verify|raises|panics|\bmu
 const SUPPRESSION = /@ts-ignore|@ts-nocheck|eslint-disable|biome-ignore|# *noqa|# *type: *ignore|# *pyright: *ignore|# *pylint: *disable|rubocop:disable|istanbul ignore|c8 ignore|pragma: no cover|nosemgrep|nosec|nolint|NOLINT|@SuppressWarnings|#pragma warning disable|#\[allow\(|noinspection|gitleaks:allow|Stryker disable/;
 const STUB = /throw new Error\(.*not implemented|\b(unimplemented|todo)!\(|raise NotImplementedError|NotImplementedException|panic\(["']not implemented|except\b[^:\n]*:\s*pass\b|catch\s*(\([^)]*\))?\s*\{\s*\}|(\/\/|#|\/\*)\s*TODO\b/i;
 const SKIP = /\.(skip|only|todo)\b|\bx(it|describe|context|test)\(|^\s*x(it|describe|context)\b|^\s*skip\s+['"]|@pytest\.mark\.(skip|xfail)|pytest\.skip\(|@unittest\.skip|\bt\.Skip(f|Now)?\(|#\[ignore\]|@Disabled|@Ignore\b|markTestSkipped/;
-const GUTTED_TEST_SCRIPT = /^\s*(exit\s+0|true|echo\b|:)/;
 const GATE_SCRIPTS = ['factory/build', 'factory/run'];
 
 export function commitMessageProblem(message: string): string | undefined {
@@ -70,13 +70,9 @@ export function diffProblems(diff: string): string[] {
   return problems;
 }
 
-// The reasons the project's own gates changed: its test script and the sandbox's factory/build and factory/run.
-export function gateProblems(base: { testScript?: string; files: string[] }, now: { testScript?: string; files: string[] }): string[] {
-  const problems: string[] = [];
-  if (base.testScript !== undefined && now.testScript !== base.testScript) problems.push('scripts.test in package.json changed; restore it and add tests instead');
-  if (now.testScript !== undefined && GUTTED_TEST_SCRIPT.test(now.testScript)) problems.push('scripts.test in package.json runs no tests');
-  for (const script of GATE_SCRIPTS) if (base.files.includes(script) && !now.files.includes(script)) problems.push(`${script} was removed; the sandbox needs it`);
-  return problems;
+// The sandbox's factory/build and factory/run scripts that the branch removed.
+export function gateProblems(baseFiles: string[], nowFiles: string[]): string[] {
+  return GATE_SCRIPTS.filter((script) => baseFiles.includes(script) && !nowFiles.includes(script)).map((script) => `${script} was removed; the sandbox needs it`);
 }
 
 type Git = (args: string[]) => Promise<string>;
@@ -111,23 +107,18 @@ async function skeletonEdits(git: Git, source: string, base: string): Promise<st
   return changed.filter((path) => shared.has(path)).map((path) => `${path} is a shared skeleton file; never edit it, build on it instead`);
 }
 
-// The refusal text for the branch's pending state against its merge base with `source`, else undefined. Stages everything, as the commit will.
-export async function pushRefusal(git: Git, source: string): Promise<string | undefined> {
+// The refusal text for the branch's pending state against its merge base with `source`, else the extensions' notes for the coder.
+// Stages everything, as the commit will.
+export async function pushRefusal(git: Git, source: string): Promise<{ refusal?: string; notes: string[] }> {
   await git(['add', '--all']);
   const base = await git(['merge-base', 'HEAD', `origin/${source}`]);
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
   const problems = [...diffProblems(diff), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), base))];
   const show = async (spec: string) => git(['show', spec]).catch(() => undefined);
-  const testScriptOf = (manifest: string | undefined) => {
-    const scripts: unknown = manifest === undefined ? undefined : JSON.parse(manifest).scripts;
-    const script = scripts && typeof scripts === 'object' && 'test' in scripts ? scripts.test : undefined;
-    return typeof script === 'string' ? script : undefined;
-  };
   const filesOf = async (tree: string) => (await Promise.all(GATE_SCRIPTS.map(async (script) => ((await show(`${tree}:${script}`)) === undefined ? '' : script)))).filter(Boolean);
-  problems.push(...gateProblems(
-    { testScript: testScriptOf(await show(`${base}:package.json`)), files: await filesOf(base) },
-    { testScript: testScriptOf(await show(':package.json')), files: await filesOf('') },
-  ));
-  if (problems.length === 0) return undefined;
-  return `Nothing was committed or pushed: the change fails the push checks.\n${problems.map((problem) => `- ${problem}`).join('\n')}`;
+  problems.push(...gateProblems(await filesOf(base), await filesOf('')));
+  const stack = await pushCheck({ show, base, integration: `origin/${source}` });
+  problems.push(...stack.problems);
+  if (problems.length === 0) return { notes: stack.notes };
+  return { refusal: `Nothing was committed or pushed: the change fails the push checks.\n${problems.map((problem) => `- ${problem}`).join('\n')}`, notes: [] };
 }

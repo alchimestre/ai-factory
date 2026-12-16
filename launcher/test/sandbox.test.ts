@@ -109,6 +109,15 @@ test('an extension\'s env, run image and resources reach the sandbox, and cannot
   assert.equal(containerOf(runPod('sb', SANDBOX_CONFIG)).image, 'example.invalid/build:1');
 });
 
+test('sandbox env can name the factory\'s npm cache; an entry naming a value the cluster lacks is left out, and nothing npm is set unasked', () => {
+  const config = { ...SANDBOX_CONFIG, env: { npm_config_registry: '${NPM_REGISTRY}', npm_config_cache: '${BUILD_CACHE}/npm', SHELL_TEXT: '${HOME}/x' } };
+  const env = containerOf(buildJob('sb', config)).env;
+  assert.equal(env.find((entry) => entry.name === 'npm_config_registry')?.value, 'https://registry.example.invalid/');
+  assert.equal(env.some((entry) => entry.name === 'npm_config_cache'), false);
+  assert.equal(env.find((entry) => entry.name === 'SHELL_TEXT')?.value, '${HOME}/x');
+  assert.equal(containerOf(buildJob('sb', SANDBOX_CONFIG)).env.some((entry) => entry.name.startsWith('npm_')), false);
+});
+
 test('local sandboxes take the pod limits in Docker units, and the pod defaults when unset', () => {
   assert.deepEqual(dockerLimits({ limits: { cpu: '500m', memory: '512Mi' } }), ['--cpus', '0.5', '--memory', '512m']);
   assert.deepEqual(dockerLimits({ limits: { cpu: '4', memory: '8Gi' } }), ['--cpus', '4', '--memory', '8g']);

@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -61,8 +61,12 @@ function setup(file: string): void {
   const toplevel = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   const root = toplevel.status === 0 ? toplevel.stdout.trim() : dir;
   const name = basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
-  const example = readFileSync(join(REPO_ROOT, 'factories', 'example.yaml'), 'utf8');
-  writeFileSync(file, example.replace(/^name: \S+/m, `name: ${name}`));
+  const factories = join(REPO_ROOT, 'factories');
+  const example = readFileSync(join(factories, 'example.yaml'), 'utf8');
+  const named = example.replace(/^name: \S+/m, `name: ${name}`);
+  // The example's extension paths are relative to factories/; loading resolves them from the file's real directory.
+  const realDir = realpathSync(dir);
+  writeFileSync(file, named.replace(/^extensions: \[(.*)\]$/m, (_, list: string) => `extensions: [${list.split(',').map((entry) => relative(realDir, resolve(factories, entry.trim()))).join(', ')}]`));
   const gitignore = join(root, '.gitignore');
   const ignored = existsSync(gitignore) ? readFileSync(gitignore, 'utf8') : '';
   const separator = ignored && !ignored.endsWith('\n') ? '\n' : '';

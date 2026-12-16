@@ -1,3 +1,4 @@
+import { briefProblem } from './gates.ts';
 import { parsePlan, planDesign } from './plan.ts';
 import type { SkeletonFile } from './skeleton.ts';
 
@@ -48,7 +49,6 @@ const FEATURE_NAME = /^[a-z0-9-]+$/;
 const MAX_ACCEPTANCE = 5;
 const MAX_PAGES = 5;
 const FACTORY_PORT = '8080';
-const START_COMMAND = /\b(?:npm|yarn|pnpm|bun)\s+start\b|\bnode\s+\S+\.(?:m?js|ts)\b/i;
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
@@ -91,9 +91,8 @@ export function renderBrief(args: unknown): { brief: string } | { error: string 
   for (const match of brief.matchAll(/\bport (\d+)|:(\d+)\/|PORT=(\d+)/gi)) {
     if ((match[1] ?? match[2] ?? match[3]) !== FACTORY_PORT) return { error: `The brief names "${match[0]}", but apps listen on port ${FACTORY_PORT} only: remove it or use ${FACTORY_PORT}.` };
   }
-  const startCommand = brief.match(START_COMMAND);
-  if (startCommand) return { error: `The brief names the start command "${startCommand[0]}": the factory starts the app; remove it.` };
-  return { brief };
+  const problem = briefProblem(brief);
+  return problem ? { error: problem } : { brief };
 }
 
 // The stored brief for a feature, or the error text naming the feature and the ones the plan does name.

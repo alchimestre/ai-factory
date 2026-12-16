@@ -11,6 +11,7 @@ Cards that say what each part of this repository is and what else moves when it 
 | `objects/deploy/` | cluster policies, factory render, npm cache, Forgejo |
 | `objects/viewer/` | the live viewer |
 | `processes/` | the five movements (plan, code, review, deliver, inspect) and their steps |
+| `../extensions/` | shipped language stacks (`node`): sandbox settings, prompt additions, `gates` checks; core code names no language |
 | `effects/` | `CONTEXT.md`: if you change X, open these cards |
 | `_templates/` | blank object and process cards |
 | `_tools/` | `index.py` rebuilds each `_index.md`; `links.py` checks every link |

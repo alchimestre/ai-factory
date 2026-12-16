@@ -22,7 +22,7 @@ Packages are fetched once and kept, and publishing is closed, so one build canno
 - Render (`npmCache()`, `deploy/factory.ts:120-139`): ConfigMap `npm-cache` holding the config (`:121`), headless service on `NPM_CACHE_PORT` (`:122`), one replica with a 10Gi data volume (`:17`, `:138`). Image `verdaccio/verdaccio:7.2.0` (`:19`, `:132`). The pod sets `automountServiceAccountToken: false` (`:137`).
 - Ingress NetworkPolicy (`:123-129`): TCP 4873 from pods in the sandbox namespace whose `phase` label is `build` or `inspect`. Fetch and run pods are not admitted.
 - No egress policy is rendered for the cache (`policyTypes: ['Ingress']`, `:128`), so it can reach the upstream registry.
-- Clients: build pods reach the cache through `deploy/sandbox-policies.ts:40` (DNS for the host) and `:44` (TCP 4873) in `cilium` mode, and through `:63` in `open` mode. Inspection pods reach it through `launcher/sandbox.ts:314`. Both get `npm_config_registry` from the launcher (`launcher/sandbox.ts:234`, `:271`), whose value is `NPM_REGISTRY` (`deploy/factory.ts:186`, read at `launcher/launcher.ts:48`). `launcher/browser-job.ts:44` passes it to the inspection egress.
+- Clients: build pods reach the cache through `deploy/sandbox-policies.ts:40` (DNS for the host) and `:44` (TCP 4873) in `cilium` mode, and through `:63` in `open` mode. Inspection pods reach it through `launcher/sandbox.ts:314`. Inspection pods get `npm_config_registry` from the launcher (`launcher/sandbox.ts:271`); build pods get it only when `sandbox.env` names `${NPM_REGISTRY}` (the Node extension does), expanded by `expandEnv` (`launcher/sandbox.ts:399-416`). Its value is `NPM_REGISTRY` (`deploy/factory.ts:186`, read at `launcher/launcher.ts:48`). `launcher/browser-job.ts:44` passes it to the inspection egress.
 - Host name: `npm-cache.<agents-namespace>.svc.cluster.local` from `npmCacheHost` (`deploy/sandbox-policies.ts:26-28`).
 
 Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sandbox-policies.ts:40-63`, `launcher/sandbox.ts:234,271,314`
@@ -31,8 +31,8 @@ Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sa
 
 - **owns:** the cache pod, its config and its ingress rule (`deploy/factory.ts:120-139`).
 - **owned-by:** `deploy/factory.ts` renders it. The port constant `NPM_CACHE_PORT` lives in `deploy/sandbox-policies.ts:5`.
-- **joins:** `deploy/sandbox-policies.ts` (sandbox egress to the cache). `launcher/sandbox.ts:110-113` (`NPM_CACHE_POD` label and the peer selector the policies use). `launcher/launcher.ts:48` and `launcher/browser-job.ts:44` (registry URL).
-- **looks-like-but-is-not:** the Docker volume `npm-cache` in `launcher/docker.ts:27`, `:57`, `:264` is the local-mode cache, a volume on the developer machine. Changing this file does not change it.
+- **joins:** `deploy/sandbox-policies.ts` (sandbox egress to the cache). `launcher/sandbox.ts:110-113` (`NPM_CACHE_POD` label and the peer selector the policies use). `launcher/launcher.ts:48`, `launcher/sandbox.ts:399-416` (`expandEnv`) and `launcher/browser-job.ts:44` (registry URL). `extensions/node/extension.yaml` (`npm_config_registry: ${NPM_REGISTRY}`).
+- **looks-like-but-is-not:** the Docker volume `<factory>-build-cache` in `launcher/docker.ts:27`, `:57`, `:264` is the local-mode, stack-neutral build cache, a volume on the developer machine. Changing this file does not change it.
 
 ## If you change this
 
@@ -45,9 +45,9 @@ Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sa
   - The publish rule (`deploy/npm-cache.yaml:12-13`), which the policy comment at `deploy/sandbox-policies.ts:25` relies on.
   - Test: `deploy/test/factory.test.ts:48`.
 - **Does not hit:**
-  - `launcher/docker.ts` local npm volume (`:27`, `:57`, `:264`), which is a separate cache.
+  - `launcher/docker.ts` local build-cache volume (`:27`, `:57`, `:264`), which is a separate, stack-neutral cache.
   - Forgejo (`deploy/factory.ts:81-117`). Only the sandbox egress rules and the cache's ingress rule name this pod.
-  - The upstream host `registry.npmjs.org` in the build egress (`deploy/sandbox-policies.ts:4`, `:46`). That rule covers build pods, not the cache's own egress.
+  - The upstream host `registry.npmjs.org` in build egress comes from the Node extension's `allowedHosts` (`extensions/node/extension.yaml`), not core. That rule covers build pods, not the cache's own egress.
 
 ## Surfaces
 
@@ -55,7 +55,7 @@ Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sa
 |---|---|
 | Build pods (sandbox namespace) | read packages through the cache |
 | Inspection pods (sandbox namespace) | read packages through the cache |
-| Launcher | sets `npm_config_registry` in build and inspection Jobs; it does not reach the cache itself |
+| Launcher | sets `npm_config_registry` in inspection Jobs, and in build pods only through `${NPM_REGISTRY}` in `sandbox.env` (the Node extension sets it); it does not reach the cache itself |
 | `registry.npmjs.org` | read by the cache through uplink `npmjs` |
 | Cluster admin via `deploy/up.sh` | applies the StatefulSet and its config |
 

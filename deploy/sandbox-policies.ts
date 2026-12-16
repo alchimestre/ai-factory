@@ -1,10 +1,9 @@
 import { ARCHIVE_PORT, DNS_PORT, KUBE_DNS_PEER, NPM_CACHE_POD, npmCachePeer } from '../launcher/sandbox.ts';
 
 const HTTPS_PORT = 443;
-const PACKAGE_REGISTRY = 'registry.npmjs.org';
 export const NPM_CACHE_PORT = 4873;
 
-// Network and RBAC objects of a factory's sandbox namespace. `cilium` limits builds to the package registry and `allowedHosts`;
+// Network and RBAC objects of a factory's sandbox namespace. `cilium` limits builds to the factory's npm cache and `allowedHosts`;
 // `open` lets builds reach any HTTPS host, the most a standard NetworkPolicy can express, so `allowedHosts` is already covered.
 export function sandboxPolicies(agentsNs: string, sandboxNs: string, egress: 'cilium' | 'open', allowedHosts: string[] = []): object[] {
   const metadata = (name: string) => ({ name, namespace: sandboxNs });
@@ -37,13 +36,13 @@ function ciliumBuildEgress(metadata: object, agentsNs: string, allowedHosts: str
       egress: [
         {
           toEndpoints: [{ matchLabels: { 'k8s:io.kubernetes.pod.namespace': 'kube-system', 'k8s-app': 'kube-dns' } }],
-          toPorts: [{ ports: [{ port: String(DNS_PORT), protocol: 'ANY' }], rules: { dns: [{ matchName: PACKAGE_REGISTRY }, { matchName: npmCacheHost(agentsNs) }, ...allowedHosts.map((host) => ({ matchName: host }))] } }],
+          toPorts: [{ ports: [{ port: String(DNS_PORT), protocol: 'ANY' }], rules: { dns: [{ matchName: npmCacheHost(agentsNs) }, ...allowedHosts.map((host) => ({ matchName: host }))] } }],
         },
         {
           toEndpoints: [{ matchLabels: { 'k8s:io.kubernetes.pod.namespace': agentsNs, ...NPM_CACHE_POD } }],
           toPorts: [{ ports: [{ port: String(NPM_CACHE_PORT), protocol: 'TCP' }] }],
         },
-        { toFQDNs: [PACKAGE_REGISTRY, ...allowedHosts].map((host) => ({ matchName: host })), toPorts: [{ ports: [{ port: String(HTTPS_PORT), protocol: 'TCP' }] }] },
+        ...(allowedHosts.length ? [{ toFQDNs: allowedHosts.map((host) => ({ matchName: host })), toPorts: [{ ports: [{ port: String(HTTPS_PORT), protocol: 'TCP' }] }] }] : []),
       ],
     },
   };

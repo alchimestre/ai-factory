@@ -154,12 +154,6 @@ test('a shared skeleton file is refused when edited or deleted, and a new file b
   assert.notEqual((await pushBranch(git, 'feat: feature')).isError, true);
 });
 
-test('a changed or gutted test script is refused', async () => {
-  const text = await refusal((work) => writeFileSync(join(work, 'package.json'), JSON.stringify({ scripts: { test: 'exit 0' } })));
-  assert.match(text, /scripts\.test in package\.json changed/);
-  assert.match(text, /runs no tests/);
-});
-
 test('a removed factory/build is refused', async () => {
   const { work, git } = await project();
   mkdirSync(join(work, 'factory'));
@@ -178,20 +172,10 @@ test('a commit message outside the form is refused', async () => {
   assert.match(text, /commit message must be <type>: <what and why>/);
 });
 
-const server = 'require("http").createServer().listen(8080);';
-const manifest = (scripts: object) => JSON.stringify({ scripts });
-
-test('a skeleton with a loader on 8080 and a test script is accepted', () => {
-  const files = [{ path: 'server.js', content: server }, { path: 'package.json', content: manifest({ test: 'node --test' }) }];
+test('without a language extension, skeleton file contents of any stack pass; only their paths are checked', () => {
+  const files = [{ path: 'main.go', content: 'package main\n' }, { path: 'server.js', content: 'listen(3000)' }, { path: 'package.json', content: '{' }];
   assert.equal(skeletonProblem(files), undefined);
-});
-
-test('a skeleton that breaks the planner rules is refused', () => {
-  const problem = (path: string, content: string) => skeletonProblem([{ path, content }]);
-  assert.match(problem('server.js', 'listen(3000)') ?? '', /port 8080/);
-  assert.match(problem('package.json', '{') ?? '', /not valid JSON/);
-  assert.match(problem('package.json', manifest({})) ?? '', /scripts\.test/);
-  assert.match(problem('package.json', manifest({ test: 'node --test', start: 'node server.js' })) ?? '', /scripts\.start/);
+  assert.match(skeletonProblem([{ path: '../escape', content: '' }]) ?? '', /relative/);
 });
 
 const addedLines = (file: string, ...lines: string[]) => `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join('\n')}\n`;

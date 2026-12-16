@@ -20,7 +20,7 @@ The gate runs in code on every `git_push` before anything is pushed (`agent/code
 
 - Test files, assertions, suppressions, stubs and skips are matched by regex (`agent/push-gate.ts:9-13`). The gate script names are `factory/build` and `factory/run` (`:15`).
 - `diffProblems` (`:52-71`) refuses added suppression comments (`:56`), stubs, empty catches or TODOs (`:57`), skipped or narrowed tests (`:58`), new test files with no assertion (`:62`), deleted test files (`:64`), and a removed assertion that is not replaced (`:65-69`).
-- `gateProblems` (`:74-80`) refuses a changed `scripts.test` in `package.json` (`:76`), a test script that runs nothing (`:77`), and a removed `factory/build` or `factory/run` (`:78`).
+- `gateProblems` (`:74-76`) refuses a removed `factory/build` or `factory/run`. Stack rules come from the extensions' `push` gates (`pushCheck`, `agent/gates.ts`); Node refuses a changed or gutted `scripts.test` in `package.json` (`extensions/node/tools/gates.ts`).
 - `leaks` (`:91-104`) runs gitleaks with `agent/gitleaks.toml` on the staged changes and on commits since the merge base. Values are redacted (`--redact`, `:92`). A gitleaks error throws (`:99`), so a scan that did not run cannot read as clean.
 - `agent/gitleaks.toml` extends the default rules (`:1-2`). It adds `hardcoded-credential` (`:4-7`): a quoted value of 12 or more characters assigned to a credential-like name. Test paths and placeholder words are allowlisted (`:10-12`).
 - `skeletonEdits` (`:107-112`) refuses staged changes to paths the skeleton commit installed.

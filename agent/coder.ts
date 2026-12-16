@@ -76,43 +76,6 @@ function mergeReport(conflicted: string | undefined): string {
     : `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
 }
 
-type Dependencies = Record<string, string>;
-
-async function dependenciesOf(read: () => Promise<string | undefined>): Promise<Dependencies | undefined> {
-  const text = await read();
-  if (text === undefined) return undefined;
-  const manifest = JSON.parse(text) as { dependencies?: Dependencies; devDependencies?: Dependencies };
-  return { ...manifest.dependencies, ...manifest.devDependencies };
-}
-
-// Refusal text when an existing package changed version, else the added packages (possibly none).
-async function checkDependencies(git: (args: string[]) => Promise<string>): Promise<{ refusal?: string; added: string[] }> {
-  await git(['fetch', '--prune', 'origin']);
-  const source = await integrationBranch(git);
-  const root = await git(['rev-parse', '--show-toplevel']);
-  const mine = await dependenciesOf(async () => {
-    try {
-      return await readFile(join(root, 'package.json'), 'utf8');
-    } catch {
-      return undefined;
-    }
-  });
-  if (!mine) return { added: [] };
-  const theirs = (await dependenciesOf(async () => {
-    try {
-      return await git(['show', `origin/${source}:package.json`]);
-    } catch {
-      return undefined;
-    }
-  })) ?? {};
-  const changed = Object.keys(mine).filter((name) => name in theirs && theirs[name] !== mine[name]);
-  if (changed.length > 0) {
-    const list = changed.map((name) => `${name} (${theirs[name]} on integration, ${mine[name]} here)`).join(', ');
-    return { refusal: `Nothing was committed or pushed: the version of an existing dependency changed: ${list}. Restore the integration version in package.json.`, added: [] };
-  }
-  return { added: Object.keys(mine).filter((name) => !(name in theirs)).map((name) => `${name}@${mine[name]}`) };
-}
-
 export function coderExtension(podName: string, repoUrl: string, coderUrls: string[]) {
   const questions = new Map<string, number>();
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
@@ -295,12 +258,13 @@ async function commitAll(git: (args: string[]) => Promise<string>, message: stri
 export async function pushBranch(git: (args: string[]) => Promise<string>, message?: string): Promise<ToolExecutionResult> {
   const notReady = await notOnFeatureBranch(git);
   if (notReady) return failure(notReady);
-  let added: string[] = [];
+  let notes: string[] = [];
   if (message !== undefined) {
     const checked = await attempt(async () => {
-      const check = await checkDependencies(git);
-      added = check.added;
-      return check.refusal ?? (await pushRefusal(git, await integrationBranch(git))) ?? '';
+      await git(['fetch', '--prune', 'origin']);
+      const check = await pushRefusal(git, await integrationBranch(git));
+      notes = check.notes;
+      return check.refusal ?? '';
     });
     if (checked.isError) return checked;
     const refusal = (checked.output?.[0] as { text: string }).text;
@@ -312,7 +276,7 @@ export async function pushBranch(git: (args: string[]) => Promise<string>, messa
     await git(['push', 'origin', 'HEAD']);
     const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
     const pushed = `Pushed ${branch} at ${await git(['rev-parse', 'HEAD'])}.`;
-    return added.length > 0 ? `${pushed}\nAdded dependencies: ${added.join(', ')}` : pushed;
+    return [pushed, ...notes].join('\n');
   });
   return result.isError || message === undefined ? result : { ...result, control: { terminate: true } };
 }

@@ -231,7 +231,7 @@ export function buildJob(id: string, config: SandboxConfig) {
     name: 'build',
     image: config.buildImage,
     workingDir: WORK_DIR,
-    env: [...extraEnv(config), { name: 'npm_config_registry', value: config.npmRegistry }],
+    env: extraEnv(config),
     command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
   };
@@ -396,8 +396,23 @@ function sandboxPodSpec(container: object, volumes: object[], { runtimeClass, re
 }
 
 // Listed before the factory's own variables, which come last and so win a name clash.
-function extraEnv({ env = {} }: SandboxConfig) {
-  return Object.entries(env).map(([name, value]) => ({ name, value }));
+function extraEnv({ env = {}, npmRegistry }: SandboxConfig) {
+  return Object.entries(expandEnv(env, { NPM_REGISTRY: npmRegistry })).map(([name, value]) => ({ name, value }));
+}
+
+const FACTORY_VALUE = /\$\{(NPM_REGISTRY|BUILD_CACHE)\}/g;
+type FactoryValues = { NPM_REGISTRY?: string; BUILD_CACHE?: string };
+
+// sandbox.env values may name `${NPM_REGISTRY}` (the factory's npm cache) and `${BUILD_CACHE}` (a directory kept across builds);
+// an entry naming one this deployment target lacks is left out.
+export function expandEnv(env: Record<string, string>, values: FactoryValues): Record<string, string> {
+  const expanded: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    const named = [...value.matchAll(FACTORY_VALUE)].map((match) => match[1] as keyof FactoryValues);
+    if (named.some((key) => values[key] === undefined)) continue;
+    expanded[name] = value.replace(FACTORY_VALUE, (_, key: keyof FactoryValues) => values[key] ?? '');
+  }
+  return expanded;
 }
 
 function workVolume(id: string, readOnly: boolean) {

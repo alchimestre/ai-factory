@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 import { BASE_DIR, buildScript } from '../sandbox.ts';
 
 const unchanged = 'x\n';
-const shipped = (parse(readFileSync(new URL('../../factories/example.yaml', import.meta.url), 'utf8')) as { sandbox: { mutationCommand: string } }).sandbox.mutationCommand;
+const shipped = (parse(readFileSync(new URL('../../extensions/node/extension.yaml', import.meta.url), 'utf8')) as { sandbox: { mutationCommand: string } }).sandbox.mutationCommand;
 
 type Options = { mutationStatus?: number; edits?: Record<string, string>; withBase?: boolean; repoBuild?: string };
 
