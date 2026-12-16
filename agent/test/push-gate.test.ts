@@ -12,8 +12,9 @@ process.env.GIT_CONFIG_GLOBAL = '/dev/null';
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 
 const TEST_SCRIPT = 'node --test';
+const FEATURE = 'agents/pod/feature';
 
-// A working copy on main holding a manifest, a test with one assertion and its code, all pushed.
+// A working copy on a feature branch holding a manifest, a test with one assertion and its code, all pushed.
 async function project() {
   const root = mkdtempSync(join(tmpdir(), 'gate-'));
   const remote = join(root, 'remote.git');
@@ -29,6 +30,8 @@ async function project() {
   await git(['add', '--all']);
   await git(['commit', '--message', 'chore: first']);
   await git(['push', 'origin', 'HEAD']);
+  await git(['checkout', '-b', FEATURE]);
+  await git(['push', 'origin', 'HEAD']);
   return { work, remote, git };
 }
 
@@ -39,7 +42,7 @@ async function refusal(change: (work: string) => void, message = 'feat: change')
   const result = await pushBranch(git, message);
   assert.equal(result.isError, true);
   assert.equal(result.control, undefined);
-  assert.equal(await runGit('pod', remote, ['rev-parse', 'main']), head);
+  assert.equal(await runGit('pod', remote, ['rev-parse', FEATURE]), head);
   return (result.output?.[0] as { text: string }).text;
 }
 
@@ -106,7 +109,7 @@ test('a secret in an earlier commit is refused at the final push', async () => {
   const result = await pushBranch(git, 'fix: nothing pending');
   assert.equal(result.isError, true);
   assert.match((result.output?.[0] as { text: string }).text, /config\.js:1 contains a secret/);
-  assert.notEqual(await runGit('pod', remote, ['rev-parse', 'main']), await git(['rev-parse', 'HEAD']));
+  assert.notEqual(await runGit('pod', remote, ['rev-parse', FEATURE]), await git(['rev-parse', 'HEAD']));
 });
 
 test('reading a credential from the environment is not a secret', async () => {
@@ -139,7 +142,7 @@ test('a shared skeleton file is refused when edited or deleted, and a new file b
   writeFileSync(join(work, 'server.js'), 'const a = 1;\n');
   await git(['add', '--all']);
   await git(['commit', '--message', 'chore: shared skeleton']);
-  await git(['push', 'origin', 'HEAD']);
+  await git(['push', 'origin', 'HEAD:main']);
   writeFileSync(join(work, 'server.js'), 'const a = 2;\n');
   const edited = await pushBranch(git, 'feat: edit skeleton');
   assert.equal(edited.isError, true);
@@ -163,7 +166,7 @@ test('a removed factory/build is refused', async () => {
   writeFileSync(join(work, 'factory', 'build'), '#!/bin/sh\nnpm test\n');
   await git(['add', '--all']);
   await git(['commit', '--message', 'chore: build script']);
-  await git(['push', 'origin', 'HEAD']);
+  await git(['push', 'origin', 'HEAD:main']);
   rmSync(join(work, 'factory', 'build'));
   const result = await pushBranch(git, 'fix: drop build');
   assert.equal(result.isError, true);

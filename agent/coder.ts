@@ -155,7 +155,11 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     executionMode: 'sequential',
     execute: async ({ message }) => {
       const cwd = WORK_DIR;
-      return attempt(() => commitAll((args) => git(cwd, args), message));
+      return attempt(async () => {
+        const notReady = await notOnFeatureBranch((args) => git(cwd, args));
+        if (notReady) throw new Error(notReady);
+        return commitAll((args) => git(cwd, args), message);
+      });
     },
   });
   const push = defineTool({
@@ -273,6 +277,12 @@ export async function pushFacts(git: (args: string[]) => Promise<string>): Promi
   return `Facts: branch ${branch}; ${unpushed} commit(s) not on the remote; ${uncommitted} uncommitted file(s); merge in progress: ${merging ? 'yes' : 'no'}; ${verdict}.`;
 }
 
+// Refusal text unless the working copy is on an agents/<pod>/<feature> branch, which git_checkout is the only way to set.
+async function notOnFeatureBranch(git: (args: string[]) => Promise<string>): Promise<string | undefined> {
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '');
+  return AGENT_BRANCH.test(branch) ? undefined : 'Nothing was committed or pushed: call git_checkout first to switch to your feature branch.';
+}
+
 async function commitAll(git: (args: string[]) => Promise<string>, message: string): Promise<string> {
   const problem = commitMessageProblem(message);
   if (problem) throw new Error(problem);
@@ -283,6 +293,8 @@ async function commitAll(git: (args: string[]) => Promise<string>, message: stri
 
 // Only the final push, the one with a commit message, ends the run; a failed commit or push never does.
 export async function pushBranch(git: (args: string[]) => Promise<string>, message?: string): Promise<ToolExecutionResult> {
+  const notReady = await notOnFeatureBranch(git);
+  if (notReady) return failure(notReady);
   let added: string[] = [];
   if (message !== undefined) {
     const checked = await attempt(async () => {

@@ -10,7 +10,7 @@ const { handle, checkDesign } = await import('../designer.ts');
 const TOKENS = `--color-background: #ffffff; --color-surface: #f5f5f5; --color-border: #767676; --color-text: #111111; --color-text-muted: #444444;
   --color-accent: #0000aa; --color-accent-text: #ffffff; --color-success: #080; --color-warning: #a60; --color-danger: #c00;`;
 const HEADINGS = '## Tokens\n\n## Layout\n\n## Components\n\n## Feedback\n\n## Accessibility\n';
-const VALID = `Summary\n\n${HEADINGS}\n:root {\n  ${TOKENS}\n}\n`;
+const VALID = `# Design system\n\n${HEADINGS}\n:root {\n  ${TOKENS}\n}\n`;
 
 type Answer = { text: string } | { error: string };
 
@@ -99,6 +99,10 @@ test('a design over 20,000 characters is cut to 20,000 with a note; 20,000 or le
 test('checkDesign passes a complete design and one with a dark block that sets only safe overrides', () => {
   assert.deepEqual(checkDesign(VALID), []);
   assert.deepEqual(checkDesign(`${VALID}@media (prefers-color-scheme: dark) {\n:root { --color-background: #000; --color-surface: #111; --color-text: #fff; --color-text-muted: #ccc; --color-border: #888; }\n}\n`), []);
+});
+
+test('checkDesign rejects a design whose first non-blank line is a preamble, not a heading', () => {
+  assert.deepEqual(checkDesign(`Here is the design.\n\n${VALID}`), ['design must start with a heading']);
 });
 
 test('checkDesign names missing and out-of-order headings, :root counts and bad tokens', () => {

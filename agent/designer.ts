@@ -46,6 +46,7 @@ const PAIRS: [string, string, number][] = [
   ['--color-border', '--color-background', 3],
 ];
 const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const HEADING_LINE = /^ {0,3}#{1,6}\s+(.*)$/;
 const DARK_MEDIA = /@media[^{]*prefers-color-scheme\s*:\s*dark[^{]*\{/;
 
 // The text between the brace that opens at `open` and its matching close.
@@ -92,13 +93,14 @@ function contrastReasons(colours: Map<string, string>, prefix: string): string[]
 // The reasons a design fails its structure and contrast checks; empty when it passes.
 export function checkDesign(markdown: string): string[] {
   const reasons: string[] = [];
+  if (!HEADING_LINE.test(markdown.trimStart().split('\n', 1)[0])) reasons.push('design must start with a heading');
   // Headings, outside code fences.
   const found: string[] = [];
   let fenced = false;
   for (const line of markdown.split('\n')) {
     if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
     else if (!fenced) {
-      const match = /^ {0,3}#{1,6}\s+(.*)$/.exec(line);
+      const match = HEADING_LINE.exec(line);
       if (match) found.push(match[1].replace(/^[^a-z]+/i, '').toLowerCase());
     }
   }
