@@ -44,3 +44,13 @@ test('the launcher gets MUTATION_COMMAND only when the factory sets one', () => 
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /MUTATION_COMMAND/);
 });
+
+test('the npm cache admits the sandbox pods that install packages: builds and browser inspections', () => {
+  const result = render(EXAMPLE);
+  assert.equal(result.status, 0, result.stderr);
+  const policies = result.stdout.split(/^---$/m).map((text) => parse(text) as { kind?: string; metadata?: { name: string }; spec: { ingress: { from: { podSelector: { matchExpressions: { key: string; values: string[] }[] } }[] }[] } } | null);
+  const cache = policies.find((document) => document?.kind === 'NetworkPolicy' && document.metadata?.name === 'npm-cache');
+  const [phase] = cache?.spec.ingress[0].from[0].podSelector.matchExpressions ?? [];
+  assert.equal(phase?.key, 'phase');
+  assert.deepEqual([...phase.values].sort(), ['build', 'inspect']);
+});

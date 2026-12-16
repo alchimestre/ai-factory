@@ -116,16 +116,16 @@ function forgejo(): void {
   add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, containers, volumes }, FORGEJO_DATA_SIZE));
 }
 
-// Packages fetched once from the npm registry and kept; publishing is closed, so a build cannot plant a package for another.
+// Packages fetched once from the npm registry and kept; publishing is closed, so a build cannot plant a package for another. Browser inspections install their driver through it too.
 function npmCache(): void {
   add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'npm-cache', namespace: ns }, data: { 'config.yaml': readDeployFile('npm-cache.yaml') } });
   add(headlessService('npm-cache', 'npm', NPM_CACHE_PORT));
-  const builds = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': sandboxNs } }, podSelector: { matchLabels: { phase: 'build' } } };
+  const installers = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': sandboxNs } }, podSelector: { matchExpressions: [{ key: 'phase', operator: 'In', values: ['build', 'inspect'] }] } };
   add({
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
     metadata: { name: 'npm-cache', namespace: ns },
-    spec: { podSelector: { matchLabels: NPM_CACHE_POD }, policyTypes: ['Ingress'], ingress: [{ from: [builds], ports: [{ port: NPM_CACHE_PORT }] }] },
+    spec: { podSelector: { matchLabels: NPM_CACHE_POD }, policyTypes: ['Ingress'], ingress: [{ from: [installers], ports: [{ port: NPM_CACHE_PORT }] }] },
   });
   const container = {
     name: 'verdaccio',

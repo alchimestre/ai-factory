@@ -104,8 +104,8 @@ spec:
       message: only PVC and emptyDir volumes
     - expression: "object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(object.spec.initContainers) || object.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) && (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))"
       message: no privileged containers
-    - expression: "has(object.metadata.labels) && 'phase' in object.metadata.labels && object.metadata.labels['phase'] in ['fetch', 'build', 'run']"
-      message: phase label must be fetch, build or run
+    - expression: "has(object.metadata.labels) && 'phase' in object.metadata.labels && object.metadata.labels['phase'] in ['fetch', 'build', 'run', 'inspect']"
+      message: phase label must be fetch, build, run or inspect
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

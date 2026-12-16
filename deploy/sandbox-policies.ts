@@ -69,6 +69,7 @@ function openBuildEgress(metadata: object, agentsNs: string): object {
 function launcherAccess(agentsNs: string, sandboxNs: string): object[] {
   const rules = [
     { apiGroups: [''], resources: ['persistentvolumeclaims', 'pods', 'services'], verbs: ['create', 'get', 'list', 'delete'] },
+    { apiGroups: [''], resources: ['pods/log'], verbs: ['get'] },
     { apiGroups: ['batch'], resources: ['jobs'], verbs: ['create', 'get', 'list', 'delete'] },
     { apiGroups: ['networking.k8s.io'], resources: ['networkpolicies'], verbs: ['create', 'get', 'list', 'delete'] },
   ];
