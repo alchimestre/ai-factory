@@ -20,7 +20,7 @@ roles:
   judge: {model: "qwen/qwen4-35b-a3b-abliterated-ud-iq2_xs:low"}
 
 sandbox:
-  egress: open
+  egress: cilium
   fetchImage: alpine:3.25
   buildImage: node:26-alpine
   buildCommand: npm install --no-audit --no-fund && npm test --if-present
