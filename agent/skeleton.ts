@@ -1,5 +1,6 @@
 export type SkeletonFile = { path: string; content: string };
 export const MAX_SKELETON_FILES = 10;
+export const RELATIVE_PATH = /^(?![\\/])(?![\s\S]*(?:^|[\\/])\.\.(?:[\\/]|$))[\s\S]+$/;
 
 // The subject of the commit that installs the skeleton files on integration.
 export const SKELETON_COMMIT_SUBJECT = 'chore: shared skeleton';
@@ -12,7 +13,7 @@ export function skeletonProblem(files: unknown): string | undefined {
     const { path, content } = (file ?? {}) as { path?: unknown; content?: unknown };
     if (typeof path !== 'string' || typeof content !== 'string') return 'each file needs a string path and a string content';
     const segments = path.split(/[\\/]/);
-    if (path === '' || path.startsWith('/') || path.includes('\0') || segments.includes('..')) return 'path must be relative without ..';
+    if (!RELATIVE_PATH.test(path) || path.includes('\0')) return 'path must be relative without ..';
     if (segments.includes('') || segments.includes('.')) return 'path must be a plain relative file path, without empty or . segments';
     if (segments.includes('.git')) return 'path must not be inside .git';
     if (seen.has(path)) return `path ${path} is given twice`;

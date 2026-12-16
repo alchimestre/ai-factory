@@ -14,6 +14,9 @@ export const waitingPlans = new Map<string, AcceptSection>();
 // Receives the skeleton files of a plan; one per `deliver_plan` that is waiting, keyed like `waitingPlans`.
 export type AcceptSkeleton = (files: SkeletonFile[]) => void;
 export const waitingSkeletons = new Map<string, AcceptSkeleton>();
+// Keyed by accept, not planId: the set then drops a plan's entry with its accept function.
+const skeletonsPublished = new WeakSet<AcceptSkeleton>();
+const SKELETON_ALREADY_PUBLISHED = 'the shared files are already published for this plan';
 export const SKELETON_HEADING_REFUSAL = 'publish the shared skeleton with publish_skeleton';
 
 // The plans, by plan id, whose planner requested a design system; the orchestrator drops an id when that plan's delivery ends.
@@ -79,6 +82,8 @@ export async function publishSkeleton(request: IncomingMessage, response: Server
   const accept = waitingSkeletons.get(planId);
   if (!accept) return reply(response, HTTP_NOT_FOUND, { error: `no plan is waiting on ${planId}` });
   if (!outlinedPlans.has(planId)) throw new BadRequest(OUTLINE_FIRST);
+  if (skeletonsPublished.has(accept)) throw new BadRequest(SKELETON_ALREADY_PUBLISHED);
+  skeletonsPublished.add(accept);
   accept(files as SkeletonFile[]);
   response.writeHead(HTTP_NO_CONTENT).end();
 }

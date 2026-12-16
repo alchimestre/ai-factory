@@ -4,8 +4,9 @@ import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import { renderBrief, REVIEW_NAMES, SCOPES } from './brief.ts';
 import { capDesign, DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { type EntriesApi, firstUserText } from './conversation.ts';
+import { outlineOf, parseOutline } from './plan.ts';
 import { logger } from './service.ts';
-import { skeletonProblem, type SkeletonFile } from './skeleton.ts';
+import { MAX_SKELETON_FILES, RELATIVE_PATH, skeletonProblem, type SkeletonFile } from './skeleton.ts';
 
 // `conversationOf`: the planner conversation a tool call runs in, looked up by its id (the harness's `conversation`).
 export type DesignerAccess = { url: string; conversationOf(id: ConversationId, context: unknown): Promise<EntriesApi | undefined> };
@@ -26,6 +27,8 @@ async function lastLineValue(api: EntriesApi, context: unknown, label: string): 
   const text = await firstUserText(api, context);
   return text === undefined ? undefined : [...text.matchAll(new RegExp(`^${label}: (\\S+)\\s*$`, 'gm'))].at(-1)?.[1];
 }
+
+const sameNames = (first: string[], second: string[]) => new Set(first).size === new Set(second).size && first.every((name) => second.includes(name));
 
 const log = logger('planner');
 // The plans this process requested a design for and did not lose since: it answers `already requested`, and a design that
@@ -59,6 +62,14 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
   const briefIdFor = async (api: unknown, context: unknown): Promise<string | undefined> => {
     const conversation = await conversationFor(api, context);
     return conversation && lastLineValue(conversation, context, 'Brief id');
+  };
+  // The `Depends on` the Outline of a brief request gives `feature`; undefined when the request names no such feature.
+  const outlinedDependsOn = async (api: unknown, context: unknown, feature: string): Promise<string[] | undefined> => {
+    const conversation = await conversationFor(api, context);
+    if (conversation === undefined) return undefined;
+    const text = await firstUserText(conversation, context);
+    if (text === undefined) return undefined;
+    return parseOutline(outlineOf(text)).find((entry) => entry.name === feature)?.dependsOn;
   };
   const post = (path: string, body: object) => fetch(`${orchestratorUrl}${path}`, {
     method: 'POST',
@@ -99,9 +110,9 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       + 'before the first feature starts and refuses every later change to them. Call it once, right after the outline. Returns `published`, or the error.',
     parameters: obj({
       files: arr(obj({
-        path: str({ description: 'Relative path, without a leading / or .. segments' }),
+        path: str({ description: 'Relative path, without a leading / or .. segments', pattern: RELATIVE_PATH.source }),
         content: str({ description: 'The full file content' }),
-      })),
+      }), { minItems: 1, maxItems: MAX_SKELETON_FILES }),
     }),
     replay: 'safe',
     execute: async ({ files }, api, context) => {
@@ -142,6 +153,10 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       if ('error' in rendered) return reply(rendered.error, true);
       // renderBrief already confirmed `feature` is a non-empty string matching FEATURE_NAME.
       const feature = args && typeof args === 'object' && 'feature' in args && typeof args.feature === 'string' ? args.feature : '';
+      const listedDependsOn = await outlinedDependsOn(api, context, feature);
+      if (listedDependsOn && !sameNames(listedDependsOn, args.dependsOn)) {
+        return reply(`dependsOn must match the outline: ${feature} depends on ${listedDependsOn.join(', ') || 'none'}`, true);
+      }
       const planId = await planIdFor(api, context);
       if (planId !== undefined) return publishSection(planId, feature, rendered.brief);
       const briefId = await briefIdFor(api, context);

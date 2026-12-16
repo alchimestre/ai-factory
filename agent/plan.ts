@@ -80,6 +80,16 @@ export function parseOutlineLine(line: string): { name: string; dependsOn: strin
   return { name: match[1], dependsOn: splitDependencies(match[2]) };
 }
 
+const OUTLINE_MARK = '\nOutline:\n';
+const FEATURE_MARK = '\n\nFeature: ';
+// The orchestrator appends its Outline after the specification, so the last `Outline:` line is the real one.
+export function outlineOf(request: string): string {
+  const start = request.lastIndexOf(OUTLINE_MARK);
+  if (start < 0) return '';
+  const body = request.slice(start + OUTLINE_MARK.length);
+  const end = body.indexOf(FEATURE_MARK);
+  return end < 0 ? body : body.slice(0, end);
+}
 // The features of a planner's outline, in order, from lines `- <name> — Depends on: <names | none>`; any other line is skipped.
 export function parseOutline(text: string): { name: string; dependsOn: string[] }[] {
   const found = new Map<string, string[]>();

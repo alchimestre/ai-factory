@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { compile, type JsonSchema } from '@earendil-works/pi-schema';
 
 const TOKEN = 'factory-test-token';
 process.env.FACTORY_TOKEN = TOKEN;
@@ -119,7 +120,36 @@ test('publish_brief refuses without a plan id in the conversation', async () => 
   assert.equal(refused.output[0].text, 'no plan id in this conversation: reply with the brief instead');
 });
 
-const skeletonTool = (conversationOf: typeof withPlanId) => (plannerExtension(url, undefined, conversationOf as never) as unknown as { tools: { name: string; execute: (args: object, api?: object, context?: object) => Promise<Result> }[] }).tools.find((tool) => tool.name === 'publish_skeleton')!;
+const skeletonTool = (conversationOf: typeof withPlanId) => (plannerExtension(url, undefined, conversationOf as never) as unknown as { tools: { name: string; parameters: JsonSchema; execute: (args: object, api?: object, context?: object) => Promise<Result> }[] }).tools.find((tool) => tool.name === 'publish_skeleton')!;
+test('the publish_skeleton schema bounds the files and their paths', () => {
+  const schema = compile(skeletonTool(withPlanId).parameters);
+  const file = (path: string) => ({ path, content: 'x' });
+  const eleven = Array.from({ length: 11 }, (_, index) => file(`f${index}.js`));
+  assert.equal(schema.check({ files: [file('server.js')] }), true);
+  for (const files of [[], eleven, [file('/abs')], [file('a/../b')]]) {
+    assert.equal(schema.check({ files }), false, JSON.stringify(files));
+  }
+});
+
+test('a second skeleton post for the same plan gets 400 and the first files stand', async () => {
+  const files = [{ path: 'server.js', content: 'listen(8080)' }];
+  const received: unknown[] = [];
+  outlinedPlans.add('run-twice');
+  waitingSkeletons.set('run-twice', (given) => void received.push(given));
+  const route = createServer((request, response) => publishSkeleton(request, response));
+  await new Promise<void>((resolve) => route.listen(0, '127.0.0.1', resolve));
+  const send = (body: unknown) => fetch(`http://127.0.0.1:${(route.address() as AddressInfo).port}/plan/skeleton`, { method: 'POST', headers: { 'x-factory-caller': 'planner-0', 'x-factory-token': TOKEN }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await send({ planId: 'run-twice', files })).status, 204);
+    assert.equal((await send({ planId: 'run-twice', files: [{ path: 'other.js', content: 'x' }] })).status, 400);
+    assert.equal(received.length, 1);
+  } finally {
+    outlinedPlans.delete('run-twice');
+    waitingSkeletons.delete('run-twice');
+    route.close();
+  }
+});
+
 
 test('publish_brief refuses the Shared skeleton heading and names publish_skeleton', async () => {
   const refused = await publishTool(withPlanId).execute({ heading: 'Shared skeleton', text: 'x' }, { conversationId: 'run' }, {});
