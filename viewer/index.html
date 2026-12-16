@@ -432,6 +432,7 @@ function diagram(factory) {
 
 // One column per line of architecture.svg: operator to designer, the coders, launcher to forgejo, then the sandboxes,
 // each centred on the tallest. Coders past CODERS_PER_COLUMN start another column, so the sheet stops growing taller.
+// The npm cache sits under the first sandbox column, below the rows its sandboxes can fill.
 function layout(factory) {
   const nodes = new Map();
   const place = (pod, column, row) => nodes.set(pod.name, { name: pod.name, role: pod.role, column, row, ready: pod.ready });
@@ -447,9 +448,8 @@ function layout(factory) {
   coders.forEach((pod, index) => place(pod, 1 + Math.floor(index / CODERS_PER_COLUMN), firstRow(coderRows) + (index % CODERS_PER_COLUMN)));
   services.forEach((pod, index) => place(pod, serviceColumn, firstRow(services.length) + index));
   const sandboxRow = nodes.get(byRole('judge')[0]?.name)?.row ?? 0;
-  const sandboxColumns = Math.max(1, Math.ceil(factory.sandboxes.length / SANDBOXES_PER_COLUMN));
   factory.sandboxes.forEach((sandbox, index) => nodes.set(sandbox.id, { name: sandbox.id, role: 'sandbox', column: serviceColumn + 1 + Math.floor(index / SANDBOXES_PER_COLUMN), row: sandboxRow + (index % SANDBOXES_PER_COLUMN), ready: !Object.values(sandbox.phases).includes('failed'), detail: phaseOf(sandbox) }));
-  for (const pod of byRole('npm-cache')) place(pod, serviceColumn + 1 + sandboxColumns, sandboxRow);
+  for (const pod of byRole('npm-cache')) place(pod, serviceColumn + 1, sandboxRow + SANDBOXES_PER_COLUMN);
   return nodes;
 }
 
