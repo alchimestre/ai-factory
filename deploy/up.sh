@@ -11,7 +11,7 @@ kubectl -n "$ns" create secret generic factory-keys --from-env-file="$env_file" 
 for statefulset in $(kubectl -n "$ns" get statefulsets -o name); do kubectl -n "$ns" rollout status "$statefulset" --timeout=600s; done
 git_host=$(node -e 'console.log(require("yaml").parse(require("fs").readFileSync(process.argv[1], "utf8")).git ?? "forgejo")' "$config")
 if [ "$git_host" = bare ]; then
-  "$here/git-setup.sh" "$ns"
+  bash "$here/git-setup.sh" "$ns"
 else
-  "$here/forgejo-setup.sh" "$ns"
+  bash "$here/forgejo-setup.sh" "$ns"
 fi
