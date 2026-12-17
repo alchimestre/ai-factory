@@ -135,7 +135,7 @@ test('a second skeleton post for the same plan gets 400 and the first files stan
   const files = [{ path: 'server.js', content: 'listen(8080)' }];
   const received: unknown[] = [];
   outlinedPlans.add('run-twice');
-  waitingSkeletons.set('run-twice', (given) => void received.push(given));
+  waitingSkeletons.set('run-twice', async (given) => void received.push(given));
   const route = createServer((request, response) => publishSkeleton(request, response));
   await new Promise<void>((resolve) => route.listen(0, '127.0.0.1', resolve));
   const send = (body: unknown) => fetch(`http://127.0.0.1:${(route.address() as AddressInfo).port}/plan/skeleton`, { method: 'POST', headers: { 'x-factory-caller': 'planner-0', 'x-factory-token': TOKEN }, body: JSON.stringify(body) });
@@ -150,6 +150,25 @@ test('a second skeleton post for the same plan gets 400 and the first files stan
   }
 });
 
+
+test('a skeleton that does not build gets 400 with the build log, and the fixed files can be published after it', async () => {
+  const outcomes = ['The build phase failed. The end of its log:\n\nerror: no field named build_root', undefined];
+  outlinedPlans.add('run-build');
+  waitingSkeletons.set('run-build', async () => outcomes.shift());
+  const route = createServer((request, response) => publishSkeleton(request, response));
+  await new Promise<void>((resolve) => route.listen(0, '127.0.0.1', resolve));
+  const send = () => fetch(`http://127.0.0.1:${(route.address() as AddressInfo).port}/plan/skeleton`, { method: 'POST', headers: { 'x-factory-caller': 'planner-0', 'x-factory-token': TOKEN }, body: JSON.stringify({ planId: 'run-build', files: [{ path: 'build.zig', content: 'x' }] }) });
+  try {
+    const refused = await send();
+    assert.equal(refused.status, 400);
+    assert.match(await refused.text(), /publish_skeleton again[\s\S]*no field named build_root/);
+    assert.equal((await send()).status, 204);
+  } finally {
+    outlinedPlans.delete('run-build');
+    waitingSkeletons.delete('run-build');
+    route.close();
+  }
+});
 
 test('publish_brief refuses the Shared skeleton heading and names publish_skeleton', async () => {
   const refused = await publishTool(withPlanId).execute({ heading: 'Shared skeleton', text: 'x' }, { conversationId: 'run' }, {});
@@ -172,7 +191,7 @@ test('the skeleton route hands the files of a waiting plan on and refuses a bad 
   const files = [{ path: 'server.js', content: 'listen(8080)' }];
   const received: unknown[] = [];
   outlinedPlans.delete('run');
-  waitingSkeletons.set('run', (given) => void received.push(given));
+  waitingSkeletons.set('run', async (given) => void received.push(given));
   const route = createServer((request, response) => publishSkeleton(request, response));
   await new Promise<void>((resolve) => route.listen(0, '127.0.0.1', resolve));
   const send = (body: unknown) => fetch(`http://127.0.0.1:${(route.address() as AddressInfo).port}/plan/skeleton`, { method: 'POST', headers: { 'x-factory-caller': 'planner-0', 'x-factory-token': TOKEN }, body: JSON.stringify(body) });

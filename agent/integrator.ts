@@ -11,6 +11,7 @@ const WORK_DIR = `${DATA_DIR}/integration`;
 const ORCHESTRATOR = /^orchestrator-\d+$/;
 // Outside refs/heads, so the catch-all branch protection does not forbid deleting them.
 const CANDIDATES = 'refs/candidates/';
+const SHORT_SHA_LENGTH = 12;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BRANCH_PATTERN = /^agents\/[a-z0-9-]+-\d+\/[a-z0-9-]+$/;
 const HTTP_CONFLICT = 409;
@@ -60,12 +61,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     if (result.status === 'skeleton') return reply(response, HTTP_CONFLICT, { error: `the candidate changes shared skeleton files: ${result.paths.join(', ')}`, paths: result.paths });
     return reply(response, HTTP_OK, result);
   }
-  if (request.method === 'POST' && request.url === '/skeleton') {
+  if (request.method === 'POST' && (request.url === '/skeleton' || request.url === '/skeleton/candidates')) {
     const files = (body as { files?: unknown }).files;
     const problem = skeletonProblem(files);
     if (problem) return reply(response, HTTP_BAD_REQUEST, { error: problem });
-    const result = await installSkeleton(repo, files as SkeletonFile[]);
-    log('skeleton', { caller, ...result });
+    const install = request.url === '/skeleton';
+    const result = install ? await installSkeleton(repo, files as SkeletonFile[]) : await skeletonCandidate(repo, files as SkeletonFile[]);
+    log(install ? 'skeleton' : 'skeleton candidate', { caller, ...result });
     return reply(response, HTTP_OK, result);
   }
   if (request.method === 'POST' && request.url === '/promotions') {
@@ -74,7 +76,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     log('promotion', { caller, candidate: body.candidate, ...result });
     return reply(response, 'error' in result ? HTTP_CONFLICT : HTTP_OK, result);
   }
-  reply(response, HTTP_NOT_FOUND, { error: 'POST /merges, POST /promotions or POST /skeleton only' });
+  reply(response, HTTP_NOT_FOUND, { error: 'POST /merges, POST /promotions, POST /skeleton or POST /skeleton/candidates only' });
 }
 
 // Merges `sha` from the feature branch onto integration (main while integration does not exist) and pushes the
@@ -103,7 +105,7 @@ export async function mergeFeature(repo: Repo, { feature, branch, sha }: MergeRe
   const protectedPaths = touched.filter((path) => recorded.has(path));
   if (protectedPaths.length) return { status: 'skeleton', paths: protectedPaths };
   const candidate = await git(['rev-parse', 'HEAD']);
-  await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, 12)}`]);
+  await git(['push', 'origin', `HEAD:${CANDIDATES}${feature}-${candidate.slice(0, SHORT_SHA_LENGTH)}`]);
   const sameTree = (await git(['rev-parse', 'HEAD^{tree}'])) === (await git(['rev-parse', `${sha}^{tree}`]));
   return { status: 'merged', candidate, base: await git(['rev-parse', base]), sameTree };
 }
@@ -121,6 +123,25 @@ async function recordedSkeleton(repo: Repo): Promise<Set<string>> {
 
 // Writes every skeleton file that is absent on integration in one commit pushed to integration, and records all the paths as untouchable.
 export async function installSkeleton(repo: Repo, files: SkeletonFile[]): Promise<{ written: string[]; unchanged: string[] }> {
+  const result = await commitSkeleton(repo, files);
+  if (result.written.length) await gitIn(repo)(['push', 'origin', `HEAD:refs/heads/${INTEGRATION}`]);
+  const recorded = await recordedSkeleton(repo);
+  for (const { path } of files) recorded.add(path);
+  await writeFile(skeletonRecord(repo), JSON.stringify([...recorded]));
+  return result;
+}
+
+// The same commit as `installSkeleton`, pushed as a candidate for a build to check; integration and the recorded paths stay as they are.
+export async function skeletonCandidate(repo: Repo, files: SkeletonFile[]): Promise<{ candidate: string }> {
+  await commitSkeleton(repo, files);
+  const git = gitIn(repo);
+  const candidate = await git(['rev-parse', 'HEAD']);
+  await git(['push', 'origin', `HEAD:${CANDIDATES}skeleton-${candidate.slice(0, SHORT_SHA_LENGTH)}`]);
+  return { candidate };
+}
+
+// Checks out integration and commits the absent files on it, without pushing.
+async function commitSkeleton(repo: Repo, files: SkeletonFile[]): Promise<{ written: string[]; unchanged: string[] }> {
   const git = gitIn(repo);
   const base = await freshBase(repo);
   await git(['checkout', '--detach', base]);
@@ -151,11 +172,7 @@ export async function installSkeleton(repo: Repo, files: SkeletonFile[]): Promis
   if (written.length) {
     await git(['--literal-pathspecs', 'add', '--', ...written]);
     await git(['commit', '--message', SKELETON_COMMIT_SUBJECT]);
-    await git(['push', 'origin', `HEAD:refs/heads/${INTEGRATION}`]);
   }
-  const recorded = await recordedSkeleton(repo);
-  for (const { path } of files) recorded.add(path);
-  await writeFile(skeletonRecord(repo), JSON.stringify([...recorded]));
   return { written, unchanged };
 }
 

@@ -12,7 +12,10 @@ export type PlanDeps = {
   // Keeps the plan so features the factory failed to deliver can be delivered again.
   store: (plan: string, skeleton?: SkeletonFile[]) => Promise<void>;
   // Registers where the planner's skeleton files go; returns the call that stops them. Without it none are published.
-  subscribeSkeleton?: (accept: (files: SkeletonFile[]) => void) => () => void;
+  // `accept` answers the build feedback that refuses the files, or undefined once they are taken.
+  subscribeSkeleton?: (accept: (files: SkeletonFile[]) => Promise<string | undefined>) => () => void;
+  // Builds and starts the skeleton files on integration's code without moving integration; the build feedback when that fails. Without it the files go unchecked.
+  checkSkeleton?: (files: SkeletonFile[]) => Promise<string | undefined>;
   // Puts the skeleton files on integration. Called once, before the first feature starts; a rejection keeps every feature from starting.
   installSkeleton?: (files: SkeletonFile[]) => Promise<void>;
   // The final integration check over the delivered features; without it none runs.
@@ -170,11 +173,15 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     for (const { name } of features) briefRequests.push(requestBrief(name, outline));
   };
 
-  const unsubscribeSkeleton = io.subscribeSkeleton?.((files) => {
-    if (ended || skeletonInstall) return;
+  const unsubscribeSkeleton = io.subscribeSkeleton?.(async (files) => {
+    if (ended || skeletonInstall) return undefined;
+    const failure = await io.checkSkeleton?.(files);
+    if (failure !== undefined) return failure;
+    if (ended || skeletonInstall) return undefined;
     skeleton = files;
     skeletonInstall = (io.installSkeleton?.(files) ?? Promise.resolve()).then(() => undefined, (error) => String(error));
     launch();
+    return undefined;
   });
   const unsubscribe = io.subscribe?.((heading, body) => {
     const key = heading.toLowerCase();

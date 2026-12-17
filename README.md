@@ -6,7 +6,7 @@ Give ai-factory a written specification and LLM agents plan the features, code e
 
 | Runs on | Builds | Status | License |
 |---|---|---|---|
-| Kubernetes, or local processes with Docker sandboxes | Any stack through a language [extension](#extensions); `extensions/node` ships | Experimental: tested on single-node k3s and OrbStack | [MIT](LICENSE) |
+| Kubernetes, or local processes with Docker sandboxes | Any stack through a language [extension](#extensions); Node, Python, Go, Rust and Zig ship | Experimental: tested on single-node k3s and OrbStack | [MIT](LICENSE) |
 
 ## Quick start (local)
 
@@ -100,7 +100,7 @@ flowchart LR
 ### Planning
 
 1. Given a `Plan id:` line, the planner publishes one shared `Outline` (every feature with its dependencies, then the shared contracts) to the orchestrator with `publish_brief`, which posts to `POST /plan/brief` on `ORCHESTRATOR_URL` (planner callers only). `finish_plan` publishes the assumptions and the features too large to build as sections over the same channel, so both reach the run report.
-2. When several features extend an application whose shared files (entry file and build manifest, such as Node's `server.js` and `package.json`) do not exist yet, the planner also publishes the shared files with `publish_skeleton`: a loader over a per-feature module directory. Before the first feature starts, the orchestrator has the integrator commit those absent on integration (`POST /skeleton`, one `chore: shared skeleton` commit) and the integrator then refuses (409) any candidate that changes them. Each brief marked `Shared skeleton: yes` names the files instead of carrying them, so those features run in one wave without merge conflicts.
+2. When several features extend an application whose shared files (entry file and build manifest, such as Node's `server.js` and `package.json`) do not exist yet, the planner also publishes the shared files with `publish_skeleton`: a loader over a per-feature module directory. The orchestrator first has the integrator commit those absent on integration as a candidate (`POST /skeleton/candidates`) and builds and starts it in a sandbox; a failure refuses `publish_skeleton` with the build log, and the planner fixes the files. Before the first feature starts, the orchestrator has the integrator commit them on integration (`POST /skeleton`, one `chore: shared skeleton` commit) and the integrator then refuses (409) any candidate that changes them. Each brief marked `Shared skeleton: yes` names the files instead of carrying them, so those features run in one wave without merge conflicts.
 3. The orchestrator asks the planner for every feature's brief concurrently, each in its own A2A conversation (`Feature: <name>`, the outline and a `Brief id:` line). A standalone `write_brief` call ends the planner's turn with no model text, so the planner publishes the rendered brief to `POST /plan/brief` under that id and the orchestrator races that publish against the A2A reply. A failed request is retried once.
 4. Each feature starts as soon as its brief arrives (published, or found in the planner's reply) and its dependencies are integrated.
 
@@ -186,7 +186,7 @@ Locally, `image`, `sandbox.runtimeClass`, `sandbox.egress`, `sandbox.allowedHost
 
 ## Configure a factory
 
-Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Every file in `factories/` other than `example.yaml` and `sovereign.yaml`, and a `factory.yaml` at the repository root, is git-ignored.
+Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Every file in `factories/` other than `example.yaml`, and a `factory.yaml` at the repository root, is git-ignored.
 
 | Key | Meaning |
 |---|---|
@@ -210,7 +210,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.browserImage` | Headless browser image for the screenshots and axe-core checks of briefs with a `ui` or `ux` review: the reviewers see them, and critical or serious axe-core violations send the feature back to its coder (default `mcr.microsoft.com/playwright:v1.57.0-noble`) |
 | `sandbox.buildCommand`, `runCommand` | Default build and start commands; a repository overrides them with `factory/build` and `factory/run` |
 | `sandbox.mutationCommand` | Optional shell command run after a feature's build passes, with `$CHANGED_FILES` naming a file that lists the paths the feature changed relative to the integration branch; its exit status fails the build. Unset or `""`: no mutation run. The Node extension runs Stryker over changed JavaScript and TypeScript files |
-| `sandbox.env` | Environment variables for build and run pods; `PORT` stays the factory's. A value may name `${NPM_REGISTRY}` (the factory's npm cache, Kubernetes only) or `${BUILD_CACHE}` (a directory kept across builds, local only); an entry naming one the target lacks is left out |
+| `sandbox.env` | Environment variables for build and run pods; `PORT` stays the factory's. A value may name `${NPM_REGISTRY}` (the factory's npm cache, Kubernetes only) or `${BUILD_CACHE}` (a directory every build of the factory shares, build pods only: a Docker volume locally, the claim `build-cache` in `<name>-sandboxes` on Kubernetes); an entry naming one the target lacks is left out |
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
 | `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
 | `humanTimeoutSeconds` / `HUMAN_TIMEOUT_SECONDS` | Optional seconds the orchestrator waits for a person to answer an `unsure` verdict; default `0` (no waiting: the feature stops at once), set it to opt into waiting. The wait restarts once, when the question is first listed by `GET /questions` |
@@ -218,7 +218,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 
 ## Extensions
 
-An extension adds a language stack, or one project's specifics, to a factory without changing the core. Core code names no language; `extensions/node` is the shipped Node.js stack, and a factory lists it or another:
+An extension adds a language stack, or one project's specifics, to a factory without changing the core. Core code names no language; `extensions/` ships Node.js, Python, Go, Rust and Zig stacks, and a factory lists one or another:
 
 | Path | Effect |
 |---|---|
@@ -236,6 +236,10 @@ extensions: [../extensions/node, ../../my-project/factory/extension]
 | Shipped | Stack |
 |---|---|
 | `extensions/node` | `node:26-alpine`; `npm install && npm test`; `node server.js`; Stryker mutation run; `server.js` + `package.json` skeleton rules; refuses a changed `scripts.test` or a changed version of an existing dependency; lists added dependencies |
+| `extensions/python` | `python:3.15.3-slim`; venv, `pip install -r requirements.txt`, `pytest`; `app.py`; mutmut run; `app.py` + pinned `requirements.txt` skeleton rules; refuses a changed version or an unpinned requirement; lists added dependencies |
+| `extensions/go` | `golang:1.27.5-alpine`; `go vet`, `go test ./...`, `go build`; the root `main` package; gremlins run; `main.go` + `go.mod` skeleton rules; refuses a changed module version or an added `replace`; lists added modules |
+| `extensions/rust` | `rust:1.100.1-alpine`; `cargo build --release && cargo test --release`; the binary in `target/release`; cargo-mutants run; `src/main.rs` + `Cargo.toml` skeleton rules; refuses a changed dependency version; lists added dependencies |
+| `extensions/zig` | `alpine:3.25` plus Zig 0.17.1 downloaded with a pinned checksum into the build cache; `zig build test`, `zig build -Doptimize=ReleaseSafe`; the executable in `zig-out/bin`; no mutation run; `src/main.zig` + `build.zig` skeleton rules; refuses a changed dependency hash in `build.zig.zon`; lists added dependencies |
 
 The project builds and loads any image its extension names, such as a build image, into the cluster, like the agent image.
 

@@ -28,6 +28,8 @@ const MERGE_ATTEMPTS = 3;
 const PENDING_STATUSES = new Set(['fetching', 'building', 'starting']);
 const EXPIRY_DELETE_MS = 10_000;
 const ROOT_PROBE_MS = 5_000;
+// The name a skeleton build check reports its sandbox under, where a feature check reports the feature.
+const SKELETON_CHECK = 'skeleton';
 
 export type Peers = {
   coders: CoderPool;
@@ -155,6 +157,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             waitingSkeletons.set(run, accept);
             return () => void (waitingSkeletons.get(run) === accept && waitingSkeletons.delete(run));
           },
+          checkSkeleton: (files) => new Factory(peers, `${taskId}-skeleton`, report).checkSkeleton(files),
           installSkeleton: (files) => new Factory(peers, `${taskId}-skeleton`, report).installSkeleton(files),
           designRequested: () => requestedDesigns.has(run),
           brief: (feature, outline, attempt) => {
@@ -515,6 +518,12 @@ export class Factory {
   async installSkeleton(files: SkeletonFile[]): Promise<void> {
     const result = await this.call<{ written: string[]; unchanged: string[] }>(this.peers.integratorUrl, '/skeleton', { method: 'POST', body: JSON.stringify({ files }) });
     this.report('skeleton', result);
+  }
+
+  // The build feedback when the shared files, committed on integration as a candidate, do not build and start; undefined when they do.
+  async checkSkeleton(files: SkeletonFile[]): Promise<string | undefined> {
+    const { candidate } = await this.call<{ candidate: string }>(this.peers.integratorUrl, '/skeleton/candidates', { method: 'POST', body: JSON.stringify({ files }) });
+    return this.buildFailure(SKELETON_CHECK, candidate);
   }
 
   async integrate(features: Delivered[]): Promise<Integration> {

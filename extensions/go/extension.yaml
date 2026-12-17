@@ -6,6 +6,17 @@ sandbox:
     go vet ./...
     go test ./...
     if [ -n "$(go list -f '{{if eq .Name "main"}}main{{end}}' . 2>/dev/null)" ]; then go build -o .factory-app .; fi
+  # Runs after the build of a feature, with the files it changed listed in $CHANGED_FILES; a non-zero exit fails the build. A factory turns it off with `mutationCommand: ""`.
+  mutationCommand: |
+    set -e
+    mutate=$(grep -E '\.go$' "$CHANGED_FILES" | grep -v '_test\.go$' || true)
+    [ -n "$mutate" ] || exit 0
+    exclude=''
+    for file in $(find . -name '*.go' ! -name '*_test.go' | sed 's|^\./||'); do
+      grep -qxF "$file" "$CHANGED_FILES" || exclude="$exclude --exclude-files ^$(printf '%s' "$file" | sed 's/[.]/\\./g')\$"
+    done
+    GOBIN=/tmp/gremlins go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.9.1
+    /tmp/gremlins/gremlins unleash --threshold-efficacy 60 $exclude .
   runCommand: if [ -x .factory-app ]; then exec ./.factory-app; fi
   allowedHosts: [proxy.golang.org, sum.golang.org]
   env:

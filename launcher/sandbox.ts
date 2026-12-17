@@ -23,6 +23,9 @@ const BUILD_LOG_FILE = '/tmp/build.log';
 export const BUILD_LOG_TAIL_BYTES = 4000;
 // Fetch extracts as this uid, so the build (same uid) can write what fetch left; must match the build image's USER.
 export const SANDBOX_UID = 1000;
+// Where builds find `${BUILD_CACHE}`: a Docker volume locally, the claim below on Kubernetes, shared by every build of a factory.
+export const CACHE_DIR = '/build-cache';
+export const BUILD_CACHE_CLAIM = 'build-cache';
 
 // The base commit is extracted beside the work tree, so the files that differ from it are the change under test; it is removed before anything else runs.
 export const BASE_DIR = '.factory-base';
@@ -231,11 +234,12 @@ export function buildJob(id: string, config: SandboxConfig) {
     name: 'build',
     image: config.buildImage,
     workingDir: WORK_DIR,
-    env: extraEnv(config),
+    env: extraEnv(config, CACHE_DIR),
     command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
-    volumeMounts: [{ name: 'work', mountPath: WORK_DIR }],
+    volumeMounts: [{ name: 'work', mountPath: WORK_DIR }, { name: 'cache', mountPath: CACHE_DIR }],
   };
-  return job(id, 'build', config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS, container, config, { dnsConfig: NDOTS_DNS_CONFIG });
+  const cache = { name: 'cache', persistentVolumeClaim: { claimName: BUILD_CACHE_CLAIM } };
+  return job(id, 'build', config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS, container, config, { dnsConfig: NDOTS_DNS_CONFIG }, [cache]);
 }
 
 export function runPod(id: string, config: SandboxConfig) {
@@ -320,7 +324,8 @@ export function inspectionEgress(id: string, name: string, registryUrl: string, 
 
 // A repository's factory/build and factory/run replace the factory's commands. The mutation command, when the factory sets one, runs after either build on the files that differ from the base commit, so the repository cannot skip it; its exit status is the build's.
 export function buildScript({ buildCommand, mutationCommand }: Pick<SandboxConfig, 'buildCommand' | 'mutationCommand'>): string {
-  const build = `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else ${buildCommand}; fi`;
+  // Spliced in bare, a multi-line command breaks `; fi`, and on the left of `&&` its `set -e` is ignored, so a failing line would not fail the build.
+  const build = `if [ -f ${REPO_BUILD_SCRIPT} ]; then sh ${REPO_BUILD_SCRIPT}; else sh -c ${shellQuote(buildCommand)}; fi`;
   if (!mutationCommand) return build;
   return `${FIND_CHANGED}; ${build} && if [ -s ${CHANGED_FILES} ]; then CHANGED_FILES=${CHANGED_FILES} sh -c ${shellQuote(mutationCommand)}; fi`;
 }
@@ -328,7 +333,7 @@ export function buildScript({ buildCommand, mutationCommand }: Pick<SandboxConfi
 const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
 export function runScript({ runCommand }: Pick<SandboxConfig, 'runCommand'>): string {
-  return `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else ${runCommand}; fi`;
+  return `if [ -f ${REPO_RUN_SCRIPT} ]; then exec sh ${REPO_RUN_SCRIPT}; else exec sh -c ${shellQuote(runCommand)}; fi`;
 }
 
 // Pod limits in Docker's terms: 500m CPUs is 0.5, and Docker reads g, m and k as Gi, Mi and Ki.
@@ -367,7 +372,7 @@ export function observerPolicy(id: string, observer: string, observerNamespace: 
   };
 }
 
-function job(id: string, phase: string, deadlineSeconds: number, container: object, config: SandboxConfig, podOptions: object = {}) {
+function job(id: string, phase: string, deadlineSeconds: number, container: object, config: SandboxConfig, podOptions: object = {}, extraVolumes: object[] = []) {
   return {
     apiVersion: 'batch/v1',
     kind: 'Job',
@@ -377,7 +382,7 @@ function job(id: string, phase: string, deadlineSeconds: number, container: obje
       activeDeadlineSeconds: deadlineSeconds,
       template: {
         metadata: { labels: labels(id, phase) },
-        spec: { ...sandboxPodSpec(container, [workVolume(id, false)], config), ...podOptions },
+        spec: { ...sandboxPodSpec(container, [workVolume(id, false), ...extraVolumes], config), ...podOptions },
       },
     },
   };
@@ -396,8 +401,9 @@ function sandboxPodSpec(container: object, volumes: object[], { runtimeClass, re
 }
 
 // Listed before the factory's own variables, which come last and so win a name clash.
-function extraEnv({ env = {}, npmRegistry }: SandboxConfig) {
-  return Object.entries(expandEnv(env, { NPM_REGISTRY: npmRegistry })).map(([name, value]) => ({ name, value }));
+// Only build pods mount the cache, so only they get `${BUILD_CACHE}`.
+function extraEnv({ env = {}, npmRegistry }: SandboxConfig, buildCache?: string) {
+  return Object.entries(expandEnv(env, { NPM_REGISTRY: npmRegistry, BUILD_CACHE: buildCache })).map(([name, value]) => ({ name, value }));
 }
 
 const FACTORY_VALUE = /\$\{(NPM_REGISTRY|BUILD_CACHE)\}/g;

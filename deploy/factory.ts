@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment, type Extension } from './extensions.ts';
 import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
-import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
+import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
 
 type PodEnv = { name: string; value?: string; valueFrom?: object };
 type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
@@ -15,6 +15,8 @@ const FORGEJO_PORT = 443;
 const AGENT_DATA_SIZE = '1Gi';
 const FORGEJO_DATA_SIZE = '5Gi';
 const NPM_CACHE_SIZE = '10Gi';
+// shortcut: ReadWriteOnce holds every build on one node, as on single-node k3s; a multi-node cluster needs a ReadWriteMany class.
+const BUILD_CACHE_SIZE = '20Gi';
 const AGENT_RESOURCES = { requests: { cpu: '100m', memory: '256Mi' }, limits: { memory: '2Gi' } };
 const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:7.2.0';
 const AGENT_USER_GROUP = 1000;
@@ -58,6 +60,8 @@ function namespaces(): void {
   const sandboxLabels: Record<string, string> = { [SANDBOXES_LABEL]: 'true', [OWNER_LABEL]: ns };
   if (sandbox.runtimeClass) sandboxLabels[RUNTIME_LABEL] = sandbox.runtimeClass;
   add({ apiVersion: 'v1', kind: 'Namespace', metadata: { name: sandboxNs, labels: sandboxLabels } });
+  const cacheSpec = { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: BUILD_CACHE_SIZE } } };
+  add({ apiVersion: 'v1', kind: 'PersistentVolumeClaim', metadata: { name: BUILD_CACHE_CLAIM, namespace: sandboxNs }, spec: cacheSpec });
 }
 
 function certificateAuthority(): void {

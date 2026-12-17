@@ -24,7 +24,7 @@ The model makes one call, `deliver_plan`; the round loop, redelivery and merge o
 - `deliverOne` (`agent/orchestrator.ts:225`) runs `Factory.deliver`, then merges the branch (`integrateDelivery`, :258-262). A merge conflict gets one rework round (:236-243).
 - Coder rounds stop at `MAX_ROUNDS = 3` (`agent/orchestrator.ts:24`, :303).
 - A feature whose failure was the factory's, not the code's, is delivered once more and then integrated (`redeliverFactoryFailures`, :191-207).
-- Integrator calls: `POST /skeleton` (`agent/orchestrator.ts:515-516`), `POST /merges` up to `MERGE_ATTEMPTS = 3` times (:527, :543-546), `POST /promotions` (:571). A 409 on a merge becomes a coder rework (:546-551).
+- Integrator calls: `POST /skeleton/candidates`, whose candidate is then built in a sandbox (`checkSkeleton`, `agent/orchestrator.ts:524-527`), `POST /skeleton` (:518-521), `POST /merges` up to `MERGE_ATTEMPTS = 3` times (:555), `POST /promotions` (:580). A 409 on a merge becomes a coder rework (:546-551).
 - `noteLessons` is started without `await` (:233, :246), so it cannot delay or fail a feature.
 - `consult_advisor` is added to this role when `ADVISOR_MODEL` is set (`agent/agent.ts:55`). The prompt does not name it.
 
@@ -52,7 +52,7 @@ Citations: `agent/orchestrator.ts:24-27,142,146-148,160-171,187,191-207,225-262,
 | operator | writes: sends the specification as an A2A task; reads the report |
 | planner | writes: receives the plan request; posts sections back on `/plan/*` |
 | coder | reads: receives briefs; writes: pushes feature branches |
-| integrator | writes: `POST /skeleton`, `/merges`, `/promotions` |
+| integrator | writes: `POST /skeleton/candidates`, `/skeleton`, `/merges`, `/promotions` |
 | judge, reviewer | reads: receives each delivery for checking and review |
 
 ## See

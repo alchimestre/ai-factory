@@ -9,6 +9,35 @@ sandbox:
     python -m pytest --version >/dev/null 2>&1 || pip install --disable-pip-version-check pytest==9.2.0
     # pytest exits 5 when it collects no test, as in a fresh repository
     python -m pytest -q || [ $? -eq 5 ]
+  # Runs after the build of a feature, with the files it changed listed in $CHANGED_FILES; a non-zero exit fails the build. A factory turns it off with `mutationCommand: ""`.
+  mutationCommand: |
+    set -e
+    mutate=''
+    while IFS= read -r file; do
+      case "$file" in
+        test_*.py|*/test_*.py|*_test.py|tests/*|*/tests/*|conftest.py|*/conftest.py|factory/*|.venv/*) ;;
+        # mutmut mutates modules inside a package directory only, so top-level files such as app.py are skipped
+        */*.py) mutate="$mutate,$file" ;;
+      esac
+    done < "$CHANGED_FILES"
+    [ -n "$mutate" ] || exit 0
+    . .venv/bin/activate
+    pip install --disable-pip-version-check --quiet mutmut==3.10.0
+    copy=$(mktemp -d)
+    tar --exclude=./.venv -cf - . | tar -xf - -C "$copy"
+    cd "$copy"
+    printf '[mutmut]\nsource_paths=%s\n' "${mutate#,}" >> setup.cfg
+    mutmut run || true
+    mutmut export-cicd-stats >/dev/null
+    python - <<'PY'
+    import json, sys
+    THRESHOLD = 60
+    stats = json.load(open("mutants/mutmut-cicd-stats.json"))
+    scored = stats["killed"] + stats["survived"]
+    score = 100 * stats["killed"] / scored if scored else 100
+    print(f"mutation score: {score:.0f}% ({stats['killed']} of {scored} killed)")
+    sys.exit(0 if score >= THRESHOLD else 1)
+    PY
   runCommand: if [ -f app.py ]; then exec .venv/bin/python app.py; fi
   allowedHosts: [pypi.org, files.pythonhosted.org]
   env:

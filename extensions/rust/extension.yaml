@@ -3,10 +3,28 @@ sandbox:
   buildImage: rust:1.100.1-alpine
   buildCommand: |
     set -e
-    # the image's CARGO_HOME is owned by root; without the factory's build cache the registry goes to /tmp
-    [ -w "$CARGO_HOME" ] || export CARGO_HOME=/tmp/cargo
     cargo build --release
     cargo test --release
+  # Runs after the build of a feature, with the files it changed listed in $CHANGED_FILES; a non-zero exit fails the build. A factory turns it off with `mutationCommand: ""`.
+  mutationCommand: |
+    set -e
+    files=''
+    while IFS= read -r file; do
+      case "$file" in
+        src/main.rs|build.rs|tests/*|benches/*|examples/*) ;;
+        *.rs) files="$files --file $file" ;;
+      esac
+    done < "$CHANGED_FILES"
+    [ -n "$files" ] || exit 0
+    [ -x "$CARGO_HOME/bin/cargo-mutants" ] || cargo install --locked cargo-mutants@27.1.0
+    # cargo mutants exits non-zero on any missed mutant; the score below applies the 60% threshold instead
+    cargo mutants --no-shuffle --output /tmp $files || true
+    caught=$(wc -l < /tmp/mutants.out/caught.txt)
+    missed=$(wc -l < /tmp/mutants.out/missed.txt)
+    total=$((caught + missed))
+    [ "$total" -gt 0 ] || exit 0
+    echo "mutation score: $((100 * caught / total))% ($caught of $total caught)"
+    [ $((100 * caught)) -ge $((60 * total)) ]
   runCommand: if [ -f Cargo.toml ]; then app=$(find target/release -maxdepth 1 -type f -perm -u+x | head -n 1); if [ -n "$app" ]; then exec "$app"; fi; fi
   allowedHosts: [crates.io, index.crates.io, static.crates.io]
   env:

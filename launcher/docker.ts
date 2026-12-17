@@ -10,7 +10,7 @@ import {
   callerName, createServer, HTTP_ACCEPTED, HTTP_BAD_REQUEST, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  AGENT_PORT, APP_PORT, BASE_DIR, BUILD_DEADLINE_SECONDS, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, startError,
+  AGENT_PORT, APP_PORT, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, startError,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { type Exit, LABEL_KEY } from '../deploy/destroy.ts';
@@ -24,7 +24,6 @@ const READY_POLL_MS = 1_000;
 const PROBE_TIMEOUT_MS = 2_000;
 const RETRY_TEARDOWN_MS = 30_000;
 const WORK_DIR = '/work';
-const CACHE_DIR = '/build-cache';
 const LOOPBACK = '127.0.0.1';
 export const PIDS_LIMIT = 512;
 

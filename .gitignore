@@ -3,7 +3,6 @@ node_modules/
 .env
 factories/*
 !factories/example.yaml
-!factories/sovereign.yaml
 /factory.yaml
 projects/
 .factory/

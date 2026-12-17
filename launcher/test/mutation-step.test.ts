@@ -105,5 +105,14 @@ test('a factory for another language sets its own command, which gets the change
 test('a command with a quote in it reaches the shell intact, and no command means no step and no base comparison', () => {
   const run = sandbox({ edits: changedA });
   assert.equal(build('true', run, "test \"it's\" = \"it's\"").status, 0);
-  assert.equal(buildScript({ buildCommand: 'make' }), 'if [ -f factory/build ]; then sh factory/build; else make; fi');
+  assert.doesNotMatch(buildScript({ buildCommand: 'make' }), /CHANGED_FILES/);
+});
+
+test('a multi-line build command runs, and a failing line under set -e fails the build with or without a mutation step', () => {
+  const failing = 'set -e\nfalse\ntrue\n';
+  assert.equal(build('set -e\ntrue\ntrue\n', sandbox({ edits: changedA }), undefined).status, 0);
+  assert.notEqual(build(failing, sandbox({ edits: changedA }), undefined).status, 0);
+  const run = sandbox({ edits: changedA });
+  assert.notEqual(build(failing, run).status, 0);
+  assert.equal(run.args(), undefined);
 });

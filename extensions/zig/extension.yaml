@@ -1,0 +1,29 @@
+name: zig
+sandbox:
+  buildImage: alpine:3.25
+  buildCommand: |
+    set -e
+    version=0.17.1
+    zig="$ZIG_GLOBAL_CACHE_DIR/toolchain/zig-$version/zig"
+    if [ ! -x "$zig" ]; then
+      case "$(uname -m)" in
+        x86_64) sum=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+        aarch64) sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+        *) echo "no Zig $version for $(uname -m)" >&2; exit 1 ;;
+      esac
+      archive="zig-$(uname -m)-linux-$version.tar.xz"
+      unpack=$(mktemp -d)
+      wget -q -O "$unpack/$archive" "https://ziglang.org/download/$version/$archive"
+      echo "$sum  $unpack/$archive" | sha256sum -c -
+      tar -xJf "$unpack/$archive" -C "$unpack"
+      mkdir -p "$ZIG_GLOBAL_CACHE_DIR/toolchain"
+      # builds share the cache: the rename is atomic, and a build that loses the race keeps the winner's copy
+      mv "$unpack/zig-$(uname -m)-linux-$version" "$ZIG_GLOBAL_CACHE_DIR/toolchain/zig-$version" 2>/dev/null || true
+      rm -rf "$unpack"
+    fi
+    "$zig" build test
+    "$zig" build -Doptimize=ReleaseSafe
+  runCommand: app=$(find zig-out/bin -maxdepth 1 -type f -perm -u+x 2>/dev/null | head -n 1); if [ -n "$app" ]; then exec "$app"; fi
+  allowedHosts: [ziglang.org, github.com, codeload.github.com]
+  env:
+    ZIG_GLOBAL_CACHE_DIR: ${BUILD_CACHE}/zig

@@ -44,6 +44,9 @@ export function plannerInstructions(prompt: string, hasDesigner: boolean): strin
 
 // An Outline refusal quotes every unreadable line after the expected form; the planner needs both to republish.
 const PUBLISH_ERROR_CHARS = 2000;
+const PUBLISH_TIMEOUT_MS = 60_000;
+// The orchestrator answers a skeleton only after building it; this outlasts the default 30-minute build deadline.
+const SKELETON_PUBLISH_TIMEOUT_MS = 2_100_000;
 
 // The planner hands each finished section of its plan to the orchestrator, which starts the feature without waiting for the reply.
 // With a designer address it can also ask for a design system, which it publishes as the `Design system` section when it arrives.
@@ -71,11 +74,11 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
     if (text === undefined) return undefined;
     return parseOutline(outlineOf(text)).find((entry) => entry.name === feature)?.dependsOn;
   };
-  const post = (path: string, body: object) => fetch(`${orchestratorUrl}${path}`, {
+  const post = (path: string, body: object, timeoutMs = PUBLISH_TIMEOUT_MS) => fetch(`${orchestratorUrl}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const send = (planId: string, heading: string, text: string) => post('/plan/brief', { planId, heading, text });
   const publishSection = async (planId: string, heading: string, text: string) => {
@@ -107,7 +110,8 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
   const publishSkeleton = defineTool({
     name: 'publish_skeleton',
     description: 'Publish the shared files of the plan (entry file with its loader, build manifest) to the orchestrator, which puts those that are absent on the integration branch '
-      + 'before the first feature starts and refuses every later change to them. Call it once, right after the outline. Returns `published`, or the error.',
+      + 'before the first feature starts and refuses every later change to them. Call it right after the outline. The orchestrator first builds and starts them on integration: '
+      + 'files that fail are refused with the build log, so fix them and call it again. Returns `published`, or the error.',
     parameters: obj({
       files: arr(obj({
         path: str({ description: 'Relative path, without a leading / or .. segments', pattern: RELATIVE_PATH.source }),
@@ -121,9 +125,10 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       const problem = skeletonProblem(files);
       if (problem) return reply(problem, true);
       try {
-        const response = await post('/plan/skeleton', { planId, files: files as SkeletonFile[] });
+        const response = await post('/plan/skeleton', { planId, files: files as SkeletonFile[] }, SKELETON_PUBLISH_TIMEOUT_MS);
         if (response.ok) return reply('published', false);
-        return reply(`${response.status} ${(await response.text()).slice(0, PUBLISH_ERROR_CHARS)}`, true);
+        // Not truncated: the refusal ends with the build log's tail, where the error is; the launcher bounds that tail.
+        return reply(`${response.status} ${await response.text()}`, true);
       } catch (error) {
         return reply(`not published: ${error}`, true);
       }

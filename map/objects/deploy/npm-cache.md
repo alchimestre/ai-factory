@@ -32,7 +32,7 @@ Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sa
 - **owns:** the cache pod, its config and its ingress rule (`deploy/factory.ts:120-139`).
 - **owned-by:** `deploy/factory.ts` renders it. The port constant `NPM_CACHE_PORT` lives in `deploy/sandbox-policies.ts:5`.
 - **joins:** `deploy/sandbox-policies.ts` (sandbox egress to the cache). `launcher/sandbox.ts:110-113` (`NPM_CACHE_POD` label and the peer selector the policies use). `launcher/launcher.ts:48`, `launcher/sandbox.ts:399-416` (`expandEnv`) and `launcher/browser-job.ts:44` (registry URL). `extensions/node/extension.yaml` (`npm_config_registry: ${NPM_REGISTRY}`).
-- **looks-like-but-is-not:** the Docker volume `<factory>-build-cache` in `launcher/docker.ts:27`, `:57`, `:264` is the local-mode, stack-neutral build cache, a volume on the developer machine. Changing this file does not change it.
+- **looks-like-but-is-not:** `${BUILD_CACHE}` is the stack-neutral build cache: the Docker volume `<factory>-build-cache` locally (`launcher/docker.ts`), the claim `build-cache` in `<name>-sandboxes` on Kubernetes (`deploy/factory.ts` `namespaces`, mounted by `buildJob` in `launcher/sandbox.ts`). Changing this file does not change it.
 
 ## If you change this
 
@@ -45,7 +45,7 @@ Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sa
   - The publish rule (`deploy/npm-cache.yaml:12-13`), which the policy comment at `deploy/sandbox-policies.ts:25` relies on.
   - Test: `deploy/test/factory.test.ts:48`.
 - **Does not hit:**
-  - `launcher/docker.ts` local build-cache volume (`:27`, `:57`, `:264`), which is a separate, stack-neutral cache.
+  - The build cache (`launcher/docker.ts` volume, `build-cache` claim), which is a separate, stack-neutral cache.
   - Forgejo (`deploy/factory.ts:81-117`). Only the sandbox egress rules and the cache's ingress rule name this pod.
   - The upstream host `registry.npmjs.org` in build egress comes from the Node extension's `allowedHosts` (`extensions/node/extension.yaml`), not core. That rule covers build pods, not the cache's own egress.
 

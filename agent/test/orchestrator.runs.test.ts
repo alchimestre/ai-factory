@@ -12,8 +12,14 @@ import { orchestratorExtension } from '../orchestrator.ts';
 import { waitingPlans, waitingSkeletons } from '../publish-brief.ts';
 import type { SkeletonFile } from '../skeleton.ts';
 
-// The integrator: it accepts every skeleton.
-const integrator = createServer((_request, response) => response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"written":[],"unchanged":[]}'));
+// The integrator and the launcher in one: every skeleton candidate builds, and every skeleton is accepted.
+const SKELETON_CANDIDATE = 'c'.repeat(40);
+const integrator = createServer((request, response) => {
+  const body = request.url === '/skeleton/candidates' ? { candidate: SKELETON_CANDIDATE }
+    : request.url === '/sandboxes' ? { id: 'sb-1', sha: SKELETON_CANDIDATE, status: 'built', phases: { build: 'succeeded' }, address: '', expiresAt: 0 }
+    : { written: [], unchanged: [] };
+  response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+});
 await new Promise<void>((resolve) => integrator.listen(0, '127.0.0.1', resolve));
 after(() => {
   integrator.closeAllConnections();
@@ -37,7 +43,7 @@ function setup(plans: Record<string, string | Error>, skeletons: Record<string, 
       const run = id.replace(/-plan(-whole)?$/, '');
       // The planner publishes its skeleton files while its reply is still pending.
       await sleep(5);
-      if (skeletons[run]) waitingSkeletons.get(run)?.(skeletons[run]);
+      if (skeletons[run]) await waitingSkeletons.get(run)?.(skeletons[run]);
       const plan = plans[run];
       if (plan instanceof Error) throw plan;
       return plan;
@@ -45,7 +51,8 @@ function setup(plans: Record<string, string | Error>, skeletons: Record<string, 
     requests.push(text);
     return 'Pushed.';
   };
-  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: `http://127.0.0.1:${(integrator.address() as AddressInfo).port}`, judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
+  const integratorUrl = `http://127.0.0.1:${(integrator.address() as AddressInfo).port}`;
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl, judgeUrl: '', launcherUrl: integratorUrl, codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
   const dataDir = mkdtempSync(join(tmpdir(), 'runs-data-'));
   dataDirs.push(dataDir);
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
@@ -136,7 +143,8 @@ test('a feature brief that arrives only by HTTP publish, its A2A reply staying e
     waitingPlans.get(briefId ?? '')?.('alpha', '## alpha\nBrief of alpha');
     return '';
   };
-  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl: `http://127.0.0.1:${(integrator.address() as AddressInfo).port}`, judgeUrl: '', launcherUrl: '', codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
+  const integratorUrl = `http://127.0.0.1:${(integrator.address() as AddressInfo).port}`;
+  const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: 'planner', reviewerUrl: '', integratorUrl, judgeUrl: '', launcherUrl: integratorUrl, codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
   const extension = orchestratorExtension(peers, () => {}, 1_000, ask, dataDir) as unknown as { tools: { name: string; execute: (args: object, api: object, context?: object) => Promise<{ output: { text: string }[]; isError: boolean }> }[] };
   const api = { conversationId: 'R', taskId: 'R', entries: async () => ({ items: [{ kind: 'input', model: [{ role: 'user', content: 's' }] }] }) };
   await extension.tools.find((candidate) => candidate.name === 'deliver_plan')!.execute({ specification: 's' }, api, {});

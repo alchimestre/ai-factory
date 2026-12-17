@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { freshBase, installSkeleton, mergeFeature, promote, type Repo } from '../integrator.ts';
+import { freshBase, installSkeleton, mergeFeature, promote, skeletonCandidate, type Repo } from '../integrator.ts';
 
 // A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -93,6 +93,17 @@ test('the skeleton writes absent files in one commit, leaves existing ones and c
   const head = git(origin, 'rev-parse', 'integration');
   assert.deepEqual(await installSkeleton(repo, files), { written: [], unchanged: ['server.js', 'README.md', 'features/a.js'] });
   assert.equal(git(origin, 'rev-parse', 'integration'), head);
+});
+
+test('a skeleton candidate holds the files on a candidate ref, leaves integration alone and protects no path', async () => {
+  const { origin, branches } = makeOrigin();
+  const repo: Repo = { dir: mkdtempSync(join(tmpdir(), 'integrator-')), url: origin, podName: 'integrator-0' };
+  const before = git(origin, 'for-each-ref', '--format=%(objectname)', 'refs/heads/integration');
+  const { candidate } = await skeletonCandidate(repo, [{ path: 'server.js', content: 'listen();\n' }, { path: 'README.md', content: 'x\n' }]);
+  assert.equal(git(origin, 'show', `${candidate}:server.js`), 'listen();');
+  assert.equal(git(origin, 'for-each-ref', '--format=%(objectname)', 'refs/candidates'), candidate);
+  assert.equal(git(origin, 'for-each-ref', '--format=%(objectname)', 'refs/heads/integration'), before);
+  assert.equal((await mergeFeature(repo, branches.greet)).status, 'merged');
 });
 
 test('a candidate that changes a skeleton path is refused with the path, one that leaves them alone merges', async () => {

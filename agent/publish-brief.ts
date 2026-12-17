@@ -12,12 +12,13 @@ export type AcceptSection = (heading: string, text: string) => void;
 export const waitingPlans = new Map<string, AcceptSection>();
 
 // Receives the skeleton files of a plan; one per `deliver_plan` that is waiting, keyed like `waitingPlans`.
-export type AcceptSkeleton = (files: SkeletonFile[]) => void;
+export type AcceptSkeleton = (files: SkeletonFile[]) => Promise<string | undefined>;
 export const waitingSkeletons = new Map<string, AcceptSkeleton>();
 // Keyed by accept, not planId: the set then drops a plan's entry with its accept function.
 const skeletonsPublished = new WeakSet<AcceptSkeleton>();
 const SKELETON_ALREADY_PUBLISHED = 'the shared files are already published for this plan';
 export const SKELETON_HEADING_REFUSAL = 'publish the shared skeleton with publish_skeleton';
+export const SKELETON_DOES_NOT_BUILD = 'The shared files do not build and start on integration, so nothing was published. Fix them and call publish_skeleton again.';
 
 // The plans, by plan id, whose planner requested a design system; the orchestrator drops an id when that plan's delivery ends.
 export const requestedDesigns = new Set<string>();
@@ -84,6 +85,11 @@ export async function publishSkeleton(request: IncomingMessage, response: Server
   if (!outlinedPlans.has(planId)) throw new BadRequest(OUTLINE_FIRST);
   if (skeletonsPublished.has(accept)) throw new BadRequest(SKELETON_ALREADY_PUBLISHED);
   skeletonsPublished.add(accept);
-  accept(files as SkeletonFile[]);
-  response.writeHead(HTTP_NO_CONTENT).end();
+  const failure = await accept(files as SkeletonFile[]).catch((error: unknown) => {
+    skeletonsPublished.delete(accept);
+    throw error;
+  });
+  if (failure === undefined) return void response.writeHead(HTTP_NO_CONTENT).end();
+  skeletonsPublished.delete(accept);
+  throw new BadRequest(`${SKELETON_DOES_NOT_BUILD}\n\n${failure}`);
 }

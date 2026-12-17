@@ -86,8 +86,8 @@ test('a published feature starts before the reply ends, one whose dependency is 
 });
 
 // Skeleton files handed over like the planner does, with the calls the installer and the deliveries make in order.
-function skeletonDeps(planner: ReturnType<typeof publishing>, install: (files: unknown[]) => Promise<void>, calls: string[]) {
-  let accept: (files: { path: string; content: string }[]) => void = () => {};
+function skeletonDeps(planner: ReturnType<typeof publishing>, install: (files: unknown[]) => Promise<void>, calls: string[], check?: (files: { path: string; content: string }[]) => string | undefined) {
+  let accept: (files: { path: string; content: string }[]) => Promise<string | undefined> = async () => undefined;
   return {
     publishFiles: (files: { path: string; content: string }[]) => accept(files),
     deps: {
@@ -98,6 +98,12 @@ function skeletonDeps(planner: ReturnType<typeof publishing>, install: (files: u
         accept = callback;
         return () => {};
       },
+      ...(check && {
+        checkSkeleton: async (files: { path: string; content: string }[]) => {
+          calls.push('check');
+          return check(files);
+        },
+      }),
       installSkeleton: async (files: unknown[]) => {
         calls.push('install');
         await install(files);
@@ -124,6 +130,19 @@ test('a published brief that relies on the skeleton waits for the files, which a
   assert.deepEqual(calls, ['install']);
   await sleep(40);
   assert.deepEqual(calls, ['install', 'deliver alpha: Objective A.\nThe shared files server.js exist on integration; never edit them.']);
+  planner.release();
+  await done;
+});
+
+test('a skeleton that fails its build check is refused with the feedback and installs nothing; the fixed files are installed', async () => {
+  const planner = publishing();
+  const calls: string[] = [];
+  const { deps, publishFiles } = skeletonDeps(planner, async () => {}, calls, ([file]) => (file.content === 'broken' ? 'The build phase failed.' : undefined));
+  const done = deliverPlan(deps);
+  assert.equal(await publishFiles([{ path: 'server.js', content: 'broken' }]), 'The build phase failed.');
+  assert.deepEqual(calls, ['check']);
+  assert.equal(await publishFiles([{ path: 'server.js', content: 'fixed' }]), undefined);
+  assert.deepEqual(calls, ['check', 'check', 'install']);
   planner.release();
   await done;
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { workClaim, observe, nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits } from '../sandbox.ts';
+import { workClaim, observe, nextAction, sandboxStatus, jobState, podState, failureLog, fetchJob, buildJob, runPod, SANDBOX_UID, dockerLimits, CACHE_DIR, BUILD_CACHE_CLAIM } from '../sandbox.ts';
 import { startError } from '../sandbox.ts';
 import type { KubeObject, Sandbox, SandboxConfig } from '../sandbox.ts';
 
@@ -90,7 +90,7 @@ test('fetch, build and run pods share one uid, so files fetch extracts stay writ
   for (const manifest of manifests) assert.equal((manifest.spec.template?.spec ?? manifest.spec).securityContext?.runAsUser, SANDBOX_UID);
 });
 
-type Container = { image: string; env: { name: string; value: string }[]; resources: object };
+type Container = { image: string; env: { name: string; value: string }[]; resources: object; volumeMounts: { name: string; mountPath: string }[] };
 const containerOf = (manifest: object) => {
   const { spec } = manifest as { spec: { containers?: Container[]; template?: { spec: { containers: Container[] } } } };
   return (spec.template?.spec ?? spec).containers?.[0] as Container;
@@ -109,11 +109,16 @@ test('an extension\'s env, run image and resources reach the sandbox, and cannot
   assert.equal(containerOf(runPod('sb', SANDBOX_CONFIG)).image, 'example.invalid/build:1');
 });
 
-test('sandbox env can name the factory\'s npm cache; an entry naming a value the cluster lacks is left out, and nothing npm is set unasked', () => {
+test('sandbox env can name the factory\'s npm cache and the build cache; only build pods get and mount the build cache, and nothing npm is set unasked', () => {
   const config = { ...SANDBOX_CONFIG, env: { npm_config_registry: '${NPM_REGISTRY}', npm_config_cache: '${BUILD_CACHE}/npm', SHELL_TEXT: '${HOME}/x' } };
-  const env = containerOf(buildJob('sb', config)).env;
+  const job = buildJob('sb', config);
+  const env = containerOf(job).env;
   assert.equal(env.find((entry) => entry.name === 'npm_config_registry')?.value, 'https://registry.example.invalid/');
-  assert.equal(env.some((entry) => entry.name === 'npm_config_cache'), false);
+  assert.equal(env.find((entry) => entry.name === 'npm_config_cache')?.value, `${CACHE_DIR}/npm`);
+  const volumes = job.spec.template.spec.volumes as { name: string; persistentVolumeClaim?: { claimName: string } }[];
+  const cache = volumes.find((volume) => volume.persistentVolumeClaim?.claimName === BUILD_CACHE_CLAIM);
+  assert.ok(containerOf(job).volumeMounts.some((mount) => mount.name === cache?.name && mount.mountPath === CACHE_DIR));
+  assert.equal(containerOf(runPod('sb', config)).env.some((entry) => entry.name === 'npm_config_cache'), false);
   assert.equal(env.find((entry) => entry.name === 'SHELL_TEXT')?.value, '${HOME}/x');
   assert.equal(containerOf(buildJob('sb', SANDBOX_CONFIG)).env.some((entry) => entry.name.startsWith('npm_')), false);
 });
