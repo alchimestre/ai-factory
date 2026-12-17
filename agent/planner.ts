@@ -5,7 +5,7 @@ import { renderBrief, REVIEW_NAMES, SCOPES } from './brief.ts';
 import { capDesign, DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { type EntriesApi, firstUserText } from './conversation.ts';
 import { outlineOf, parseOutline } from './plan.ts';
-import { logger } from './service.ts';
+import { logger, patientDispatcher } from './service.ts';
 import { MAX_SKELETON_FILES, RELATIVE_PATH, skeletonProblem, type SkeletonFile } from './skeleton.ts';
 
 // `conversationOf`: the planner conversation a tool call runs in, looked up by its id (the harness's `conversation`).
@@ -220,7 +220,8 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ specification }),
         signal: AbortSignal.timeout(DESIGNER_TIMEOUT_MS),
-      });
+        dispatcher: patientDispatcher(DESIGNER_TIMEOUT_MS),
+      } as RequestInit);
       if (!response.ok) return void log('design failed', { planId, status: response.status });
       const { design: text } = (await response.json()) as { design?: unknown };
       if (typeof text !== 'string' || !text.trim()) return void log('design failed', { planId, error: 'the designer sent no design' });

@@ -6,7 +6,7 @@ import { mock, test } from 'node:test';
 const TOKEN = 'factory-test-token';
 process.env.FACTORY_TOKEN = TOKEN;
 // service.ts reads FACTORY_TOKEN when loaded, so it is imported after the variable is set.
-const { agentOf, BadRequest, createServer: createAgentServer, LOCAL_PORTS_ENV, MAX_BODY_BYTES, readBody, reply, requireCaller, useFactoryIdentity } = await import('../service.ts');
+const { agentOf, BadRequest, createServer: createAgentServer, LOCAL_PORTS_ENV, MAX_BODY_BYTES, patientDispatcher, readBody, reply, requireCaller, useFactoryIdentity } = await import('../service.ts');
 
 type Listener = Parameters<typeof createAgentServer>[0];
 
@@ -39,6 +39,29 @@ test('the factory token goes to localhost agents only, never to other hosts', as
   server.close();
   assert.equal(tokenByHost.get('localhost'), TOKEN);
   assert.equal(tokenByHost.get('127.0.0.1'), undefined);
+});
+
+test('a patient call outlasts the factory response timeout that cuts an ordinary call short', async () => {
+  const FACTORY_HEADERS_TIMEOUT_MS = 50;
+  // undici checks its timeouts on a coarse tick, about a second, so the reply has to be later than that.
+  const SLOW_HEADERS_MS = 2500;
+  const PATIENT_TIMEOUT_MS = 10_000;
+  // undici's headers timer runs on the real clock, so the slow reply needs a real delay.
+  const server = createServer((_request, response) => void setTimeout(() => response.end('late'), SLOW_HEADERS_MS));
+  const { promise: listening, resolve } = Promise.withResolvers<void>();
+  server.listen(0, '127.0.0.1', resolve);
+  await listening;
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  useFactoryIdentity('planner-0', { headersTimeout: FACTORY_HEADERS_TIMEOUT_MS });
+  try {
+    await assert.rejects(fetch(url), (error: Error) => (error.cause as { code?: string }).code === 'UND_ERR_HEADERS_TIMEOUT');
+    const response = await fetch(url, { dispatcher: patientDispatcher(PATIENT_TIMEOUT_MS) } as RequestInit);
+    assert.equal(await response.text(), 'late');
+  } finally {
+    useFactoryIdentity('coder-0');
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 test('a handler that throws gets 500 with its message', async () => {

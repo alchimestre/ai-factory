@@ -4,7 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import type { IncomingHttpHeaders, IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import { rootCertificates, type TLSSocket } from 'node:tls';
-import { Agent, type Dispatcher, setGlobalDispatcher } from 'undici';
+import { Agent, type Dispatcher, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 
 export const TLS_DIR = '/tls';
 export const DATA_DIR = process.env.DATA_DIR ?? '/data';
@@ -124,6 +124,11 @@ export function useFactoryIdentity(caller: string, options: Agent.Options = {}):
   };
   presentCertificate();
   setInterval(presentCertificate, TLS_RELOAD_INTERVAL_MS).unref();
+}
+
+// The factory dispatcher for one call that may wait up to `timeoutMs` for its response headers and between body chunks, past undici's 300 s defaults.
+export function patientDispatcher(timeoutMs: number): Dispatcher {
+  return getGlobalDispatcher().compose((dispatch) => (options, handler) => dispatch({ ...options, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler));
 }
 
 // Rejects with a 413 once the body is over MAX_BODY_BYTES: at once when Content-Length says so, else when the bytes received do.
