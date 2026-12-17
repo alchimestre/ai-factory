@@ -20,7 +20,7 @@ If you change the thing in the left column, open the cards in the right column. 
 | the sandbox label value, port constants, `nextAction`, `sandboxStatus`, `observe`, or policy shapes | [sandbox](../objects/runtime/sandbox.md); [deliver](../processes/deliver.md), [inspect](../processes/inspect.md) |
 | label keys, the cert volume shape, the agent workload kind, CA names, sandbox pod fields in `deploy/cluster.yaml`, or the launcher service account | [cluster-policies](../objects/deploy/cluster-policies.md) |
 | label constants, launcher env names, pod and service DNS names, the sandbox namespace name, `EXTENSIONS_DIR`, or agent pod hardening | [factory-render](../objects/deploy/factory-render.md) |
-| Forgejo names, role prefixes, repo and branch names, the reverse-proxy settings, port 3000, or the `agent_pods` filter | [forgejo](../objects/deploy/forgejo.md); [code](../processes/code.md), [deliver](../processes/deliver.md) |
+| Git host names, repo and branch names, or the reverse-proxy settings | [forgejo](../objects/deploy/forgejo.md); [code](../processes/code.md), [deliver](../processes/deliver.md) |
 | `NPM_CACHE_PORT`, the `build` and `inspect` phase labels, the `app: npm-cache` pod label, the npm host name, or the storage path | [npm-cache](../objects/deploy/npm-cache.md); [deliver](../processes/deliver.md), [inspect](../processes/inspect.md) |
 | `SANDBOX_LABEL`, `FACTORY_SELECTOR`, the log line fields read by `applyLine`, or `commands.ts` | [viewer](../objects/viewer/viewer.md) |
 

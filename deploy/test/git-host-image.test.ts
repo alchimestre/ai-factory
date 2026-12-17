@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -76,8 +77,22 @@ test('coverage check names a transitively imported module missing from COPY line
   assert.deepEqual(missingModules(docker, modules), ['deploy/hooks.ts']);
 });
 
+function installsGitDaemon(dockerfile: string): boolean {
+  return /apk add[^\n]*\bgit\b[^\n]*\bgit-daemon\b/.test(dockerfile.replace(/\\\n/g, ' '));
+}
+
 test('agent image installs git-daemon beside git', () => {
-  const docker = readFileSync(join(root, 'agent/Dockerfile'), 'utf8');
-  assert.match(docker, /apk add[^\n]*\bgit\b[^\n]*\bgit-daemon\b/);
-  assert.doesNotMatch('RUN apk add --no-cache git \\\n', /apk add[^\n]*\bgit-daemon\b/);
+  assert.ok(installsGitDaemon(readFileSync(join(root, 'agent/Dockerfile'), 'utf8')));
+});
+
+test('image check fails on a Dockerfile copy without git-daemon', () => {
+  const original = readFileSync(join(root, 'agent/Dockerfile'), 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'dockerfile-'));
+  try {
+    const copy = join(dir, 'Dockerfile');
+    writeFileSync(copy, original.replace(/\s*\bgit-daemon\b/g, ''));
+    assert.equal(installsGitDaemon(readFileSync(copy, 'utf8')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

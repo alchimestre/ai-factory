@@ -13,9 +13,8 @@ model=$(model_of orchestrator)
 planner_model=$(model_of planner)
 label=$(echo "$ns-$model-planner-$planner_model" | tr '/:.' '---')
 . "$(dirname "$0")/git-host.sh"
-host=$(git_host_kind "$ns")
-# The bare host has no protected branches: every ref goes and main restarts from an empty commit. The update hook stays installed.
-reset_bare_code_repository() {
+# The git host has no protected branches: every ref goes and main restarts from an empty commit. The update hook stays installed.
+reset_code_repository() {
   local repo=$GIT_HOST_BARE_ROOT/code.git tree commit
   local pod=(kubectl -n "$ns" exec forgejo-0 -c forgejo -- git -C "$repo")
   local podin=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo -- git -C "$repo")
@@ -23,15 +22,6 @@ reset_bare_code_repository() {
   tree=$("${pod[@]}" hash-object -t tree -w /dev/null)
   commit=$("${pod[@]}" -c user.name=factory -c user.email=factory@factory.invalid commit-tree "$tree" -m 'chore: initial commit')
   "${pod[@]}" update-ref refs/heads/main "$commit"
-}
-# Forgejo refuses to delete the protected `integration` branch, so the whole repository goes and forgejo-setup.sh recreates it with its rules.
-reset_code_repository() {
-  if [ "$host" = bare ]; then reset_bare_code_repository; return; fi
-  local forgejo=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo --) password
-  password=$(openssl rand -hex 16)
-  "${forgejo[@]}" su-exec git forgejo admin user change-password --username factory --password "$password" --must-change-password=false >/dev/null
-  "${forgejo[@]}" curl -sf -u "factory:$password" -X DELETE http://127.0.0.1:3000/api/v1/repos/factory/code >/dev/null
-  "$(dirname "$0")/../deploy/forgejo-setup.sh" "$ns" >/dev/null
 }
 for rep in $(seq "$reps"); do
   reset_code_repository

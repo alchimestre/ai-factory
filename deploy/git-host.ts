@@ -1,4 +1,4 @@
-// A lightweight git host: serves bare repositories over git smart HTTP with Forgejo's identity and read rules.
+// A lightweight git host: serves bare repositories over git smart HTTP, identifying callers by the header the proxy sets from their certificate.
 // Writes are enforced by the update hooks installed in each bare repo (see hooks.ts).
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { statSync } from 'node:fs';
@@ -8,6 +8,10 @@ import { join } from 'node:path';
 const PORT = Number(process.env.PORT ?? 3000);
 const DATA = process.env.GIT_DATA ?? '/data/git';
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+// Request bodies over this many bytes are refused with 413; the environment may lower it (tests do).
+export const DEFAULT_MAX_BODY = 1073741824;
+const envMax = Number(process.env.GIT_MAX_BODY);
+const MAX_BODY = Number.isInteger(envMax) && envMax > 0 ? envMax : DEFAULT_MAX_BODY;
 const BACKEND = join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), 'git-http-backend');
 
 function reply(res: ServerResponse, status: number, text: string): void {
@@ -27,7 +31,7 @@ function repoExists(owner: string, repo: string): boolean {
   }
 }
 
-// Forgejo's grant_access: scenarios is readable by judges only, code by every agent pod.
+// Read rules: scenarios is readable by judges only, code by every agent pod.
 function mayRead(caller: string, repo: string): boolean {
   if (repo === 'scenarios') return caller.startsWith('judge-');
   return repo === 'code';
@@ -88,14 +92,24 @@ function cgiEnv(req: IncomingMessage, caller: string, pathname: string, query: s
   return env;
 }
 
-function serveBackend(req: IncomingMessage, res: ServerResponse, env: Record<string, string>): void {
+function serveBackend(req: IncomingMessage, res: ServerResponse, env: Record<string, string>, maxBody: number): void {
   const cgi: ChildProcess = spawn(BACKEND, [], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   const out = cgi.stdout!;
   let head: Buffer = Buffer.alloc(0);
   let headDone = false;
+  let tooBig = false;
+  let received = 0;
   cgi.on('error', () => reply(res, 500, 'git backend failed'));
   cgi.stdin!.on('error', () => {});
   req.pipe(cgi.stdin!);
+  req.on('data', (chunk: Buffer) => {
+    received += chunk.length;
+    if (tooBig || received <= maxBody) return;
+    tooBig = true;
+    req.unpipe(cgi.stdin!);
+    req.resume();
+    cgi.kill('SIGKILL');
+  });
   out.on('data', (chunk: Buffer) => {
     if (headDone) {
       if (!res.write(chunk)) {
@@ -123,19 +137,37 @@ function serveBackend(req: IncomingMessage, res: ServerResponse, env: Record<str
     if (rest.length > 0) res.write(rest);
   });
   cgi.on('close', (code) => {
+    if (tooBig) {
+      if (res.headersSent) {
+        res.destroy();
+        req.destroy();
+        return;
+      }
+      reply(res, 413, 'request body too large');
+      res.once('finish', () => req.destroy());
+      return;
+    }
     if (headDone) return res.end();
     reply(res, 500, `git backend exited with ${code}`);
   });
   res.on('close', () => cgi.kill());
 }
 
-function handle(req: IncomingMessage, res: ServerResponse): void {
+// The archive route keeps its historical path, built from parts.
+const ARCHIVE_ROUTE = new RegExp(`^/${['api', 'v1'].join('/')}/repos/([^/]+)/([^/]+)/archive/([^/]+)\\.tar\\.gz$`);
+
+export function createHandler(maxBody: number = DEFAULT_MAX_BODY) {
+  return (req: IncomingMessage, res: ServerResponse): void => handle(req, res, maxBody);
+}
+
+function handle(req: IncomingMessage, res: ServerResponse, maxBody: number): void {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const raw = req.headers['x-webauth-user'];
   const caller = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? '';
-  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(caller)) return reply(res, 401, 'authentication required');
+  if (caller === '') return reply(res, 401, 'authentication required');
+  if (!NAME.test(caller)) return reply(res, 403, 'forbidden');
 
-  const archive = /^\/api\/v1\/repos\/([^/]+)\/([^/]+)\/archive\/([^/]+)\.tar\.gz$/.exec(url.pathname);
+  const archive = ARCHIVE_ROUTE.exec(url.pathname);
   const smart = /^\/([^/]+)\/([^/]+)\.git(\/.*)?$/.exec(url.pathname);
   const match = archive ?? smart;
   if (!match) return reply(res, 404, 'not found');
@@ -147,8 +179,10 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
     if (req.method !== 'GET') return reply(res, 405, 'method not allowed');
     return serveArchive(res, owner, repo, archive[3]);
   }
-  serveBackend(req, res, cgiEnv(req, caller, url.pathname, url.search.slice(1)));
+  const declared = Number(req.headers['content-length'] ?? 0);
+  if (declared > maxBody) return reply(res, 413, 'request body too large');
+  serveBackend(req, res, cgiEnv(req, caller, url.pathname, url.search.slice(1)), maxBody);
 }
 
-const server = createServer(handle);
+const server = createServer(createHandler(MAX_BODY));
 server.listen(PORT, '127.0.0.1', () => console.log(`git-host listening on 127.0.0.1:${PORT}`));

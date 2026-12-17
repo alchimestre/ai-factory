@@ -11,7 +11,7 @@ Object.assign(process.env, {
   OBSERVERS: 'obs',
   AGENTS_NAMESPACE: 'agents',
   SANDBOX_NAMESPACE: 'sandboxes',
-  FORGEJO_URL: 'https://forgejo.invalid',
+  GIT_URL: 'https://git.invalid',
   CODE_REPO: 'o/r',
   POD_IP: '127.0.0.1',
   FETCH_IMAGE: 'fetch',

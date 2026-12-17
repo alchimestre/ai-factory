@@ -50,7 +50,7 @@ Limits of these rules:
 - **Does not hit:**
   - NetworkPolicies in `deploy/sandbox-policies.ts:30-67`: namespaced network rules, not admission.
   - Viewer RBAC from `deploy/factory.ts:217-226` and `viewer/viewer.yaml`.
-  - The Forgejo client-certificate check in `deploy/forgejo-proxy.conf:8-12`, which runs in nginx, not admission.
+  - The git host proxy's client-certificate check in `deploy/forgejo-proxy.conf:8-12`, which runs in nginx, not admission.
 
 ## Surfaces
 

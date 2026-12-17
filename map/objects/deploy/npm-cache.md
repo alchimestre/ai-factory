@@ -46,7 +46,7 @@ Citations: `deploy/npm-cache.yaml:1-15`, `deploy/factory.ts:119-139`, `deploy/sa
   - Test: `deploy/test/factory.test.ts:48`.
 - **Does not hit:**
   - The build cache (`launcher/docker.ts` volume, `build-cache` claim), which is a separate, stack-neutral cache.
-  - Forgejo (`deploy/factory.ts:81-117`). Only the sandbox egress rules and the cache's ingress rule name this pod.
+  - The git host (`deploy/factory.ts:81-117`). Only the sandbox egress rules and the cache's ingress rule name this pod.
   - The upstream host `registry.npmjs.org` in build egress comes from the Node extension's `allowedHosts` (`extensions/node/extension.yaml`), not core. That rule covers build pods, not the cache's own egress.
 
 ## Surfaces

@@ -9,7 +9,7 @@ if [ $# -lt 1 ] || [ -z "$1" ]; then
 fi
 ns=$1
 here=$(cd "$(dirname "$0")" && pwd)
-data=${GIT_DATA:-/data/git} # GIT_DATA is a test hook: the tests point it at a temporary directory
+data=/data/git # fixed: the operator's environment cannot redirect it
 
 init_repo='
 dir=$1

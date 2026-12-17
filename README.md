@@ -132,7 +132,7 @@ flowchart LR
 | Boundary | Kubernetes | Local |
 |---|---|---|
 | Agent identity | mTLS certificates from cert-manager's CSI driver, one per pod, checked by admission policy (`deploy/cluster.yaml`) | Plain HTTP on loopback; a caller names itself in `x-factory-caller` and proves it with the factory's token, kept in `.factory/<name>/state.json` |
-| Branch ownership | Forgejo push rules: a coder pushes only `agents/<its pod>/**`; only the integrator pushes `integration` | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
+| Branch ownership | An `update` hook in the git host's `code.git`: a coder pushes only `agents/<its pod>/**`; only the integrator pushes `integration` | An `update` hook in `code.git`: a coder updates only `agents/<its name>/**`, the integrator only `integration` and `refs/candidates/**`; no agent updates `main` or `scenarios.git` |
 | Hidden scenarios | Only the judge can read the `scenarios` repository | Coders' file tools stop at their working copy, and `scenarios.git` is outside it |
 | Untrusted builds | Sandboxes run in their own namespace, in a VM runtime when configured; builds reach only HTTPS, or only the factory's npm cache and `sandbox.allowedHosts` with Cilium (`deploy/sandbox-policies.ts`) | Docker containers with a work volume and no host mount, 2 CPUs and 2 GB unless `sandbox.resources.limits` says otherwise, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 512`; open egress; the app is published on `127.0.0.1` only; every Docker call has a deadline (60 s unless it has its own) and is killed when it passes |
 
@@ -174,16 +174,16 @@ flowchart LR
    cp .env.example .env
    ```
 
-5. Deploy the factory, which also creates its Forgejo users, repositories and push rules:
+5. Deploy the factory, which also creates the git host's repositories and update hooks:
 
    ```sh
    npm ci
    deploy/up.sh factories/example.yaml
    ```
 
-Each factory file deploys to its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
+Each factory file deploys to its own namespaces, git host and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
-With `git: bare` in the factory file, `deploy/up.sh` runs `deploy/git-setup.sh <namespace>` instead of `deploy/forgejo-setup.sh`. It creates the bare `code` and `scenarios` repositories under `/data/git/factory` in `forgejo-0`, gives each an initial commit on `main` when it has none, and installs their update hooks from `deploy/hooks.ts`. Running it again changes nothing.
+`deploy/up.sh` runs `deploy/git-setup.sh <namespace>` after the rollout. It creates the bare `code` and `scenarios` repositories under `/data/git/factory` in `forgejo-0`, gives each an initial commit on `main` when it has none, and installs their update hooks from `deploy/hooks.ts`. Running it again changes nothing.
 
 After pulling a new version, reapply the shared policies before `deploy/up.sh`; an older `deploy/cluster.yaml` refuses pods the new launcher creates, such as the browser pod of an inspection:
 
@@ -194,7 +194,7 @@ deploy/up.sh factories/example.yaml
 
 ## Run locally
 
-Each role runs as one process on `localhost`, with bare git repositories in place of Forgejo and Docker containers as sandboxes. `deploy/roles.ts` holds what both bindings share: roles, who may call each, and their settings.
+Each role runs as one process on `localhost`, with bare git repositories in place of the git host and Docker containers as sandboxes. `deploy/roles.ts` holds what both bindings share: roles, who may call each, and their settings.
 
 | Command | Does |
 |---|---|
@@ -217,7 +217,6 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 |---|---|
 | `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
 | `image` | Agent image |
-| `git` | Optional git host on Kubernetes: `forgejo` (default) or `bare`, the bare git host `deploy/git-host.ts` in the agent image, stored under `/data/git/<owner>/<repo>.git`. Both run as StatefulSet `forgejo` behind the same proxy and addresses. Any other value is refused when the factory file is loaded |
 | `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `designer` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
 | `roles.judge.confidenceFloor` / `CONFIDENCE_FLOOR` | Optional number above 0.5 and below 1: the judge passes a scenario at or above this confidence and fails it at or below 1 minus it. Default `0.7`; any other value stops the judge at start-up |
 | `review.merge` | Optional: `advisory` (default; findings never block) or `judge` (a review-judge model decides; slower). Any other value is refused when the factory file is loaded |
@@ -273,9 +272,9 @@ The project builds and loads any image its extension names, such as a build imag
 
 ## Run a specification
 
-The bench scripts (`orchestrator.sh`, `project.sh`, `push-scenarios.sh`) detect the git host from the `forgejo` StatefulSet (`bench/git-host.sh`): when its container runs `deploy/git-host.ts` they reset the code repository and push scenarios with plain git through `kubectl exec forgejo-0` on the bare repositories, otherwise through Forgejo.
+The bench scripts (`orchestrator.sh`, `project.sh`, `push-scenarios.sh`) reset the code repository and push scenarios with plain git through `kubectl exec forgejo-0` on the bare repositories of the git host (`deploy/git-host.ts`, in the StatefulSet named `forgejo` for its addresses). A factory file that sets the removed `git` key is refused.
 
-`bench/orchestrator.sh` pushes a spec's scenarios to the factory's Forgejo, sends the spec to its orchestrator and appends one JSON line of results:
+`bench/orchestrator.sh` pushes a spec's scenarios to the factory's git host, sends the spec to its orchestrator and appends one JSON line of results:
 
 ```sh
 FACTORY=factory bench/orchestrator.sh app results.jsonl 1
@@ -288,7 +287,7 @@ FACTORY=factory bench/orchestrator.sh app results.jsonl 1
 | `bench/specs/toolbox` | slugify, celsius, wordcount as separate apps |
 | `bench/specs/ui` | a feedback form page; exercises the designer and the ui and ux reviews' browser evidence (set `roles.designer`) |
 
-Each rep deletes the `code` repository and recreates it with `deploy/forgejo-setup.sh`, so its coders start from a new `main`. To compare models, deploy one factory per model set and run the same spec on each.
+Each rep deletes the `code` repository and resets it to an empty commit, so its coders start from a new `main`. To compare models, deploy one factory per model set and run the same spec on each.
 
 ## Build a project
 

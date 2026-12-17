@@ -37,7 +37,7 @@ test('up.sh runs a non-executable git-setup.sh through bash', { skip: bash && ha
     chmodSync(stub, 0o644);
     assert.equal(statSync(stub).mode & 0o111, 0);
     const config = join(root, 'factory.yaml');
-    writeFileSync(config, 'name: demo\ngit: bare\n');
+    writeFileSync(config, 'name: demo\n');
     writeFileSync(join(root, '.env'), 'A=b\n');
     const r = await run(bash, [join(deploy, 'up.sh'), config, join(root, '.env')], baseEnv(bin), repoRoot);
     assert.equal(r.code, 0, r.stderr);

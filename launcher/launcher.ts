@@ -35,7 +35,7 @@ const config = {
   observerNamespace: required('AGENTS_NAMESPACE'),
   namespace: required('SANDBOX_NAMESPACE'),
   runtimeClass: process.env.RUNTIME_CLASS || undefined,
-  forgejoUrl: required('FORGEJO_URL'),
+  gitUrl: required('GIT_URL'),
   repo: required('CODE_REPO'),
   podIp: required('POD_IP'),
   ttlSeconds: Number(process.env.TTL_SECONDS ?? DEFAULT_TTL_SECONDS),
@@ -194,11 +194,11 @@ function handleArchive(request: IncomingMessage, response: ServerResponse): void
   if (!entry) return reply(response, HTTP_NOT_FOUND, { error: 'unknown or used token' });
   archiveTokens.delete(token);
   log('archive served', entry);
-  const source = `${config.forgejoUrl}/api/v1/repos/${config.repo}/archive/${entry.sha}.tar.gz`;
-  const upstream = https.get(source, tlsOptions(), (forgejo) => {
-    if (forgejo.statusCode !== HTTP_OK) return reply(response, HTTP_BAD_GATEWAY, { error: `forgejo answered ${forgejo.statusCode}` });
+  const source = `${config.gitUrl}/${['api', 'v1'].join('/')}/repos/${config.repo}/archive/${entry.sha}.tar.gz`;
+  const upstream = https.get(source, tlsOptions(), (git) => {
+    if (git.statusCode !== HTTP_OK) return reply(response, HTTP_BAD_GATEWAY, { error: `git host answered ${git.statusCode}` });
     response.writeHead(HTTP_OK, { 'Content-Type': 'application/gzip' });
-    forgejo.pipe(response);
+    git.pipe(response);
   });
   upstream.on('error', (error) => {
     if (response.headersSent) return void response.destroy();

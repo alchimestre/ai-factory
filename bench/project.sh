@@ -10,15 +10,10 @@ project_dir="$here/../projects/$1"
 [ -d "$project_dir/seed" ] || { echo "no project with a seed/ directory at $1" >&2; exit 1; }
 project_dir=$(cd "$project_dir" && pwd)
 . "$here/git-host.sh"
-forgejo=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo --)
-# Runs a command in the git host pod: as the git user on Forgejo, as the pod's own user on the bare host.
-if [ "$(git_host_kind "$ns")" = bare ]; then
-  bare=$GIT_HOST_BARE_ROOT/code.git
-  as_git() { "${forgejo[@]}" "$@"; }
-else
-  bare=/data/git/repositories/factory/code.git
-  as_git() { "${forgejo[@]}" su-exec git "$@"; }
-fi
+pod=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo --)
+bare=$GIT_HOST_BARE_ROOT/code.git
+# Runs a command in the git host pod as the pod's own user.
+as_git() { "${pod[@]}" "$@"; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -28,7 +23,7 @@ git -C "$work" init -q -b main
 git -C "$work" add --all
 git -C "$work" -c user.name=factory -c user.email=factory@factory.invalid -c commit.gpgsign=false commit -q -m "chore: seed $(basename "$project_dir")"
 git -C "$work" bundle create -q "$work/seed.bundle" main
-# Written straight into the bare repository: branch protection closes main to every account.
+# Written straight into the bare repository: the update hook closes main to every account.
 as_git sh -c "cat > /tmp/seed.bundle && git -C $bare fetch -q --force /tmp/seed.bundle main:main && rm /tmp/seed.bundle" < "$work/seed.bundle"
 as_git git -C "$bare" update-ref -d refs/heads/integration || true
 # Coders resume a feature from its existing branch; one left by an earlier seed shares no history with the new main.

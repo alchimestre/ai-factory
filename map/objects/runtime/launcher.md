@@ -23,7 +23,7 @@ The orchestrator asks for a sandbox per commit and never touches the cluster. Th
 - Reconcile pass lists claims, jobs and pods by `SANDBOX_LABEL` (`:151-153`), observes each claim, and advances it with `nextAction` (`:156-160`). A pass that overlaps the previous one is skipped (`:138-141`). One failing sandbox does not stop the others (`:158-159`).
 - Advance: fetch job, then build job, then service, observer policy and run pod (`:163-173`).
 - Destroy: `removeSandbox` (`:175-183`) deletes jobs, pods, services, policies and the claim with the sandbox label, then drops its archive tokens (`:182`).
-- Archive: a fetch job receives a one-use URL from `issueArchiveUrl` (`:185-189`). `handleArchive` (`:191-207`) deletes the token on first use and streams the Forgejo archive for that commit.
+- Archive: a fetch job receives a one-use URL from `issueArchiveUrl` (`:185-189`). `handleArchive` (`:191-207`) deletes the token on first use and streams the git host's archive for that commit.
 - Launcher pod reads the cluster API through its service account: `kubeOptions` (`:215-224`); log reads are capped by `readCapped` (`:226-230`).
 - Docker binding: `launcher/docker.ts:69-95` serves the same control routes; its inspect route is at `:80-83`. It loads `project-sandbox.json` overrides at `:15` and `:216`. The cluster launcher reads no overrides.
 - Docker keeps the stderr of browser runs and the exit output of child processes as bounded tails via `createTail` (`launcher/docker.ts:143`, `:398`; `launcher/tail.ts`).
@@ -51,7 +51,7 @@ Known limits:
 | orchestrator (`agent/orchestrator.ts`) | writes: POST, GET, DELETE `/sandboxes`; inspections |
 | agent (`agent/agent.ts`) | reads `LAUNCHER_URL` |
 | deploy (`deploy/factory.ts`, `deploy/local.ts`) | runs the launcher script |
-| Forgejo | reads: the archive, through the launcher's archive endpoint |
+| Git host | reads: the archive, through the launcher's archive endpoint |
 | Kubernetes API | writes and reads claims, jobs, pods, services, policies |
 
 ## See

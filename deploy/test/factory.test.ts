@@ -63,8 +63,11 @@ function gitHostSet(config: object) {
   return { set, stdout: result.stdout };
 }
 
-test('git: bare runs the bare git host in the forgejo container beside the unchanged proxy', () => {
-  const { set } = gitHostSet({ ...EXAMPLE, git: 'bare' });
+test('the forgejo StatefulSet runs the bare git host in its forgejo container beside the unchanged proxy', () => {
+  const { set, stdout } = gitHostSet(EXAMPLE);
+  assert.doesNotMatch(stdout, /forgejo\/forgejo/);
+  assert.doesNotMatch(stdout, /codeberg\.org/);
+  assert.doesNotMatch(stdout, /FORGEJO__/);
   const [host, proxy] = set.spec.template.spec.containers;
   assert.equal(host.name, 'forgejo');
   assert.equal(host.image, (EXAMPLE as unknown as { image: string }).image);
@@ -76,17 +79,14 @@ test('git: bare runs the bare git host in the forgejo container beside the uncha
   assert.deepEqual(set.spec.template.spec.volumes.map((volume) => volume.name), ['proxy-config', 'tls']);
 });
 
-test('git: forgejo renders the same manifests as no git key', () => {
-  const absent = render(EXAMPLE);
-  assert.equal(absent.status, 0, absent.stderr);
-  assert.equal(render({ ...EXAMPLE, git: 'forgejo' }).stdout, absent.stdout);
-  assert.match(absent.stdout, /codeberg\.org\/forgejo\/forgejo/);
-});
-
-test('git: gitea is refused naming the key and the allowed values', () => {
-  const result = render({ ...EXAMPLE, git: 'gitea' });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /git must be forgejo or bare/);
+test('a factory file that still sets git is refused: the key was removed', () => {
+  for (const git of ['bare', 'forgejo']) {
+    const result = render({ ...EXAMPLE, git });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /factory key `git` was removed/);
+    assert.match(result.stderr, /bare git host is the only git host/);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('architecture.svg renders with rsvg-convert when it is installed', () => {

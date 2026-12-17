@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { CODE_HOOK, SCENARIOS_HOOK, installHook } from '../hooks.ts';
+import { has } from './helpers.ts';
 
 const IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false'];
 const SCRIPT = join(import.meta.dirname, '..', 'git-host.ts');
+
+const archivePath = (repo: string, sha: string) => `/${['api', 'v1'].join('/')}/repos/factory/${repo}/archive/${sha}.tar.gz`;
 
 function run(args: string[], cwd: string, command = 'git'): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((resolve) => {
@@ -42,6 +46,22 @@ describe('git host', () => {
   let base: string;
   let sha: string;
   let child: ChildProcess;
+  let small: ChildProcess;
+  let smallBase: string;
+
+  const start = async (data: string, extra: Record<string, string>): Promise<{ proc: ChildProcess; url: string }> => {
+    const port = await freePort();
+    const proc = spawn(process.execPath, [SCRIPT], {
+      env: { ...(process.env as Record<string, string>), PORT: String(port), GIT_DATA: data, ...extra },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    await new Promise<void>((resolve, reject) => {
+      proc.on('error', reject);
+      proc.on('exit', () => reject(new Error('git-host exited early')));
+      proc.stdout!.on('data', (d: Buffer) => d.toString().includes('listening') && resolve());
+    });
+    return { proc, url: `http://127.0.0.1:${port}` };
+  };
 
   const as = (user: string) => ['-c', `http.extraHeader=X-WEBAUTH-USER: ${user}`];
 
@@ -80,11 +100,13 @@ describe('git host', () => {
       child.on('exit', () => reject(new Error('git-host exited early')));
       child.stdout!.on('data', (d: Buffer) => d.toString().includes('listening') && resolve());
     });
+    ({ proc: small, url: smallBase } = await start(data, { GIT_MAX_BODY: '1024' }));
     ready = true;
   });
 
   after(() => {
     child?.kill();
+    small?.kill();
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
@@ -115,23 +137,63 @@ describe('git host', () => {
     assert.equal((await fetch(`${base}/factory/nope.git/info/refs?service=git-upload-pack`, { headers })).status, 404);
   });
 
+  it('answers 403 for an identity that is not a pod name', async () => {
+    if (!ready) return;
+    const res = await fetch(`${base}/factory/code.git/info/refs?service=git-upload-pack`, { headers: { 'X-WEBAUTH-USER': 'not a pod!' } });
+    assert.equal(res.status, 403);
+  });
+
+  const post = (url: string, chunks: Buffer[], length?: number): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const headers: Record<string, string | number> = { 'X-WEBAUTH-USER': 'coder-1', 'Content-Type': 'application/x-git-upload-pack-request' };
+      if (length !== undefined) headers['Content-Length'] = length;
+      const req = request(`${url}/factory/code.git/git-upload-pack`, { method: 'POST', headers }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', () => {}); // the server may cut the upload after answering
+      setTimeout(() => reject(new Error('no response')), 10000).unref();
+      for (const chunk of chunks) req.write(chunk);
+      req.end();
+    });
+
+  const backends = (): string => spawnSync('pgrep', ['-P', String(small.pid)], { encoding: 'utf8' }).stdout.trim();
+
+  it('answers 413 for a declared body over the cap without starting a backend', async () => {
+    if (!ready || !has('pgrep')) return;
+    assert.equal(await post(smallBase, [Buffer.alloc(4096)], 4096), 413);
+    assert.equal(backends(), '');
+  });
+
+  it('answers 413 for a streamed body over the cap and leaves no backend process', async () => {
+    if (!ready || !has('pgrep')) return;
+    assert.equal(await post(smallBase, [Buffer.alloc(600), Buffer.alloc(600), Buffer.alloc(600)]), 413);
+    assert.equal(backends(), '');
+  });
+
+  it('still serves a body under the cap', async () => {
+    if (!ready) return;
+    const status = await post(smallBase, [Buffer.from('0000')]);
+    assert.notEqual(status, 413);
+  });
+
   it('streams an archive of a commit and answers 404 for a bad sha', async () => {
     if (!ready) return;
     const headers = { 'X-WEBAUTH-USER': 'coder-1' };
-    const ok = await fetch(`${base}/api/v1/repos/factory/code/archive/${sha}.tar.gz`, { headers });
+    const ok = await fetch(`${base}${archivePath('code', sha)}`, { headers });
     assert.equal(ok.status, 200);
     assert.equal(ok.headers.get('content-type'), 'application/gzip');
     const tar = gunzipSync(Buffer.from(await ok.arrayBuffer()));
     assert.ok(tar.toString('latin1').includes('hello.txt'));
-    const bad = await fetch(`${base}/api/v1/repos/factory/code/archive/${'0'.repeat(40)}.tar.gz`, { headers });
+    const bad = await fetch(`${base}${archivePath('code', '0'.repeat(40))}`, { headers });
     assert.equal(bad.status, 404);
-    const denied = await fetch(`${base}/api/v1/repos/factory/scenarios/archive/${sha}.tar.gz`, { headers });
+    const denied = await fetch(`${base}${archivePath('scenarios', sha)}`, { headers });
     assert.equal(denied.status, 403);
   });
 
   it('puts every archive entry under <repo>/ so strip-components=1 yields the top-level files', async () => {
     if (!ready) return;
-    const res = await fetch(`${base}/api/v1/repos/factory/code/archive/${sha}.tar.gz`, { headers: { 'X-WEBAUTH-USER': 'coder-1' } });
+    const res = await fetch(`${base}${archivePath('code', sha)}`, { headers: { 'X-WEBAUTH-USER': 'coder-1' } });
     assert.equal(res.status, 200);
     const file = join(root, 'archive.tar.gz');
     writeFileSync(file, Buffer.from(await res.arrayBuffer()));

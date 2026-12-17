@@ -11,9 +11,9 @@ import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, r
 type PodEnv = { name: string; value?: string; valueFrom?: object };
 type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
 
-const FORGEJO_PORT = 443;
+const GIT_HOST_PORT = 443;
 const AGENT_DATA_SIZE = '1Gi';
-const FORGEJO_DATA_SIZE = '5Gi';
+const GIT_DATA_SIZE = '5Gi';
 const NPM_CACHE_SIZE = '10Gi';
 // shortcut: ReadWriteOnce holds every build on one node, as on single-node k3s; a multi-node cluster needs a ReadWriteMany class.
 const BUILD_CACHE_SIZE = '20Gi';
@@ -32,8 +32,7 @@ const RUNTIME_LABEL = 'factory.example/runtime-class';
 const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
 quotaEnv(config);
-const gitHost = config.git ?? 'forgejo';
-if (gitHost !== 'forgejo' && gitHost !== 'bare') throw new Error(`git must be forgejo or bare, got ${JSON.stringify(gitHost)}`);
+if (Object.hasOwn(config, 'git')) throw new Error('factory key `git` was removed: the bare git host is the only git host');
 const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
 // Kubernetes renders the sandbox network policy from egress, so it must be set here or by an extension.
 const egress = config.sandbox?.egress ?? extensions.map((extension) => extension.sandbox.egress).findLast((setting) => setting !== undefined);
@@ -47,7 +46,7 @@ let objectCount = 0;
 
 namespaces();
 certificateAuthority();
-forgejo();
+gitHost();
 for (const manifest of sandboxPolicies(ns, sandboxNs, egress, sandbox.allowedHosts)) add(manifest);
 npmCache();
 launcher();
@@ -85,30 +84,11 @@ function certificateAuthority(): void {
   add({ apiVersion: 'cert-manager.io/v1', kind: 'Issuer', metadata: { name: 'agents-ca', namespace: ns }, spec: { ca: { secretName: 'agents-ca' } } });
 }
 
-function forgejo(): void {
-  add(headlessService('forgejo', 'https', FORGEJO_PORT));
+// StatefulSet, pod and container keep the name `forgejo`: addresses and the proxy files depend on it.
+function gitHost(): void {
+  add(headlessService('forgejo', 'https', GIT_HOST_PORT));
   add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'forgejo-proxy', namespace: ns }, data: { 'nginx.conf': readDeployFile('forgejo-proxy.conf') } });
-  const settings: Record<string, string> = {
-    // Forgejo trusts X-WEBAUTH-USER from any caller that reaches it, so it must listen on localhost only.
-    server__HTTP_ADDR: '127.0.0.1',
-    server__HTTP_PORT: '3000',
-    server__ROOT_URL: `https://forgejo-0.forgejo.${ns}.svc/`,
-    server__DISABLE_SSH: 'true',
-    database__DB_TYPE: 'sqlite3',
-    security__INSTALL_LOCK: 'true',
-    service__DISABLE_REGISTRATION: 'true',
-    service__ENABLE_REVERSE_PROXY_AUTHENTICATION: 'true',
-    service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: 'true',
-    service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: 'false',
-  };
-  const forgejoContainer = {
-    name: 'forgejo',
-    image: 'codeberg.org/forgejo/forgejo:17.0.3',
-    env: Object.entries(settings).map(([key, value]) => ({ name: `FORGEJO__${key}`, value })),
-    volumeMounts: [{ name: 'data', mountPath: '/data' }],
-  };
-  // The bare git host listens on its default port, Forgejo's behind the proxy, on localhost only.
-  const bareContainer = {
+  const hostContainer = {
     name: 'forgejo',
     image: config.image,
     imagePullPolicy: 'IfNotPresent',
@@ -117,11 +97,11 @@ function forgejo(): void {
     volumeMounts: [{ name: 'data', mountPath: '/data' }],
   };
   const containers = [
-    gitHost === 'bare' ? bareContainer : forgejoContainer,
+    hostContainer,
     {
       name: 'proxy',
       image: 'nginx:1.31-alpine',
-      ports: [{ name: 'https', containerPort: FORGEJO_PORT }],
+      ports: [{ name: 'https', containerPort: GIT_HOST_PORT }],
       command: ['sh', '-c', readDeployFile('forgejo-proxy.sh')],
       volumeMounts: [
         { name: 'proxy-config', mountPath: '/etc/nginx/nginx.conf', subPath: 'nginx.conf', readOnly: true },
@@ -130,8 +110,7 @@ function forgejo(): void {
     },
   ];
   const volumes = [{ name: 'proxy-config', configMap: { name: 'forgejo-proxy' } }, tlsVolume('forgejo', 'digital signature,server auth')];
-  const security = gitHost === 'bare' ? { securityContext: { fsGroup: AGENT_USER_GROUP } } : {};
-  add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, ...security, containers, volumes }, FORGEJO_DATA_SIZE));
+  add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers, volumes }, GIT_DATA_SIZE));
 }
 
 // Packages fetched once from the npm registry and kept; publishing is closed, so a build cannot plant a package for another. Browser inspections install their driver through it too.
@@ -196,7 +175,7 @@ function launcherEnv(): PodEnv[] {
   return [
     value('ORCHESTRATOR', LAUNCHER_CALLER),
     value('OBSERVERS', SANDBOX_OBSERVER),
-    value('FORGEJO_URL', `https://forgejo-0.forgejo.${ns}.svc`),
+    value('GIT_URL', `https://forgejo-0.forgejo.${ns}.svc`),
     value('CODE_REPO', 'factory/code'),
     value('SANDBOX_NAMESPACE', sandboxNs),
     ...(sandbox.runtimeClass ? [value('RUNTIME_CLASS', sandbox.runtimeClass)] : []),

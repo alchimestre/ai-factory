@@ -105,7 +105,7 @@
   <text x="700" y="473" text-anchor="middle" class="muted">merges onto integration</text>
 
   <rect x="800" y="430" width="140" height="56" rx="8" class="box"/>
-  <text x="870" y="455" text-anchor="middle" font-weight="600">Forgejo or git</text>
+  <text x="870" y="455" text-anchor="middle" font-weight="600">Git host</text>
   <text x="870" y="473" text-anchor="middle" class="muted">code, scenarios</text>
   <path d="M780,458 L800,458" class="line" marker-end="url(#a)"/>
 
@@ -136,7 +136,7 @@
   <text x="220" y="748" class="muted">mTLS client certificate from cert-manager</text>
   <text x="590" y="748" class="muted">caller header and a per-factory token</text>
   <text x="40" y="774" font-weight="600">Code, scenarios</text>
-  <text x="220" y="774" class="muted">Forgejo (default) or bare git host: git key</text>
+  <text x="220" y="774" class="muted">bare git host: deploy/git-host.ts</text>
   <text x="590" y="774" class="muted">bare repositories and update hooks</text>
   <text x="40" y="800" font-weight="600">Sandboxes</text>
   <text x="220" y="800" class="muted">pods in &lt;name&gt;-sandboxes, NetworkPolicy</text>

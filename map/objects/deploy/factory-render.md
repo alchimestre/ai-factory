@@ -14,15 +14,15 @@ entity: deploy/factory.ts
 
 ## Why this shape
 
-Namespace names, labels, pod DNS names and ports are read by the cluster policies, the launcher, the Forgejo setup script and the viewer. Rendering all of them from one file keeps those readers and the objects they name in step, so a factory cannot drift from what its policies bind to.
+Namespace names, labels, pod DNS names and ports are read by the cluster policies, the launcher, the git setup script and the viewer. Rendering all of them from one file keeps those readers and the objects they name in step, so a factory cannot drift from what its policies bind to.
 
 ## Shape
 
 - Input: one factory file. The agents namespace is `config.name` and the sandbox namespace is `${name}-sandboxes` (`deploy/factory.ts:39-40`). Sandbox egress must come from the file or an extension, or rendering throws (`:33-35`). Extension sandbox settings merge in at `:36`.
 - Output: YAML on stdout from `app.synthYaml()` (`:54`). `deploy/up.sh:9` pipes it to `kubectl apply -f -`.
-- Render order (`:43-53`): namespaces, CA, Forgejo, sandbox policies, npm cache, launcher, prompts ConfigMap, agents, viewer access, extension tool ConfigMaps, extension manifests.
+- Render order (`:43-53`): namespaces, CA, git host, sandbox policies, npm cache, launcher, prompts ConfigMap, agents, viewer access, extension tool ConfigMaps, extension manifests.
 - Labels on namespaces: `factory.example/agents` on the agents namespace, and `factory.example/sandboxes`, `factory.example/agents-namespace` and optionally `factory.example/runtime-class` on the sandbox namespace (`:57-60`, constants at `:25-28`).
-- Launcher environment (`launcherEnv`, `:177-190`): `FORGEJO_URL` (`:181`), `CODE_REPO` (`:182`), `SANDBOX_NAMESPACE` (`:183`), the sandbox settings from `sandboxEnvironment` (`:185`, `deploy/extensions.ts:47`), `NPM_REGISTRY` (`:186`), and `AGENTS_NAMESPACE` and `POD_IP` from the downward API (`:187-188`).
+- Launcher environment (`launcherEnv`, `:177-190`): `GIT_URL`, `CODE_REPO` (`:182`), `SANDBOX_NAMESPACE` (`:183`), the sandbox settings from `sandboxEnvironment` (`:185`, `deploy/extensions.ts:47`), `NPM_REGISTRY` (`:186`), and `AGENTS_NAMESPACE` and `POD_IP` from the downward API (`:187-188`).
 - Agents (`agent`, `:228-256`): one StatefulSet per role. Each pod mounts a cert-manager CSI volume (`tlsVolume`, `:292-301`) and sets `automountServiceAccountToken: false` and `enableServiceLinks: false` (`:254`). Agent URLs follow `agentUrl` (`:303-305`).
 - Viewer (`viewerAccess`, `:217-226`): a Role and RoleBinding in each namespace give ServiceAccount `viewer` in `factory-viewer` get and list on pods and pods/log.
 
@@ -40,7 +40,7 @@ Citations: `deploy/factory.ts:25-60`, `:177-190`, `:202-226`, `:228-256`, `:292-
 - **Hits:**
   - Label constants `deploy/factory.ts:25-28`, through the selectors and expressions at `deploy/cluster.yaml:51`, `:78`, `:93`, `:95`, `:118`.
   - Launcher env names at `:181-188`. `launcher/launcher.ts` reads them, `required(...)` at `:38`, `:39` and `:48`.
-  - Pod and service DNS names from `agentUrl` (`:303-305`), `tlsVolume` (`:299`) and the Forgejo host at `:181` and `:205-206`. Read by `deploy/forgejo-setup.sh:41-44`, `viewer/state.ts:29`, and `deploy/cluster.yaml:32-35`.
+  - Pod and service DNS names from `agentUrl` (`:303-305`), `tlsVolume` (`:299`) and the git host address. Read by `viewer/state.ts:29`, and `deploy/cluster.yaml:32-35`.
   - The sandbox namespace name (`:40`), read by `launcher/launcher.ts:36` and `deploy/sandbox-policies.ts`.
   - The `EXTENSIONS_DIR` constant (`:24`), which `agent/agent.ts:25` must match.
   - Agent pod hardening (`:254`). No cluster policy checks agent pods for it; `deploy/cluster.yaml:97-100` covers sandbox pods only.

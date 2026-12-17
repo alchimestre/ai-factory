@@ -8,7 +8,7 @@ Cards that say what each part of this repository is and what else moves when it 
 |---|---|
 | `objects/roles/` | the agents: orchestrator, planner, coder, reviewer, judge, designer, integrator, advisor, operator |
 | `objects/runtime/` | launcher, sandbox, browser inspection, push gate, evidence |
-| `objects/deploy/` | cluster policies, factory render, npm cache, Forgejo |
+| `objects/deploy/` | cluster policies, factory render, npm cache, git host |
 | `objects/viewer/` | the live viewer |
 | `processes/` | the five movements (plan, code, review, deliver, inspect) and their steps |
 | `../extensions/` | shipped language stacks (`node`, `python`, `go`, `rust`, `zig`): sandbox settings, prompt additions, `gates` checks; core code names no language |
