@@ -13,7 +13,7 @@ roles:
   planner: {model: "anthropic/claude-opus-5-5:low"}
   advisor: {model: "opencode-go/deepseek-v4.1-flash:low"}
   designer: {model: "anthropic/claude-sonnet-5-5:medium"} # optional: writes a design system for the planner
-  coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 3}
+  coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 8}
   reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
   judge: {model: "typesafe/jev-latest"}
   # judge: # confidence floor, above 0.5 and below 1; default 0.7
