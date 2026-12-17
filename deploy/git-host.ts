@@ -4,14 +4,13 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const DATA = process.env.GIT_DATA ?? '/data/git';
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-// Request bodies over this many bytes are refused with 413; the environment may lower it (tests do).
-export const DEFAULT_MAX_BODY = 1073741824;
-const envMax = Number(process.env.GIT_MAX_BODY);
-const MAX_BODY = Number.isInteger(envMax) && envMax > 0 ? envMax : DEFAULT_MAX_BODY;
+// Request bodies over this many bytes (1 GiB) are refused with 413.
+const MAX_BODY = 1073741824;
 const BACKEND = join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), 'git-http-backend');
 
 function reply(res: ServerResponse, status: number, text: string): void {
@@ -153,10 +152,9 @@ function serveBackend(req: IncomingMessage, res: ServerResponse, env: Record<str
   res.on('close', () => cgi.kill());
 }
 
-// The archive route keeps its historical path, built from parts.
-const ARCHIVE_ROUTE = new RegExp(`^/${['api', 'v1'].join('/')}/repos/([^/]+)/([^/]+)/archive/([^/]+)\\.tar\\.gz$`);
+const ARCHIVE_ROUTE = /^\/api\/v1\/repos\/([^/]+)\/([^/]+)\/archive\/([^/]+)\.tar\.gz$/;
 
-export function createHandler(maxBody: number = DEFAULT_MAX_BODY) {
+export function createHandler({ maxBody = MAX_BODY }: { maxBody?: number } = {}) {
   return (req: IncomingMessage, res: ServerResponse): void => handle(req, res, maxBody);
 }
 
@@ -179,10 +177,14 @@ function handle(req: IncomingMessage, res: ServerResponse, maxBody: number): voi
     if (req.method !== 'GET') return reply(res, 405, 'method not allowed');
     return serveArchive(res, owner, repo, archive[3]);
   }
-  const declared = Number(req.headers['content-length'] ?? 0);
+  const length = req.headers['content-length'];
+  if (length !== undefined && !/^\d+$/.test(length)) return reply(res, 400, 'invalid content-length');
+  const declared = Number(length ?? 0);
   if (declared > maxBody) return reply(res, 413, 'request body too large');
   serveBackend(req, res, cgiEnv(req, caller, url.pathname, url.search.slice(1)), maxBody);
 }
 
-const server = createServer(createHandler(MAX_BODY));
-server.listen(PORT, '127.0.0.1', () => console.log(`git-host listening on 127.0.0.1:${PORT}`));
+// Listen only when run as the program, so tests can import createHandler.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  createServer(createHandler()).listen(PORT, '127.0.0.1', () => console.log(`git-host listening on 127.0.0.1:${PORT}`));
+}

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
-import { createServer } from 'node:net';
+import { createServer as createHttpServer, request, type Server } from 'node:http';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -13,7 +13,7 @@ import { has } from './helpers.ts';
 const IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false'];
 const SCRIPT = join(import.meta.dirname, '..', 'git-host.ts');
 
-const archivePath = (repo: string, sha: string) => `/${['api', 'v1'].join('/')}/repos/factory/${repo}/archive/${sha}.tar.gz`;
+const archivePath = (repo: string, sha: string) => `/api/v1/repos/factory/${repo}/archive/${sha}.tar.gz`;
 
 function run(args: string[], cwd: string, command = 'git'): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((resolve) => {
@@ -46,22 +46,8 @@ describe('git host', () => {
   let base: string;
   let sha: string;
   let child: ChildProcess;
-  let small: ChildProcess;
+  let small: Server;
   let smallBase: string;
-
-  const start = async (data: string, extra: Record<string, string>): Promise<{ proc: ChildProcess; url: string }> => {
-    const port = await freePort();
-    const proc = spawn(process.execPath, [SCRIPT], {
-      env: { ...(process.env as Record<string, string>), PORT: String(port), GIT_DATA: data, ...extra },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    await new Promise<void>((resolve, reject) => {
-      proc.on('error', reject);
-      proc.on('exit', () => reject(new Error('git-host exited early')));
-      proc.stdout!.on('data', (d: Buffer) => d.toString().includes('listening') && resolve());
-    });
-    return { proc, url: `http://127.0.0.1:${port}` };
-  };
 
   const as = (user: string) => ['-c', `http.extraHeader=X-WEBAUTH-USER: ${user}`];
 
@@ -100,13 +86,19 @@ describe('git host', () => {
       child.on('exit', () => reject(new Error('git-host exited early')));
       child.stdout!.on('data', (d: Buffer) => d.toString().includes('listening') && resolve());
     });
-    ({ proc: small, url: smallBase } = await start(data, { GIT_MAX_BODY: '1024' }));
+    process.env.GIT_DATA = data;
+    const { createHandler } = await import('../git-host.ts');
+    small = createHttpServer(createHandler({ maxBody: 16 }));
+    const smallPort = await freePort();
+    await new Promise<void>((resolve) => small.listen(smallPort, '127.0.0.1', resolve));
+    smallBase = `http://127.0.0.1:${smallPort}`;
     ready = true;
   });
 
   after(() => {
     child?.kill();
-    small?.kill();
+    small?.close();
+    small?.closeAllConnections();
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
@@ -157,7 +149,7 @@ describe('git host', () => {
       req.end();
     });
 
-  const backends = (): string => spawnSync('pgrep', ['-P', String(small.pid)], { encoding: 'utf8' }).stdout.trim();
+  const backends = (): string => spawnSync('pgrep', ['-f', '-P', String(process.pid), 'git-http-backend'], { encoding: 'utf8' }).stdout.trim();
 
   it('answers 413 for a declared body over the cap without starting a backend', async () => {
     if (!ready || !has('pgrep')) return;
@@ -175,6 +167,44 @@ describe('git host', () => {
     if (!ready) return;
     const status = await post(smallBase, [Buffer.from('0000')]);
     assert.notEqual(status, 413);
+  });
+
+  const rawStatus = (port: string, lines: string[]): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const socket = connect(Number(port), '127.0.0.1', () => socket.write(`${lines.join('\r\n')}\r\n\r\n`));
+      let text = '';
+      socket.on('data', (d: Buffer) => {
+        text += d;
+        if (text.includes('\r\n')) {
+          socket.destroy();
+          resolve(Number(text.split(' ')[1]));
+        }
+      });
+      socket.on('error', reject);
+    });
+
+  it('answers 400 for a Content-Length that is not a non-negative integer', async () => {
+    if (!ready) return;
+    const port = new URL(smallBase).port;
+    for (const length of ['abc', '-1']) {
+      const status = await rawStatus(port, ['POST /factory/code.git/git-upload-pack HTTP/1.1', 'Host: x', 'X-WEBAUTH-USER: coder-1', `Content-Length: ${length}`]);
+      assert.equal(status, 400, length);
+    }
+  });
+
+  it('refuses a body over a small maxBody and accepts one within it', async () => {
+    if (!ready) return;
+    assert.equal(await post(smallBase, [Buffer.alloc(17)], 17), 413);
+    assert.notEqual(await post(smallBase, [Buffer.alloc(16)], 16), 413);
+  });
+
+  it('treats paths with an empty owner, repo or sha as no archive request', async () => {
+    if (!ready) return;
+    const headers = { 'X-WEBAUTH-USER': 'coder-1' };
+    for (const path of ['/api/v1/repos//code/archive/s.tar.gz', '/api/v1/repos/factory//archive/s.tar.gz', '/api/v1/repos/factory/code/archive/.tar.gz']) {
+      assert.equal((await fetch(`${base}${path}`, { headers })).status, 404, path);
+    }
+    assert.equal((await fetch(`${base}/api/v1/repos/factory/code/archive/${sha}.tar.gz`, { headers })).status, 200);
   });
 
   it('streams an archive of a commit and answers 404 for a bad sha', async () => {

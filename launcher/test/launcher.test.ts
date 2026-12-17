@@ -1,4 +1,7 @@
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
+import https from 'node:https';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -63,6 +66,32 @@ test('an archive token works once and a second fetch with it is refused', async 
     assert.equal(second.status, 404);
     assert.deepEqual(await second.json(), { error: 'unknown or used token' });
   } finally {
+    server.close();
+  }
+});
+
+test('the archive is fetched from the git host at the repo, commit and tar.gz path', async () => {
+  const urls: string[] = [];
+  const get = mock.method(https, 'get', (url: string, _options: unknown, answer: (git: { statusCode: number }) => void) => {
+    urls.push(url);
+    queueMicrotask(() => answer({ statusCode: 502 }));
+    return new EventEmitter();
+  });
+  // The TLS files exist only in a pod; stand in for them and refresh the named ESM bindings.
+  const read = mock.method(fs, 'readFileSync', () => Buffer.from('pem'));
+  syncBuiltinESMExports();
+  const server = await serve(handleArchive);
+  try {
+    const sha = 'b'.repeat(40);
+    archiveTokens.set('xyz', { id: 'sandbox', sha });
+    await fetch(`${server.url}/archive/xyz`);
+    const base = process.env.GIT_URL;
+    const repo = process.env.CODE_REPO;
+    assert.deepEqual(urls, [`${base}/api/v1/repos/${repo}/archive/${sha}.tar.gz`]);
+  } finally {
+    get.mock.restore();
+    read.mock.restore();
+    syncBuiltinESMExports();
     server.close();
   }
 });

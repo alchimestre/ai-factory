@@ -194,7 +194,7 @@ function handleArchive(request: IncomingMessage, response: ServerResponse): void
   if (!entry) return reply(response, HTTP_NOT_FOUND, { error: 'unknown or used token' });
   archiveTokens.delete(token);
   log('archive served', entry);
-  const source = `${config.gitUrl}/${['api', 'v1'].join('/')}/repos/${config.repo}/archive/${entry.sha}.tar.gz`;
+  const source = `${config.gitUrl}/api/v1/repos/${config.repo}/archive/${entry.sha}.tar.gz`;
   const upstream = https.get(source, tlsOptions(), (git) => {
     if (git.statusCode !== HTTP_OK) return reply(response, HTTP_BAD_GATEWAY, { error: `git host answered ${git.statusCode}` });
     response.writeHead(HTTP_OK, { 'Content-Type': 'application/gzip' });
