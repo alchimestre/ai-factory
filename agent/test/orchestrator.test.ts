@@ -40,13 +40,14 @@ test('the delivered commit is the branch tip, whatever SHAs the reply quotes', a
 });
 
 test('a tip equal to the integration head or the last built tip is not delivered', async () => {
-  const unchanged = tippedFactory(['x'], [INTEGRATION_HEAD]);
+  const unchanged = tippedFactory(['x', 'y', 'z'], [INTEGRATION_HEAD, INTEGRATION_HEAD, INTEGRATION_HEAD]);
   const first = await unchanged.factory.deliver('greet', 'Say hello.');
+  assert.equal(first.rounds, 3);
   assert.match(first.text, /pushed no new commit/);
   assert.deepEqual(unchanged.checked, []);
-  const repeated = tippedFactory(['x', 'y'], [NEW_SHA, NEW_SHA]);
+  const repeated = tippedFactory(['x', 'y', 'z'], [NEW_SHA, NEW_SHA, NEW_SHA]);
   const second = await repeated.factory.deliver('greet', 'Say hello.');
-  assert.equal(second.rounds, 2);
+  assert.equal(second.rounds, 3);
   assert.match(second.text, /pushed no new commit/);
   assert.deepEqual(repeated.checked, [NEW_SHA]);
 });
@@ -58,10 +59,20 @@ test('a force-pushed tip that differs from the last built one is delivered', asy
 });
 
 test('a missing branch gets the nothing-pushed message', async () => {
-  const { factory, checked } = tippedFactory(['x'], [null]);
+  const { factory, checked } = tippedFactory(['x', 'y', 'z'], [null, null, null]);
   const delivery = await factory.deliver('greet', 'Say hello.');
-  assert.match(delivery.text, /^Not delivered: in round 1 the coder pushed no new commit\. Its reply:\nx$/);
+  assert.match(delivery.text, /^Not delivered: in round 3 the coder pushed no new commit\. Its reply:\nz$/);
   assert.deepEqual(checked, []);
+});
+
+test('a round without a new commit is sent back with feedback while rounds remain', async () => {
+  const { factory } = tippedFactory(['x', 'y'], [null, null, null]);
+  const requests: string[] = [];
+  Object.assign(factory, { ask: async (_url: string, _id: string, request: string) => (requests.push(request), 'r') });
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.equal(requests.length, 3);
+  assert.match(requests[1], /The round ended without a new commit on the branch\. Commit and push your work with git_push and a commit message\./);
+  assert.equal(delivery.rounds, 3);
 });
 
 test('a failed branch lookup rejects the delivery for the factory-error path', async () => {

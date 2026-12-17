@@ -370,6 +370,11 @@ export class Factory {
       const reply = await this.ask(coder.url, `${this.runId}-${round}`, request, feature);
       const sha = await this.tip(branch);
       this.report('coded', { feature, round, sha, coder: coder.name });
+      if ((!sha || sha === lastDelivered) && round < MAX_ROUNDS) {
+        feedback = 'The round ended without a new commit on the branch. Commit and push your work with git_push and a commit message.';
+        history.push(feedback);
+        continue;
+      }
       if (!sha || sha === lastDelivered) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
         return { delivered: false, rounds: round, text, branch, history };
