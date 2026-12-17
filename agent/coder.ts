@@ -18,6 +18,9 @@ import { grepChecked } from './grep.ts';
 import type { ConversationAccess } from './planner.ts';
 import { tracked } from './telemetry.ts';
 import { commitMessageProblem, pushRefusal } from './push-gate.ts';
+import { briefNamesPath } from './brief-path.ts';
+
+export { briefNamesPath };
 
 // One working copy per agent: an agent works on one feature at a time, and per-feature copies would fill the volume.
 const WORK_DIR = `${DATA_DIR}/work`;
@@ -39,7 +42,7 @@ export async function deleteRefusal(brief: string | undefined, git: (args: strin
   } catch {
     return undefined;
   }
-  if ((brief ?? '').includes(relativePath.split(sep).join('/'))) return undefined;
+  if (briefNamesPath(brief, relativePath.split(sep).join('/'))) return undefined;
   return `${shown} exists on integration: it belongs to delivered work; change it instead of deleting it. A file may only be deleted when the brief names it`;
 }
 

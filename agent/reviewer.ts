@@ -188,6 +188,7 @@ function splitContent(content: string): { brief: string; diff: string } {
 
 const MISSING_CLAIM = /\b(missing|undefined|not defined|never (added|created|defined)|does not exist|doesn't exist|not exist)\b/i;
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+const COMMIT = /^[0-9a-f]{4,64}$/i;
 
 // A blocking finding that claims a backticked name is missing, while the name exists in the reviewed commit, drops to OPTIONAL with a note saying where.
 export function existenceDowngrade(finding: Finding, exists: (token: string) => string | null): Finding {
@@ -204,13 +205,14 @@ export function existenceDowngrade(finding: Finding, exists: (token: string) => 
 export function gitExists(dir: string, sha: string): (token: string) => string | null {
   const run = (args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
   return (token) => {
+    if (!COMMIT.test(sha)) return null;
     try {
       if (token.includes('/') || token.includes('.')) {
         run(['cat-file', '-e', `${sha}:${token}`]);
         return token;
       }
       if (!IDENTIFIER.test(token)) return null;
-      const first = run(['grep', '-w', '-l', '-F', '-e', token, sha]).split('\n')[0];
+      const first = run(['grep', '-w', '-l', '-F', '-e', token, sha, '--']).split('\n')[0];
       return first ? first.slice(sha.length + 1) : null;
     } catch {
       return null;

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { pushCheck } from './gates.ts';
 import { SKELETON_COMMIT_SUBJECT } from './skeleton.ts';
 import { promisify } from 'node:util';
+import { briefNamesPath } from './brief-path.ts';
 
 export const COMMIT_MESSAGE_FORM = '<type>: <what and why>, with type feat, fix, refactor, test, docs or chore';
 const COMMIT_MESSAGE = /^(feat|fix|refactor|test|docs|chore): \S/;
@@ -64,7 +65,7 @@ export function diffProblems(diff: string, brief?: string): string[] {
   }
   const renamedAway = diff.split('\n').filter((line) => line.startsWith('rename from ')).map((line) => line.slice('rename from '.length));
   for (const file of new Set([...deleted, ...renamedAway])) {
-    if (TEST_FILE.test(file) && !(brief ?? '').includes(file)) problems.push(`${file} is a deleted test file; a test file may only be deleted when the brief names its path`);
+    if (TEST_FILE.test(file) && !briefNamesPath(brief, file)) problems.push(`${file} is a deleted test file; a test file may only be deleted when the brief names its path`);
   }
   const assertions = (changes: Change[], file: string) => changes.filter((change) => change.file === file && ASSERTION.test(change.text)).length;
   for (const file of new Set(removed.filter((change) => TEST_FILE.test(change.file) && !deleted.includes(change.file)).map((change) => change.file))) {
