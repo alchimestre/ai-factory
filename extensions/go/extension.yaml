@@ -1,0 +1,14 @@
+name: go
+sandbox:
+  buildImage: golang:1.27.5-alpine
+  buildCommand: |
+    set -e
+    go vet ./...
+    go test ./...
+    if [ -n "$(go list -f '{{if eq .Name "main"}}main{{end}}' . 2>/dev/null)" ]; then go build -o .factory-app .; fi
+  runCommand: if [ -x .factory-app ]; then exec ./.factory-app; fi
+  allowedHosts: [proxy.golang.org, sum.golang.org]
+  env:
+    GOCACHE: ${BUILD_CACHE}/go-build
+    GOMODCACHE: ${BUILD_CACHE}/go-mod
+    CGO_ENABLED: "0"
