@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,7 +56,10 @@ describe('git host', () => {
     mkdirSync(join(data, 'factory'), { recursive: true });
     assert.ok((await run(['init', '--quiet', '--initial-branch=main', work], root)).ok);
     writeFileSync(join(work, 'hello.txt'), 'hi\n');
-    assert.ok((await run(['add', 'hello.txt'], work)).ok);
+    writeFileSync(join(work, 'README.md'), '# readme\n');
+    mkdirSync(join(work, 'src'));
+    writeFileSync(join(work, 'src', 'a.txt'), 'alpha\n');
+    assert.ok((await run(['add', '.'], work)).ok);
     assert.ok((await run(['commit', '-m', 'start'], work)).ok);
     const hooks = { code: CODE_HOOK, scenarios: SCENARIOS_HOOK };
     for (const [name, hook] of Object.entries(hooks)) {
@@ -124,5 +127,24 @@ describe('git host', () => {
     assert.equal(bad.status, 404);
     const denied = await fetch(`${base}/api/v1/repos/factory/scenarios/archive/${sha}.tar.gz`, { headers });
     assert.equal(denied.status, 403);
+  });
+
+  it('puts every archive entry under <repo>/ so strip-components=1 yields the top-level files', async () => {
+    if (!ready) return;
+    const res = await fetch(`${base}/api/v1/repos/factory/code/archive/${sha}.tar.gz`, { headers: { 'X-WEBAUTH-USER': 'coder-1' } });
+    assert.equal(res.status, 200);
+    const file = join(root, 'archive.tar.gz');
+    writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    const list = await run(['tzf', file], root, 'tar');
+    assert.ok(list.ok, list.err);
+    const entries = list.out.split('\n');
+    assert.ok(entries.length >= 3);
+    for (const entry of entries) assert.ok(entry.startsWith('code/'), `entry ${entry}`);
+    const dest = join(root, 'unpacked');
+    mkdirSync(dest);
+    const unpack = await run(['xzf', file, '--strip-components=1', '-C', dest], root, 'tar');
+    assert.ok(unpack.ok, unpack.err);
+    assert.equal(readFileSync(join(dest, 'README.md'), 'utf8'), '# readme\n');
+    assert.equal(readFileSync(join(dest, 'src', 'a.txt'), 'utf8'), 'alpha\n');
   });
 });

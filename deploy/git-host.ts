@@ -35,7 +35,7 @@ function mayRead(caller: string, repo: string): boolean {
 
 function serveArchive(res: ServerResponse, owner: string, repo: string, sha: string): void {
   if (!/^[0-9a-fA-F]{4,64}$/.test(sha)) return reply(res, 404, 'not found');
-  const git = spawn('git', ['archive', '--format=tar.gz', sha], {
+  const git = spawn('git', ['archive', '--format=tar.gz', `--prefix=${repo}/`, sha], {
     cwd: join(DATA, owner, `${repo}.git`),
     stdio: ['ignore', 'pipe', 'ignore'],
   });
