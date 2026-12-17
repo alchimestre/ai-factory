@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineTool } from '@earendil-works/pi-durable';
@@ -185,8 +186,40 @@ function splitContent(content: string): { brief: string; diff: string } {
   return at < 0 ? { brief: content, diff: '' } : { brief: content.slice(0, at), diff: content.slice(at + marker.length) };
 }
 
+const MISSING_CLAIM = /\b(missing|undefined|not defined|never (added|created|defined)|does not exist|doesn't exist|not exist)\b/i;
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+// A blocking finding that claims a backticked name is missing, while the name exists in the reviewed commit, drops to OPTIONAL with a note saying where.
+export function existenceDowngrade(finding: Finding, exists: (token: string) => string | null): Finding {
+  if (!blocks(finding) || !MISSING_CLAIM.test(finding.issue)) return finding;
+  for (const match of finding.issue.matchAll(/`([^`]+)`/g)) {
+    const token = match[1];
+    const path = exists(token);
+    if (path !== null) return { ...finding, level: 'OPTIONAL', issue: `${finding.issue} (\`${token}\` exists at \`${path}\`)` };
+  }
+  return finding;
+}
+
+// Where `token` exists in commit `sha` of the repository at `dir`: its own path, or the first file holding the identifier; null when not found or git fails.
+export function gitExists(dir: string, sha: string): (token: string) => string | null {
+  const run = (args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+  return (token) => {
+    try {
+      if (token.includes('/') || token.includes('.')) {
+        run(['cat-file', '-e', `${sha}:${token}`]);
+        return token;
+      }
+      if (!IDENTIFIER.test(token)) return null;
+      const first = run(['grep', '-w', '-l', '-F', '-e', token, sha]).split('\n')[0];
+      return first ? first.slice(sha.length + 1) : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 // What one type answered, as code reads it: a blocking finding not on an added line, with no fix, or quoting words the brief does not hold, drops to OPTIONAL.
-function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: string, added: Map<string, Set<number>>): TypeReview {
+function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: string, added: Map<string, Set<number>>, exists: (token: string) => string | null): TypeReview {
   const submitted = Array.isArray(entry.findings) ? entry.findings : [];
   const findings = submitted.map(findingOf).filter((finding): finding is Finding => finding !== undefined).map((finding) => {
     if (!blocks(finding)) return finding;
@@ -194,7 +227,7 @@ function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: strin
     const onAdded = added.get(file)?.has(finding.line) ?? false;
     const quoted = finding.briefQuote === undefined || brief.includes(finding.briefQuote);
     const fixed = finding.fix.trim() !== '';
-    return onAdded && quoted && fixed ? finding : { ...finding, level: 'OPTIONAL' as const };
+    return onAdded && quoted && fixed ? existenceDowngrade(finding, exists) : { ...finding, level: 'OPTIONAL' as const };
   });
   const kept = bySeverity(findings).slice(0, MAX_FINDINGS);
   return { type, approved: !kept.some(blocks), findings: kept.map(render) };
@@ -267,14 +300,14 @@ async function handle(request: IncomingMessage, response: ServerResponse, caller
     (group, content, shown) => askForCall(setup.models, setup.spec, instructionsFor(group, setup.prompts, setup.rules),
       shown ? `${content}\n\n${violationsText(shown)}` : content, REVIEW_TOOL, 'reviewer', feature, shown ? screenshotsOf(shown) : []),
     (content) => askForCall(setup.models, setup.judgeSpec, setup.judgePrompt, content, JUDGE_TOOL, 'reviewer', feature, []),
-    `BRIEF:\n${brief}\n\nDIFF:\n${diff}`, evidence, (error) => log('judge failed', { caller, feature, sha, error }));
+    `BRIEF:\n${brief}\n\nDIFF:\n${diff}`, evidence, (error) => log('judge failed', { caller, feature, sha, error }), gitExists(repo.dir, sha));
   log('review', { caller, feature, sha, types: wanted, merge: setup.merge, ...('approved' in review ? { approved: review.approved, ...(review.judged && { judged: review.judged.approved }) } : review) });
   reply(response, HTTP_OK, review);
 }
 
 // The review of one request: every type reviewed, then, in judge mode, the judge's verdict. A reviewer-level error is answered as a rejected verdict carrying the error.
-export async function reviewWith(types: ReviewType[], setup: Pick<Setup, 'merge'>, ask: Ask, askJudge: AskJudge, content: string, evidence?: Evidence, onJudgeError: (error: string) => void = () => {}): Promise<Review> {
-  const review: Review = await reviewAll(types, ask, content, evidence);
+export async function reviewWith(types: ReviewType[], setup: Pick<Setup, 'merge'>, ask: Ask, askJudge: AskJudge, content: string, evidence?: Evidence, onJudgeError: (error: string) => void = () => {}, exists?: (token: string) => string | null): Promise<Review> {
+  const review: Review = await reviewAll(types, ask, content, evidence, exists);
   if (setup.merge !== 'judge') return review;
   // A failed review, or a failed judge, is a review that did not run: the answer is `{ error }`, never a rejecting verdict.
   if (!('reviews' in review)) return { error: review.error };
@@ -298,7 +331,7 @@ export function parseTypes(value: unknown): ReviewType[] | string {
 
 // Code and safety share one call, ui and ux share another. The combined verdict approves only when every type does.
 // Only the ui and ux types see the browser evidence, so they never share a call with the others.
-export async function reviewAll(types: ReviewType[], ask: Ask, content: string, evidence?: Evidence): Promise<Review> {
+export async function reviewAll(types: ReviewType[], ask: Ask, content: string, evidence?: Evidence, exists: (token: string) => string | null = () => null): Promise<Review> {
   const groups = new Map<boolean, { shown?: Evidence; group: ReviewType[] }>();
   for (const type of types) {
     const browser = type === 'ui' || type === 'ux';
@@ -321,7 +354,7 @@ export async function reviewAll(types: ReviewType[], ask: Ask, content: string, 
       if ('error' in answer) byType.set(type, { type, approved: false, findings: [REJECTED_BY(`reviewer returned ${answer.error}`)] });
       else {
         const entry = Array.isArray(reviews) ? reviews.find((item) => isRecord(item) && item.type === type) : undefined;
-        byType.set(type, entry ? reviewOf(type, entry, brief, added) : { type, approved: false, findings: [REJECTED_BY(`no review for type ${type}`)] });
+        byType.set(type, entry ? reviewOf(type, entry, brief, added, exists) : { type, approved: false, findings: [REJECTED_BY(`no review for type ${type}`)] });
       }
     }
   }
