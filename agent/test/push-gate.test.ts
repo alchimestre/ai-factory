@@ -60,6 +60,24 @@ test('a deleted test file is refused', async () => {
   assert.match(text, /test\/a\.test\.js is a deleted test file/);
 });
 
+const DELETE_DIFF = 'diff --git a/agent/test/x.test.ts b/agent/test/x.test.ts\ndeleted file mode 100644\n--- a/agent/test/x.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-assert.ok(1);\n';
+const RENAME_DIFF = 'diff --git a/agent/test/x.test.ts b/agent/y.ts\nsimilarity index 100%\nrename from agent/test/x.test.ts\nrename to agent/y.ts\n';
+
+test('a deleted test file is allowed only when the brief names its path', () => {
+  assert.deepEqual(diffProblems(DELETE_DIFF, 'delete agent/test/x.test.ts now'), []);
+  for (const brief of [undefined, 'nothing named']) {
+    const problems = diffProblems(DELETE_DIFF, brief);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /^agent\/test\/x\.test\.ts is a deleted test file; .*the brief names its path/);
+  }
+});
+
+test('a renamed-away test file is allowed only when the brief names its old path', () => {
+  assert.deepEqual(diffProblems(RENAME_DIFF, 'move agent/test/x.test.ts'), []);
+  assert.match(diffProblems(RENAME_DIFF, 'move it').join('\n'), /^agent\/test\/x\.test\.ts is a deleted test file/);
+  assert.equal(diffProblems(RENAME_DIFF).length, 1);
+});
+
 test('a removed assertion is refused, a replaced one is not', async () => {
   const text = await refusal((work) => writeFileSync(join(work, 'test', 'a.test.js'), "import assert from 'node:assert';\n"));
   assert.match(text, /loses 1 assertion/);

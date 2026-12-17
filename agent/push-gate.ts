@@ -49,7 +49,8 @@ export function parseDiff(diff: string): ParsedDiff {
 }
 
 // The reasons a branch diff fails the push checks: skipped or deleted tests, fewer assertions, silenced checkers, stubs.
-export function diffProblems(diff: string): string[] {
+// A deleted or renamed-away test file is allowed only when the brief contains its path (the rule of deleteRefusal in coder.ts).
+export function diffProblems(diff: string, brief?: string): string[] {
   const { added, removed, deleted } = parseDiff(diff);
   const problems: string[] = [];
   for (const { file, line, text } of added) {
@@ -61,7 +62,10 @@ export function diffProblems(diff: string): string[] {
   for (const [file, lines] of addedByFile) {
     if (!removed.some((change) => change.file === file) && !lines.some((change) => ASSERTION.test(change.text))) problems.push(`${file} adds tests that assert nothing; assert the behaviour`);
   }
-  for (const file of deleted) if (TEST_FILE.test(file)) problems.push(`${file} is a deleted test file; restore it`);
+  const renamedAway = diff.split('\n').filter((line) => line.startsWith('rename from ')).map((line) => line.slice('rename from '.length));
+  for (const file of new Set([...deleted, ...renamedAway])) {
+    if (TEST_FILE.test(file) && !(brief ?? '').includes(file)) problems.push(`${file} is a deleted test file; a test file may only be deleted when the brief names its path`);
+  }
   const assertions = (changes: Change[], file: string) => changes.filter((change) => change.file === file && ASSERTION.test(change.text)).length;
   for (const file of new Set(removed.filter((change) => TEST_FILE.test(change.file) && !deleted.includes(change.file)).map((change) => change.file))) {
     const lost = assertions(removed, file) - assertions(added, file);
@@ -118,7 +122,7 @@ export async function pushRefusal(git: Git, source: string, brief?: string): Pro
   await git(['add', '--all']);
   const base = await git(['merge-base', 'HEAD', `origin/${source}`]);
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
-  const problems = [...diffProblems(diff), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), base))];
+  const problems = [...diffProblems(diff, brief), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), base))];
   const show = async (spec: string) => git(['show', spec]).catch(() => undefined);
   const filesOf = async (tree: string) => (await Promise.all(GATE_SCRIPTS.map(async (script) => ((await show(`${tree}:${script}`)) === undefined ? '' : script)))).filter(Boolean);
   problems.push(...gateProblems(await filesOf(base), await filesOf('')));
