@@ -81,7 +81,9 @@ test('write_brief refuses a dependsOn that differs from its outline line', async
   const tools = toolsOf(conversation(`Feature: greet\n\n${outline}`));
   const refused = await tools.write_brief.execute({ ...fields, dependsOn: [] }, api, {});
   assert.equal(refused.isError, true);
-  assert.match(text(refused), /dependsOn must match the outline: greet depends on other/);
+  assert.match(text(refused), /dependsOn must match the outline: greet depends on other, not none/);
+  const wrong = await tools.write_brief.execute({ ...fields, dependsOn: ['third'] }, api, {});
+  assert.match(text(wrong), /greet depends on other, not third/);
   const accepted = await tools.write_brief.execute({ ...fields, dependsOn: ['other'] }, api, {});
   assert.equal(accepted.isError, false);
 });

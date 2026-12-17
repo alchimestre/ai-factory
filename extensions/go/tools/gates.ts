@@ -1,4 +1,4 @@
-import type { Gates, PushContext } from '../../../agent/gates.ts';
+import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
 
 const FACTORY_PORT = '8080';
 const ENTRY_FILE = 'main.go';
@@ -71,7 +71,7 @@ async function read(show: PushContext['show'], spec: string): Promise<Manifest> 
 }
 
 // Refuses a changed version of an existing module and a new replace directive; notes the modules the branch adds.
-async function push({ show, integration }: PushContext): Promise<{ problems: string[]; notes: string[] }> {
+async function push({ show, integration }: PushContext): Promise<PushCheck> {
   let mine: Manifest;
   let theirs: Manifest;
   try {
@@ -88,6 +88,7 @@ async function push({ show, integration }: PushContext): Promise<{ problems: str
   for (const replace of mine.replaces) {
     if (!theirs.replaces.has(replace)) problems.push(`${MANIFEST} adds a replace directive "${replace}"; remove it`);
   }
-  const added = [...mine.requires].filter(([path]) => !theirs.requires.has(path)).map(([path, version]) => `${path}@${version}`);
-  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [] };
+  const addedRequires = [...mine.requires].filter(([path]) => !theirs.requires.has(path));
+  const added = addedRequires.map(([path, version]) => `${path}@${version}`);
+  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added: addedRequires.map(([path]) => path) };
 }

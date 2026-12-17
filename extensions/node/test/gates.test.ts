@@ -92,6 +92,30 @@ test('a push that adds a dependency succeeds and lists it', async () => {
   assert.match(textOf(result), /Added dependencies: right@\^3\.1\.0/);
 });
 
+test('a push that adds a dependency the brief does not name is refused and pushes nothing', async () => {
+  const { remote, git } = await project({ dependencies: { left: '1.0.0' } }, { dependencies: { left: '1.0.0', right: '3.1.0' } });
+  const remoteBefore = await runGit('pod', remote, ['rev-parse', FEATURE]);
+  const result = await pushBranch(git, 'feat: add right', 'Build the list page with left. Add no other package.');
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /adds the dependency right, which the brief does not name; drop it/);
+  assert.equal(result.control, undefined);
+  assert.equal(await runGit('pod', remote, ['rev-parse', FEATURE]), remoteBefore);
+});
+
+test('a push that adds a dependency the brief names succeeds', async () => {
+  const { git } = await project({ dependencies: { left: '1.0.0' } }, { dependencies: { left: '1.0.0', right: '3.1.0' } });
+  const result = await pushBranch(git, 'feat: add right', 'Render the page with the `right` package.');
+  assert.notEqual(result.isError, true);
+  assert.deepEqual(result.control, { terminate: true });
+});
+
+test('a brief that mentions a dependency only inside another word does not name it', async () => {
+  const { git } = await project({ dependencies: {} }, { dependencies: { a: '1.0.0' } });
+  const result = await pushBranch(git, 'feat: add a', 'Build the left-aligned table.');
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /adds the dependency a,/);
+});
+
 test('a package.json added on the feature branch counts every package as added', async () => {
   const { git } = await project(undefined, { dependencies: { a: '1.0.0', b: '2.0.0' } });
   const result = await pushBranch(git, 'feat: manifest');

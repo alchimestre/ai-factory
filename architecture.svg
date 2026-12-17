@@ -67,6 +67,7 @@
   <text x="665" y="251" text-anchor="middle" class="muted">same model, one pod per feature</text>
   <path d="M520,240 L580,240" class="call" marker-start="url(#c)" marker-end="url(#c)"/>
   <text x="550" y="232" text-anchor="middle" class="edge">ask_coder</text>
+  <text x="550" y="256" text-anchor="middle" class="edge">GET /facts</text>
 
   <path d="M420,144 L420,170" class="line" marker-end="url(#a)"/><text x="428" y="161" class="edge">brief, rework (A2A)</text>
   <path d="M770,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>

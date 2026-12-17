@@ -18,12 +18,12 @@ The refusals a coder hits are code, not prompt: a push with a changed dependency
 
 ## Shape
 
-- Tools are registered in `coderExtension` (`agent/coder.ts:116`): `git_checkout` (`:120`), `git_commit` (`:152`), `git_push` (`:166`), `git_merge` (`:176`), `git_status` (`:195`), `ask_coder` (`:202`), `list_files` (`:224`), `grep` (`:234`), `delete_file` (`:249`). `agent/prompts/coder.md:5` names the same set; file reads and edits are `read`, `write`, `edit`.
+- Tools are registered in `coderExtension` (`agent/coder.ts:93`): `git_checkout` (`:100`), `git_commit` (`:132`), `git_push` (`:146`), `git_merge` (`:156`), `git_status` (`:175`), `ask_coder` (`:182`), `list_files` (`:205`), `grep` (`:215`), `delete_file` (`:230`). `agent/prompts/coder.md:5` names the same set; file reads and edits are `read`, `write`, `edit`.
 - Branch: the refusal at `:280-283` says nothing is committed or pushed until the working copy is on an `agents/<pod>/<feature>` branch (`AGENT_BRANCH`, `:26`).
-- `git_push` fetches, then runs `pushRefusal` (`agent/push-gate.ts:112`) through `pushBranch`; language extensions add their push gates there (Node: a version change to an existing package is refused, new packages are listed, `extensions/node/tools/gates.ts`).
+- `git_push` fetches, then runs `pushRefusal` (`agent/push-gate.ts:112`) through `pushBranch`; language extensions add their push gates there (Node: a version change to an existing package is refused, new packages are listed, `extensions/node/tools/gates.ts`). A dependency the brief does not name is refused; `git_push` reads the brief as the conversation's first user message.
 - `git_push` with a message ends the run: the result carries `terminate: true` when the push did not error (`:317`). The tool description says so (`:168`).
 - `git_merge` (`mergeSource`, `:62-71`; `mergeReport`, `:73-77`) reports conflicted files; the coder resolves them and calls `git_commit`.
-- `ask_coder` (`:202-219`): each feature may be asked at most `QUESTIONS_PER_FEATURE` = 3 times (`:30`, `:45`). Answers are capped at `PEER_ANSWER_MAX_LINES` = 15 (`:32`, `capAnswer` `:35`).
+- `ask_coder` (`:182-203`): each feature may be asked at most `QUESTIONS_PER_FEATURE` = 3 times (`:32`, `countQuestion` `:55`). Answers are capped at `PEER_ANSWER_MAX_LINES` = 15 (`:34`, `capAnswer` `:40`), then end with the peer's Facts line: `peerFacts` fetches it from the peer's `/facts` route (`:263`, served by `workingCopyFacts` `:269`, `agent/agent.ts:101`), and `answerWithFacts` (`:47`) replaces any Facts line the peer wrote itself.
 - `delete_file` refuses a path that exists on the integration branch (`deleteRefusal`, `:51-58`, called at `:258`).
 - `grep` runs through `grepChecked` (`agent/grep.ts:15-25`, called at `agent/coder.ts:244`): 200 matches, 300 characters per line (`agent/grep.ts:5-6`).
 - `WORK_DIR` is `${DATA_DIR}/work` (`:21`); `FEATURE_PATTERN` is `^[a-z0-9][a-z0-9-]{0,62}$` (`:23`).

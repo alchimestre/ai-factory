@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { crc32 } from 'node:zlib';
-import type { Gates, PushContext } from '../../../agent/gates.ts';
+import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
 
 const FACTORY_PORT = '8080';
 const MAIN_FILE = 'src/main.zig';
@@ -52,7 +52,7 @@ function fingerprintProblem(content: string): string | undefined {
 }
 
 // Refuses a changed hash of an existing dependency; notes the dependencies the branch adds.
-async function push({ show, integration }: PushContext): Promise<{ problems: string[]; notes: string[] }> {
+async function push({ show, integration }: PushContext): Promise<PushCheck> {
   const problems: string[] = [];
   const read = async (spec: string): Promise<Dependencies> => {
     const text = await show(spec);
@@ -70,7 +70,7 @@ async function push({ show, integration }: PushContext): Promise<{ problems: str
     if (name in theirs && theirs[name] !== mine[name]) problems.push(`the .hash of the dependency ${name} changed in ${MANIFEST}; restore the integration hash`);
   }
   const added = Object.keys(mine).filter((name) => !(name in theirs));
-  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [] };
+  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added };
 }
 
 function stripComments(text: string): string {

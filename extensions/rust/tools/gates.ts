@@ -1,4 +1,4 @@
-import type { Gates, PushContext } from '../../../agent/gates.ts';
+import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
 
 const FACTORY_PORT = '8080';
 const MAIN_FILE = 'src/main.rs';
@@ -68,7 +68,7 @@ function dependenciesOf(content: string): Record<string, string> {
 }
 
 // Refuses a changed version of an existing dependency; notes the crates the branch adds.
-async function push({ show, integration }: PushContext): Promise<{ problems: string[]; notes: string[] }> {
+async function push({ show, integration }: PushContext): Promise<PushCheck> {
   try {
     const staged = await show(`:${MANIFEST}`);
     const mine = staged === undefined ? {} : dependenciesOf(staged);
@@ -80,8 +80,9 @@ async function push({ show, integration }: PushContext): Promise<{ problems: str
       const list = changed.map((name) => `${name} (${theirs[name]} on integration, ${mine[name]} here)`).join(', ');
       problems.push(`the version of an existing dependency changed: ${list}; restore the integration version in ${MANIFEST}`);
     }
-    const added = Object.keys(mine).filter((name) => !(name in theirs)).map((name) => `${name}@${mine[name]}`);
-    return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [] };
+    const names = Object.keys(mine).filter((name) => !(name in theirs));
+    const added = names.map((name) => `${name}@${mine[name]}`);
+    return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added: names };
   } catch {
     return { problems: [`${MANIFEST} could not be read as TOML; fix its dependency sections`], notes: [] };
   }

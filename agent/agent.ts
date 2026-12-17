@@ -9,7 +9,7 @@ import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { advisorExtension, shouldUseAdvisor } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
-import { coderEnv, coderExtension } from './coder.ts';
+import { coderEnv, coderExtension, FACTS_PATH, workingCopyFacts } from './coder.ts';
 import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
 import { plannerExtension, plannerInstructions } from './planner.ts';
 import { parseReviewMerge } from './reviewer.ts';
@@ -42,13 +42,13 @@ const isCoder = role === 'coder';
 
 useFactoryIdentity(podName);
 const registry = createRegistry();
-if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(',')));
 // Lesson distillation runs on the orchestrator's own model: always configured, unlike the optional advisor.
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report, undefined, undefined, undefined, models, model));
 const designerUrl = process.env.DESIGNER_URL;
 // The lookup runs only inside a tool call, after `harness` below is opened.
 const conversationOf = (id: ConversationId, context: Parameters<typeof harness.conversation>[1]) => harness.conversation(id, context);
 const designer = designerUrl ? { url: designerUrl, conversationOf } : undefined;
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(','), conversationOf));
 if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL'), designer, conversationOf));
 registry.install(telemetryExtension());
 const advisorModel = process.env.ADVISOR_MODEL;
@@ -96,6 +96,10 @@ process.on('SIGTERM', () => void shutdown());
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (request.method === 'GET' && request.url === '/usage' && callerOf(request)) {
     response.writeHead(HTTP_OK, { 'Content-Type': 'application/json' }).end(JSON.stringify(await harness.usage(context)));
+    return;
+  }
+  if (isCoder && request.method === 'GET' && request.url === FACTS_PATH && callerOf(request)) {
+    response.writeHead(HTTP_OK, { 'Content-Type': 'text/plain' }).end(await workingCopyFacts(podName));
     return;
   }
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/brief') return publishBrief(request, response);

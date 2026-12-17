@@ -107,9 +107,14 @@ async function skeletonEdits(git: Git, source: string, base: string): Promise<st
   return changed.filter((path) => shared.has(path)).map((path) => `${path} is a shared skeleton file; never edit it, build on it instead`);
 }
 
+// The added dependencies whose name the brief does not mention.
+function unnamedDependencies(added: string[], brief: string): string[] {
+  return added.filter((name) => !new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(brief));
+}
+
 // The refusal text for the branch's pending state against its merge base with `source`, else the extensions' notes for the coder.
-// Stages everything, as the commit will.
-export async function pushRefusal(git: Git, source: string): Promise<{ refusal?: string; notes: string[] }> {
+// Stages everything, as the commit will. With a `brief`, a dependency the branch adds must be named in it.
+export async function pushRefusal(git: Git, source: string, brief?: string): Promise<{ refusal?: string; notes: string[] }> {
   await git(['add', '--all']);
   const base = await git(['merge-base', 'HEAD', `origin/${source}`]);
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
@@ -119,6 +124,10 @@ export async function pushRefusal(git: Git, source: string): Promise<{ refusal?:
   problems.push(...gateProblems(await filesOf(base), await filesOf('')));
   const stack = await pushCheck({ show, base, integration: `origin/${source}` });
   problems.push(...stack.problems);
+  if (brief !== undefined) {
+    const unnamed = unnamedDependencies(stack.added ?? [], brief);
+    problems.push(...unnamed.map((name) => `the branch adds the dependency ${name}, which the brief does not name; drop it, or use only the dependencies the brief names`));
+  }
   if (problems.length === 0) return { notes: stack.notes };
   return { refusal: `Nothing was committed or pushed: the change fails the push checks.\n${problems.map((problem) => `- ${problem}`).join('\n')}`, notes: [] };
 }

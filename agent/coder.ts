@@ -13,7 +13,9 @@ import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
 import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { A2A_CONNECTION, agentOf, DATA_DIR, TLS_DIR } from './service.ts';
+import { firstUserText } from './conversation.ts';
 import { grepChecked } from './grep.ts';
+import type { ConversationAccess } from './planner.ts';
 import { tracked } from './telemetry.ts';
 import { commitMessageProblem, pushRefusal } from './push-gate.ts';
 
@@ -30,12 +32,23 @@ export const QUESTION_LIMIT_TEXT = 'at most three questions per feature; build f
 const QUESTIONS_PER_FEATURE = 3;
 
 const PEER_ANSWER_MAX_LINES = 15;
+const FACTS_PREFIX = 'Facts:';
+export const FACTS_PATH = '/facts';
+const FACTS_TIMEOUT_MS = 30_000;
 
 // Keeps the first `max` lines of a peer's answer, noting the cut when lines were dropped.
 export function capAnswer(text: string, max = PEER_ANSWER_MAX_LINES): string {
   const lines = text.split('\n');
   if (lines.length <= max) return text;
   return [...lines.slice(0, max), `[answer cut at ${max} lines]`].join('\n');
+}
+
+// The capped answer ending with the peer's Facts line; a Facts line the answer wrote itself is replaced.
+export function answerWithFacts(answer: string, facts: string): string {
+  const lines = capAnswer(answer).trimEnd().split('\n');
+  if (lines.at(-1)?.startsWith(FACTS_PREFIX)) lines.pop();
+  const body = lines.join('\n').trimEnd();
+  return body ? `${body}\n${facts}` : facts;
 }
 
 // Counts one question for (conversation, feature); false once the limit is reached.
@@ -76,8 +89,13 @@ function mergeReport(conflicted: string | undefined): string {
     : `Conflicts in:\n${conflicted}\nResolve the markers in each file, then git_commit.`;
 }
 
-export function coderExtension(podName: string, repoUrl: string, coderUrls: string[]) {
+// `conversationOf` finds the conversation of a tool call, whose first user message is the brief the push is checked against.
+export function coderExtension(podName: string, repoUrl: string, coderUrls: string[], conversationOf?: ConversationAccess) {
   const questions = new Map<string, number>();
+  const briefOf = async (conversationId: Parameters<ConversationAccess>[0], context: unknown) => {
+    const conversation = await conversationOf?.(conversationId, context);
+    return conversation && firstUserText(conversation, context);
+  };
   const git = (cwd: string, args: string[]) => runGit(podName, cwd, args);
   const checkout = defineTool({
     name: 'git_checkout',
@@ -133,7 +151,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     parameters: obj({ message: opt(str({ description: '<type>: <what and why>; commits pending changes before the push' })) }),
     replay: 'safe',
     executionMode: 'sequential',
-    execute: async ({ message }) => pushBranch((args) => git(WORK_DIR, args), message),
+    execute: async ({ message }, api, context) => pushBranch((args) => git(WORK_DIR, args), message, await briefOf(api.conversationId, context)),
   });
   const merge = defineTool({
     name: 'git_merge',
@@ -179,7 +197,8 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
         const peerUrl = coderUrls[Number(peer.slice(peer.lastIndexOf('-') + 1))];
         if (!peerUrl) throw new Error(`${peer} is not a coder of this factory`);
         const answer = await askAgent(peerUrl, newMessageId(), `Feature: ${feature}\n\n${question}`, feature);
-        return `${peer}, on agents/${peer}/${feature}, answers:\n${capAnswer(answer)}`;
+        const facts = await peerFacts(peerUrl).catch((error: unknown) => `${FACTS_PREFIX} unavailable (${error}); ask again before you git_merge.`);
+        return `${peer}, on agents/${peer}/${feature}, answers:\n${answerWithFacts(answer, facts)}`;
       });
     },
   });
@@ -237,7 +256,18 @@ export async function pushFacts(git: (args: string[]) => Promise<string>): Promi
   const merging = await git(['rev-parse', '--quiet', '--verify', 'MERGE_HEAD']).then(() => true, () => false);
   const settled = unpushed === 0 && uncommitted === 0 && !merging;
   const verdict = settled ? `everything is pushed: git_merge ${branch}` : 'not everything is pushed: do not git_merge it yet';
-  return `Facts: branch ${branch}; ${unpushed} commit(s) not on the remote; ${uncommitted} uncommitted file(s); merge in progress: ${merging ? 'yes' : 'no'}; ${verdict}.`;
+  return `${FACTS_PREFIX} branch ${branch}; ${unpushed} commit(s) not on the remote; ${uncommitted} uncommitted file(s); merge in progress: ${merging ? 'yes' : 'no'}; ${verdict}.`;
+}
+
+// The Facts line of the coder at `peerUrl`, read from its own working copy by its /facts route.
+async function peerFacts(peerUrl: string): Promise<string> {
+  const response = await fetch(`${peerUrl}${FACTS_PATH}`, { signal: AbortSignal.timeout(FACTS_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`${peerUrl}${FACTS_PATH} replied ${response.status}`);
+  return response.text();
+}
+
+export function workingCopyFacts(podName: string): Promise<string> {
+  return pushFacts((args) => runGit(podName, WORK_DIR, args));
 }
 
 // Refusal text unless the working copy is on an agents/<pod>/<feature> branch, which git_checkout is the only way to set.
@@ -255,14 +285,14 @@ async function commitAll(git: (args: string[]) => Promise<string>, message: stri
 }
 
 // Only the final push, the one with a commit message, ends the run; a failed commit or push never does.
-export async function pushBranch(git: (args: string[]) => Promise<string>, message?: string): Promise<ToolExecutionResult> {
+export async function pushBranch(git: (args: string[]) => Promise<string>, message?: string, brief?: string): Promise<ToolExecutionResult> {
   const notReady = await notOnFeatureBranch(git);
   if (notReady) return failure(notReady);
   let notes: string[] = [];
   if (message !== undefined) {
     const checked = await attempt(async () => {
       await git(['fetch', '--prune', 'origin']);
-      const check = await pushRefusal(git, await integrationBranch(git));
+      const check = await pushRefusal(git, await integrationBranch(git), brief);
       notes = check.notes;
       return check.refusal ?? '';
     });

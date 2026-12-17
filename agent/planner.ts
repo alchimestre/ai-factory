@@ -144,7 +144,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       interface: str({ description: 'The exact routes, parameters, status codes and bodies, or function signatures: a contract' }),
       acceptance: raw({ type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 5, description: 'One specific, testable condition each, including error paths' }),
       boundaries: str({ description: 'What is out of scope and what must not change' }),
-      projectFacts: arr(str({ description: 'What earlier features build that this one relies on' })),
+      projectFacts: arr(str({ description: 'What earlier features build that this one relies on, and each third-party dependency the feature may add, by package name: a push adding a dependency the brief does not name is refused' })),
       dependsOn: arr(str({ description: 'A feature name this one needs' })),
       scope: raw({ type: 'string', enum: [...SCOPES], description: 'XS one function, S one endpoint, M one feature slice, L several components' }),
       reviews: raw({ type: 'array', items: { type: 'string', enum: [...REVIEW_NAMES] }, minItems: 1, uniqueItems: true, description: 'Review types; ui and ux only for features a person sees, safety for input, storage, authentication or calls out' }),
@@ -160,7 +160,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
       const feature = args && typeof args === 'object' && 'feature' in args && typeof args.feature === 'string' ? args.feature : '';
       const listedDependsOn = await outlinedDependsOn(api, context, feature);
       if (listedDependsOn && !sameNames(listedDependsOn, args.dependsOn)) {
-        return reply(`dependsOn must match the outline: ${feature} depends on ${listedDependsOn.join(', ') || 'none'}`, true);
+        return reply(`dependsOn must match the outline: ${feature} depends on ${listedDependsOn.join(', ') || 'none'}, not ${args.dependsOn.join(', ') || 'none'}`, true);
       }
       const planId = await planIdFor(api, context);
       if (planId !== undefined) return publishSection(planId, feature, rendered.brief);

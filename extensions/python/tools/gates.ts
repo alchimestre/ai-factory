@@ -1,4 +1,4 @@
-import type { Gates, PushContext } from '../../../agent/gates.ts';
+import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
 
 const FACTORY_PORT = '8080';
 const ENTRY_FILE = 'app.py';
@@ -55,7 +55,7 @@ async function read(show: PushContext['show'], spec: string): Promise<Manifest |
 }
 
 // Refuses a changed version of an existing requirement and an unpinned added line; notes the packages the branch adds.
-async function push({ show, integration }: PushContext): Promise<{ problems: string[]; notes: string[] }> {
+async function push({ show, integration }: PushContext): Promise<PushCheck> {
   let mine: Manifest | undefined;
   let theirs: Manifest | undefined;
   try {
@@ -73,13 +73,16 @@ async function push({ show, integration }: PushContext): Promise<{ problems: str
     else if (!known.has(line)) problems.push(`${MANIFEST} line "${line}" is not pinned; write it as name==version`);
   }
   const added: string[] = [];
+  const names: string[] = [];
   for (const [key, requirement] of mine?.pinned ?? []) {
     const other = existing.get(key);
-    if (!other) added.push(`${requirement.name}==${requirement.version}`);
-    else if (other.version !== requirement.version) {
+    if (!other) {
+      added.push(`${requirement.name}==${requirement.version}`);
+      names.push(requirement.name);
+    } else if (other.version !== requirement.version) {
       problems.push(`the version of ${requirement.name} changed (${other.version} on integration, ${requirement.version} here); restore ${other.name}==${other.version} in ${MANIFEST}`);
     }
   }
   if (added.length) notes.push(`Added dependencies: ${added.join(', ')}`);
-  return { problems, notes };
+  return { problems, notes, added: names };
 }

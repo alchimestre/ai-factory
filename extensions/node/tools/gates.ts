@@ -1,4 +1,4 @@
-import type { Gates, PushContext } from '../../../agent/gates.ts';
+import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
 
 const FACTORY_PORT = '8080';
 const MANIFEST = 'package.json';
@@ -33,7 +33,7 @@ function skeletonFile(path: string, content: string): string | undefined {
 }
 
 // Refuses a changed or gutted test script and a changed version of an existing dependency; notes the packages the branch adds.
-async function push({ show, base, integration }: PushContext): Promise<{ problems: string[]; notes: string[] }> {
+async function push({ show, base, integration }: PushContext): Promise<PushCheck> {
   const read = async (spec: string) => {
     const text = await show(spec);
     return text === undefined ? undefined : (JSON.parse(text) as Manifest);
@@ -51,8 +51,9 @@ async function push({ show, base, integration }: PushContext): Promise<{ problem
     const list = changed.map((name) => `${name} (${theirs[name]} on integration, ${mine[name]} here)`).join(', ');
     problems.push(`the version of an existing dependency changed: ${list}; restore the integration version in package.json`);
   }
-  const added = Object.keys(mine).filter((name) => !(name in theirs)).map((name) => `${name}@${mine[name]}`);
-  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [] };
+  const names = Object.keys(mine).filter((name) => !(name in theirs));
+  const added = names.map((name) => `${name}@${mine[name]}`);
+  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added: names };
 }
 
 function dependenciesOf(manifest: Manifest | undefined): Record<string, string> {
