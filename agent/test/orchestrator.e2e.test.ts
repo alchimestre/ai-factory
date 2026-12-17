@@ -88,7 +88,7 @@ function journeyFactory(answer: () => unknown, status = 'ready') {
 }
 
 test('a journey is judged on a fresh sandbox of the integration tip and reported', async () => {
-  const { factory, events, calls, destroyed } = journeyFactory(() => ({ verdict: 'fail', passed: 1, failed: ['cart empties'], unsure: [] }));
+  const { factory, events, calls, destroyed } = journeyFactory(() => ({ verdict: 'fail', passed: 1, failed: [{ behaviour: 'cart empties', observed: { status: 200, body: '' } }], unsure: [] }));
   const line = await factory.judgeJourney('run', 'signup', 0);
   assert.equal(line, '- signup: fail; failing: cart empties');
   assert.deepEqual(calls, [{ path: '/verdicts', body: { journey: 'signup', address: 'sb:8080' } }]);

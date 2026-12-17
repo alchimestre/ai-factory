@@ -384,12 +384,20 @@ test('a second classifier error stops as the first would have, after one rebuild
 });
 
 test('a failing verdict and a non-classifier error are not rebuilt', async () => {
-  const failing = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: ['x'], unsure: [] })]);
-  assert.match(((await failing.check()) as { feedback: string }).feedback, /- x/);
+  const failing = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: [{ behaviour: 'x', observed: { status: null, body: '' } }], unsure: [] })]);
+  assert.match(((await failing.check()) as { feedback: string }).feedback, /- x\n  No response came/);
   assert.deepEqual(failing.built, [NEW_SHA]);
   const down = rebuildingFactory([() => { throw new Error('judge down'); }]);
   await assert.rejects(down.check(), /judge down/);
   assert.deepEqual(down.built, [NEW_SHA]);
+});
+
+test('failed feedback shows the status and a fenced body, cut to 600 characters', async () => {
+  const failing = rebuildingFactory([() => ({ verdict: 'fail', passed: 0, failed: [{ behaviour: 'x', observed: { status: 500, body: `boom${'z'.repeat(2000)}` } }], unsure: [] })]);
+  const { feedback } = (await failing.check()) as { feedback: string };
+  assert.match(feedback, /The acceptance check found these behaviours missing or wrong:\n- x\n  The app answered 500\n  ```\nboomz+\n  ```$/);
+  assert.equal(feedback.match(/z/g)?.length, 596);
+  assert.doesNotMatch(feedback, /No response came/);
 });
 
 test('an error that merely mentions the classifier is not rebuilt, whether thrown or in a verdict', async () => {

@@ -50,7 +50,7 @@ export type Peers = {
 export type Delivered = { feature: string; branch: string; sha: string };
 type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { status: 'conflict'; files: string[] } | { status: 'already integrated'; integration: string } | { status: undefined; error: string };
 type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; error?: string; expiresAt: number };
-type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: string[]; unsure: string[]; answered?: number; error?: string; kind?: string };
+type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: { behaviour: string; observed: { status: number | null; body: string } }[]; unsure: string[]; answered?: number; error?: string; kind?: string };
 type Report = (event: string, fields: object) => void;
 type Checked = { passed: string; evidence?: object } | { outcome: string } | { feedback: string } | { undecided: string[]; passedCount: number };
 // What the person is asked when the judge is unsure.
@@ -453,7 +453,7 @@ export class Factory {
         return evidence ? { passed, evidence } : { passed };
       }
       if (verdict.verdict === 'unsure') return { outcome: stopText({ feature, commit, scenarios: verdict.unsure }) };
-      return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map((behaviour) => `- ${behaviour}`).join('\n')}` };
+      return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map(failedLines).join('\n')}` };
     }, { built, base });
   }
 
@@ -694,7 +694,7 @@ export class Factory {
         this.report('journey judged', { ...verdict, run, journey, sha: head });
         if (verdict.error) return `- ${journey}: ${verdict.error}`;
         if (verdict.verdict === 'pass') return `- ${journey}: pass, ${verdict.passed} passed`;
-        return `- ${journey}: ${verdict.verdict}; failing: ${[...verdict.failed, ...verdict.unsure].join('; ')}`;
+        return `- ${journey}: ${verdict.verdict}; failing: ${[...verdict.failed.map(({ behaviour }) => behaviour), ...verdict.unsure].join('; ')}`;
       }, { built: () => `- ${journey}: the app serves nothing, so the judge checked nothing` });
       return typeof line === 'string' ? line : `- ${journey}: fails the build: ${line.feedback}`;
     } catch (error) {
@@ -706,7 +706,7 @@ export class Factory {
     const result = await this.withSandbox<{ line?: string; stop?: string }>(head, tag, INTEGRATION, async (sandbox) => {
       const verdict = await this.askJudge(feature, sandbox.address);
       this.report('judged', { feature, sha: head, ...verdict });
-      return { line: `- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.join('; ')}` : ''}`}` };
+      return { line: `- ${feature}: ${verdict.error ? `judge error: ${verdict.error}` : `${verdict.verdict}, ${verdict.passed} passed${verdict.failed.length ? `; failing: ${verdict.failed.map(({ behaviour }) => behaviour).join('; ')}` : ''}`}` };
     }, { built: () => ({ stop: `Integration at ${head} builds and passes its tests; the app serves nothing, so the judge checked nothing.` }) });
     return 'feedback' in result ? { stop: `Integration at ${head} fails its build: ${result.feedback}` } : result;
   }
@@ -834,6 +834,11 @@ function oneIntegrationAtATime<T>(integrate: () => Promise<T>): Promise<T> {
 }
 
 // A fetch that fails is the factory's fault (token, network), so it is thrown instead of sent to the coder as feedback.
+function failedLines({ behaviour, observed }: Verdict['failed'][number]): string {
+  if (observed.status === null) return `- ${behaviour}\n  No response came`;
+  return `- ${behaviour}\n  The app answered ${observed.status}\n  \`\`\`\n${observed.body.slice(0, 600)}\n  \`\`\``;
+}
+
 export function buildFeedback(sandbox: Sandbox): string {
   const failedPhase = Object.entries(sandbox.phases).find(([, state]) => state === 'failed')?.[0] ?? 'unknown';
   if (failedPhase === 'fetch') throw new Error(`sandbox ${sandbox.id} could not fetch the commit: ${sandbox.failureLog ?? sandbox.error ?? 'no log'}`);

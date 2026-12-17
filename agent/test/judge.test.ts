@@ -8,11 +8,39 @@ const HTTP_FOUND = 302;
 
 test('a failed behaviour fails the verdict even when another is unsure', () => {
   const verdict = summarise([
-    { behaviour: 'greets by name', outcome: 'pass' },
-    { behaviour: 'greets a stranger', outcome: 'unsure' },
-    { behaviour: 'rejects a long name', outcome: 'fail' },
+    { behaviour: 'greets by name', outcome: 'pass', observed: { status: 200, body: 'Hello' } },
+    { behaviour: 'greets a stranger', outcome: 'unsure', observed: { status: 200, body: 'Hi' } },
+    { behaviour: 'rejects a long name', outcome: 'fail', observed: { status: 500, body: 'boom' } },
   ]);
-  assert.deepEqual(verdict, { verdict: 'fail', passed: 1, failed: ['rejects a long name'], unsure: ['greets a stranger'] });
+  assert.deepEqual(verdict, { verdict: 'fail', passed: 1, failed: [{ behaviour: 'rejects a long name', observed: { status: 500, body: 'boom' } }], unsure: ['greets a stranger'] });
+});
+
+test('a failed verdict entry holds the first 600 characters of the answer and nothing of the scenario', async () => {
+  const server = createServer((_, response) => { response.statusCode = 500; response.end('y'.repeat(2000)); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const scenario = { behaviour: 'secret behaviour', request: { method: 'POST', path: '/secret-path-xyz', body: 'secret-body-xyz' }, expect: 'secret-expect-xyz' };
+  const stub: typeof decideOutcome = async () => ({ outcome: 'fail' });
+  try {
+    const verdict = await judgeScenarios('f', [scenario], address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub);
+    assert.equal(verdict.failed.length, 1);
+    assert.equal(verdict.failed[0].observed.status, 500);
+    assert.equal(verdict.failed[0].observed.body.length, 600);
+    assert.deepEqual(Object.keys(verdict.failed[0]), ['behaviour', 'observed']);
+    assert.doesNotMatch(JSON.stringify(verdict), /secret-(path|body|expect)-xyz|POST/);
+  } finally {
+    server.close();
+  }
+});
+
+test('a request that gets no response is a failed entry with status null and an empty body', async () => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  server.close();
+  const stub: typeof decideOutcome = async () => ({ outcome: 'fail' });
+  const verdict = await judgeScenarios('f', [{ behaviour: 'b', request: { path: '/' }, expect: 'e' }], address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub);
+  assert.deepEqual(verdict.failed, [{ behaviour: 'b', observed: { status: null, body: '' } }]);
 });
 
 test('only a confident answer passes or fails a scenario', () => {

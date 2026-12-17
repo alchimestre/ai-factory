@@ -204,9 +204,9 @@ export function errorReply(error: unknown): { error: string; kind?: 'classifier'
 }
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
-// A scenario that does not pass logs what the app answered; the verdict reaching coders carries none of it, as they must not see the hidden scenarios.
+// A scenario that does not pass logs what the app answered; the verdict reaching coders carries the app's own answer (status and body start) but nothing of the hidden scenario.
 export async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier, emit: typeof log = log, judge: typeof decideOutcome = decideOutcome) {
-  const results: { behaviour: string; outcome: Outcome }[] = [];
+  const results: Result[] = [];
   const cookies: Cookies = new Map();
   let answered = 0;
   for (const scenario of scenarios) {
@@ -219,7 +219,8 @@ export async function judgeScenarios(feature: string, scenarios: Scenario[], add
       const answer = 'status' in observed ? { status: observed.status, body: observed.body.slice(0, MAX_LOGGED_BODY_LENGTH) } : { status: null, body: '' };
       emit('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome, ...answer, ...(probability === undefined ? {} : { probability }) });
     }
-    results.push({ behaviour: scenario.behaviour, outcome });
+    const seen = 'status' in observed ? { status: observed.status, body: observed.body.slice(0, 600) } : { status: null, body: '' };
+    results.push({ behaviour: scenario.behaviour, outcome, observed: seen });
   }
   // `answered` counts the requests the app replied to at all, whatever the status; the orchestrator inspects only an app that served.
   return { ...summarise(results), answered };
@@ -245,9 +246,11 @@ function connects(host: string, port: number): Promise<boolean> {
   });
 }
 
-export function summarise(results: { behaviour: string; outcome: Outcome }[]) {
+export type Result = { behaviour: string; outcome: Outcome; observed: { status: number | null; body: string } };
+
+export function summarise(results: Result[]) {
   const named = (outcome: Outcome) => results.filter((result) => result.outcome === outcome).map((result) => result.behaviour);
-  const failed = named('fail');
+  const failed = results.filter((result) => result.outcome === 'fail').map((result) => ({ behaviour: result.behaviour, observed: { status: result.observed.status, body: result.observed.body } }));
   const unsure = named('unsure');
   const verdict: Outcome = failed.length ? 'fail' : unsure.length ? 'unsure' : 'pass';
   return { verdict, passed: named('pass').length, failed, unsure };
