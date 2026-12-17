@@ -29,8 +29,14 @@ export type PlanDeps = {
   designRequested(): boolean;
   // How long a finished reply waits for that design system; DESIGNER_TIMEOUT_MS by default.
   designWaitMs?: number;
+  // The given features the judge has no acceptance scenarios for. Called once, when the feature list is final and before any feature starts.
+  // When some but not all features are listed, those listed are refused. A rejection refuses nothing.
+  scenariosMissing?: (features: string[]) => Promise<string[]>;
   // Called once per planned feature when its outcome is final: delivered and integrated, failed, blocked or never started.
   settled?: (feature: string, result: FeatureResult) => void;
+  // Called once per wave (`Depends on` depth, 1 for features with no dependency), in wave order, once every feature of the wave has settled
+  // and the feature list is final. `integrated`: every feature delivered and integrated so far; `last`: the highest wave. Returns the wave's end-to-end text.
+  waveSettled?: (wave: number, features: string[], integrated: string[], last: boolean) => Promise<string>;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
 type Slot = { promise: Promise<Verdict>; settle: (verdict: Verdict) => void };
@@ -55,6 +61,60 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   const briefRequests: Promise<void>[] = [];
   const outlineDeps = new Map<string, string[]>();
   const outlineNames: string[] = [];
+  // Features whose outcome is final, the wave reports so far and whether the feature list is final.
+  const settledNames = new Set<string>();
+  const waveTexts: Promise<string>[] = [];
+  let listFinal = false;
+
+  // Reports every next wave whose features have all settled; features in a cycle, or depending on one, belong to no wave.
+  const reportWaves = () => {
+    if (!io.waveSettled || !listFinal) return;
+    const names = [...new Set([...outlineNames, ...started])];
+    const depths = new Map<string, number>();
+    const visiting = new Set<string>();
+    const depth = (name: string): number => {
+      const known = depths.get(name);
+      if (known !== undefined) return known;
+      if (visiting.has(name)) return 0;
+      visiting.add(name);
+      let deepest = 0;
+      for (const need of outlineDeps.get(name) ?? dependencies.get(name) ?? []) {
+        if (!names.includes(need)) continue;
+        const d = depth(need);
+        if (d === 0) {
+          deepest = -1;
+          break;
+        }
+        if (deepest >= 0) deepest = Math.max(deepest, d);
+      }
+      visiting.delete(name);
+      const result = deepest < 0 ? 0 : deepest + 1;
+      depths.set(name, result);
+      return result;
+    };
+    const waves = new Map<number, string[]>();
+    for (const name of names) {
+      const d = depth(name);
+      if (d > 0) waves.set(d, [...(waves.get(d) ?? []), name]);
+    }
+    const highest = Math.max(0, ...waves.keys());
+    while (waveTexts.length < highest) {
+      const wave = waveTexts.length + 1;
+      const members = waves.get(wave) ?? [];
+      if (!members.every((name) => settledNames.has(name))) return;
+      const integrated = names.filter((name) => results.get(name)?.delivered && results.get(name)?.integrated);
+      let call: Promise<string>;
+      try {
+        call = Promise.resolve(io.waveSettled(wave, members, integrated, wave === highest));
+      } catch (error) {
+        call = Promise.reject(error);
+      }
+      waveTexts.push(call.then((value) => (typeof value === 'string' ? value : ''), (error) => {
+        console.error(`waveSettled failed for wave ${wave}: ${error}`);
+        return '';
+      }));
+    }
+  };
 
   const slot = (name: string): Slot => {
     let found = slots.get(name);
@@ -65,7 +125,9 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
         resolve(verdict);
         if (!open || verdict === 'absent') return;
         open = false;
+        settledNames.add(name);
         io.settled?.(name, results.get(name) ?? notStarted(blocked.get(name)));
+        reportWaves();
       };
       slots.set(name, (found = { promise, settle }));
     }
@@ -111,8 +173,33 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   let designArrived = () => {};
   const designPublished = new Promise<void>((resolve) => (designArrived = resolve));
 
+  // No feature starts before the scenario check has answered, when there is one.
+  let open = !io.scenariosMissing;
+  let gate: Promise<void> | undefined;
+  const check = async (features: string[]): Promise<void> => {
+    try {
+      if (io.scenariosMissing && features.length) {
+        const missing = (await io.scenariosMissing(features)).filter((name) => features.includes(name));
+        if (missing.length < features.length) {
+          for (const name of new Set(missing)) {
+            if (started.has(name)) continue;
+            started.add(name);
+            dependencies.set(name, []);
+            results.set(name, { text: `Not started: the judge has no acceptance scenarios for ${name}.`, isError: false, delivered: false, integrated: false });
+            slot(name).settle('bad');
+          }
+        }
+      }
+    } catch {
+      // The check is advisory: every feature starts as it would without it.
+    }
+    open = true;
+    launch();
+  };
+
   // Starts every feature whose brief is complete and not yet started.
-  const launch = () => {
+  function launch() {
+    if (!open) return;
     const plan = assemble();
     const briefs = parsePlan(plan);
     const design = planDesign(plan);
@@ -131,7 +218,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
         runs.push(run(feature, stored.brief, needs));
       }
     }
-  };
+  }
 
   // Once no more features can arrive: a dependency never planned, or one in a cycle, can never be delivered.
   const settleRest = () => {
@@ -170,6 +257,8 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
       outlineNames.push(name);
       outlineDeps.set(name, dependsOn);
     }
+    listFinal = true;
+    gate ??= check(outlineNames);
     for (const { name } of features) briefRequests.push(requestBrief(name, outline));
   };
 
@@ -193,10 +282,17 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   });
   try {
     text = await io.reply;
+    gate ??= check([...parsePlan(assemble()).keys()]);
     launch();
   } catch (error) {
+    // A reply that failed has no final feature list to check: what was published starts as it would without the check.
+    if (!open && !gate) {
+      open = true;
+      launch();
+    }
     unsubscribe?.();
     unsubscribeSkeleton?.();
+    await gate;
     await Promise.all(briefRequests);
     settleRest();
     if (started.size) await io.store(assemble(), skeleton);
@@ -213,12 +309,16 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   }
   unsubscribe?.();
   unsubscribeSkeleton?.();
+  await gate;
   ended = true;
+  listFinal = true;
   launch();
   settleRest();
+  reportWaves();
   const plan = assemble();
   await io.store(plan, skeleton);
   await Promise.all(runs);
+  const endToEnd = (await Promise.all(waveTexts)).filter((value) => value.trim() !== '');
 
   const order = [...new Set([...outlineNames, ...parsePlan(plan).keys()])];
   const outcomes = order.map((feature) => {
@@ -251,6 +351,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     `Outcomes:\n${outcomes.join('\n\n') || 'The plan names no feature.'}`,
     `Delivered (branch and commit):\n${delivered.join('\n') || 'none'}`,
     `Blocked:\n${blockedLines.join('\n') || 'none'}`,
+    `End-to-end:\n${endToEnd.join('\n\n') || 'none'}`,
     `Final integration:\n${finalIntegration}`,
     `Assumptions:\n${planSection(plan, 'assumptions') ?? 'none'}`,
     `Too large:\n${planSection(plan, 'too large') ?? 'none'}`,

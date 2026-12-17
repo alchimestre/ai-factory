@@ -73,6 +73,7 @@
   <path d="M770,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>
 
   <path d="M300,144 L300,430" class="line" marker-end="url(#a)"/>
+  <text x="308" y="410" class="edge">POST /scenarios</text>
   <path d="M100,380 L700,380" class="line"/>
   <text x="310" y="372" class="edge">deliver: build, judge, review, merge</text>
   <path d="M100,380 L100,430" class="line" marker-end="url(#a)"/>

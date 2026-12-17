@@ -25,12 +25,24 @@ for rep in $(seq "$reps"); do
   run=$(date +%s | tail -c 7)
   for set_dir in "$spec_dir"/scenarios/*/; do
     set_name=$(basename "$set_dir")
+    [ "$set_name" = e2e ] && continue
     "$(dirname "$0")/push-scenarios.sh" "$set_name-$run" "$set_dir"*.json
+  done
+  # Journeys: e2e/<journey>/features.txt and *.json go to e2e/<journey>/, with the feature names suffixed as above.
+  for journey_dir in "$spec_dir"/scenarios/e2e/*/; do
+    [ -d "$journey_dir" ] || continue
+    journey=$(basename "$journey_dir")
+    [[ "$journey" =~ ^[a-z0-9][a-z0-9-]*$ ]] || continue
+    [ -f "$journey_dir/features.txt" ] || continue
+    suffixed=$(mktemp -d)
+    bash "$(dirname "$0")/suffix-features.sh" "-$run" < "$journey_dir/features.txt" > "$suffixed/features.txt"
+    "$(dirname "$0")/push-scenarios.sh" "e2e/$journey" "$suffixed/features.txt" "$journey_dir"*.json
+    rm -rf "$suffixed"
   done
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   run_result=$(sed "s/{{RUN}}/$run/g" "$spec_dir/spec.md" | kubectl -n "$ns" exec -i operator-0 -- node bench/orchestrator.ts)
   events=$(kubectl -n "$ns" logs orchestrator-0 --since-time="$since" | grep -F -- "-$run" | jq -sc '[.[] | select(.event == "delivered" or .event == "delivery failed")]')
-  feature_count=$(find -L "$spec_dir/scenarios" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+  feature_count=$(find -L "$spec_dir/scenarios" -mindepth 1 -maxdepth 1 -type d ! -name e2e | wc -l | tr -d ' ')
   jq -nc --arg label "$label" --arg coder "$coder_model" --arg planner "$planner_model" --argjson rep "$rep" --arg run "$run" --argjson features "$feature_count" \
     --argjson result "$run_result" --argjson events "$events" \
     '{label: $label, coder: $coder, planner: $planner, rep: $rep, run: $run, features: $features,

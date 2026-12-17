@@ -15,6 +15,7 @@ import { LOCAL_PORTS_ENV } from '../agent/service.ts';
 import { destroyFactory, type Exit, removeContainers } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
 import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { copyJourneys, JOURNEY_DIR } from './journeys.ts';
 import { localLauncherEnvironment } from './launcher-env.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
 import { clearConversationStores, resetAgentState } from './reset.ts';
@@ -363,7 +364,8 @@ function pushScenarios(scenariosDir: string, suffix: string): void {
   const work = mkdtempSync(join(tmpdir(), 'factory-scenarios-'));
   try {
     git(REPO_ROOT, ['clone', '--quiet', join(home, 'scenarios.git'), work]);
-    for (const set of readdirSync(scenariosDir)) {
+    copyJourneys(scenariosDir, work, suffix);
+    for (const set of readdirSync(scenariosDir).filter((name) => name !== JOURNEY_DIR)) {
       const target = join(work, `${set}${suffix}`);
       mkdirSync(target, { recursive: true });
       for (const file of readdirSync(join(scenariosDir, set)).filter((name) => name.endsWith('.json'))) cpSync(join(scenariosDir, set, file), join(target, file));

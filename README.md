@@ -51,10 +51,26 @@ Models are set per factory; the column shows `factories/example.yaml`.
 | Advisor | One fresh-context call that doubts a failed delivery; only the orchestrator consults it. Optional: omit `roles.advisor` | DeepSeek v4.1 Flash, low | `agent/advisor.ts` |
 | Designer | One fresh-context call that writes a markdown design system (tokens, layout, component states, feedback, WCAG 2.2 AA) for a specification; only the planner may call it (`POST /designs`). Optional: omit `roles.designer` | Claude Sonnet, medium | `agent/designer.ts` |
 | Reviewer | Reads a feature's diff against its brief after the judge passes it, per review type (`code`, `ux`, `ui`, `safety`; each with its own prompt), with the types grouped into calls (code and safety together, ui and ux together), all on the reviewer's model; findings are advisory by default and never sent back to the coder, and with `review.merge: judge` they are sent back to the coder | Claude Sonnet, medium | `agent/reviewer.ts` |
-| Judge | Runs a feature's acceptance scenarios against its sandbox | Jev | `agent/judge.ts` |
+| Judge | Runs a feature's acceptance scenarios against its sandbox, and lists and judges end-to-end journeys; see [Journeys](#journeys) | Jev | `agent/judge.ts` |
 | Integrator | Merges delivered branches and promotes green candidates onto `integration` | none | `agent/integrator.ts` |
 | Launcher | Builds and starts a SHA in the factory's sandbox namespace | none | `launcher/launcher.ts` |
 | Local launcher | Builds and starts a SHA in a Docker container on 127.0.0.1 | none | `launcher/docker.ts` |
+
+### Journeys
+
+A journey is an end-to-end scenario set written by the specification's author. In the scenarios repository it lives at `e2e/<journey>/`: a `features.txt` whose first line is `Features: a, b`, and `*.json` steps in the scenario format, run in file-name order and sharing cookies as a feature's scenarios do. A project keeps them in `scenarios/e2e/<journey>/`; `deploy/local.ts run` and `bench/orchestrator.sh` push only `features.txt` and `*.json`, with the feature names suffixed as feature scenario sets are, and `e2e` is not counted as a feature. A journey name matches `[a-z0-9][a-z0-9-]{0,62}`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /journeys` | `{"features": string[]}` | `200 {"journeys": [{"name", "features"}], "refused": [{"name", "unknown": string[], "reason"?}]}`. A journey naming a feature outside the list is refused with those names in `unknown`; one whose `features.txt` is missing or lacks a first line `Features: ...` is refused with `unknown: []` and a `reason`. Refused journeys are never run. A body whose `features` is not a string array answers `400` |
+| `POST /verdicts` | `{"journey", "address"}` in place of `{"feature", "address"}` | The same verdict as for a feature; an unknown journey answers `422` |
+
+| Judge route | Body | Answer |
+| --- | --- | --- |
+| `POST /verdicts` | `{feature, address}` | the verdict of the feature's scenarios |
+| `POST /scenarios` | `{features: string[]}` | 200 `{missing: string[]}`: the features with no scenario file, in input order; 400 `{error}` for a malformed body |
+
+Before any feature starts, the orchestrator calls `POST /scenarios` once with every feature of the plan (`scenario check failed` is reported when that fails, and every feature then starts). When at least one feature has scenarios, the features without are not started: `Not started: the judge has no acceptance scenarios for <feature>.` When none has, nothing is refused.
 
 The judge's verdicts are `pass`, `fail` and `unsure`. On `unsure`, the orchestrator opens a question and waits for a person to answer it over HTTP, on the same server. Auth differs per route: `/plan/brief` accepts only planner callers, and `/questions` accepts only operator callers.
 

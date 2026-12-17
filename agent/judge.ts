@@ -8,7 +8,7 @@ import { obj, oneOf } from '@earendil-works/pi-schema';
 import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { recordLlm, tracked, usageOf } from './telemetry.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, agentOf, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
+import { BadRequest, HTTP_BAD_REQUEST, HTTP_INTERNAL_ERROR, HTTP_NOT_FOUND, HTTP_OK, agentOf, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
 const SCENARIO_DIR = `${DATA_DIR}/scenarios`;
@@ -20,6 +20,8 @@ const CLASSIFIER_TEXT_BYTES = 8_192;
 const CLASSIFIER_FRAMING_BYTES = 512;
 const DEFAULT_CONFIDENCE_FLOOR = 0.7;
 const HTTP_UNPROCESSABLE = 422;
+const JOURNEY_DIR = 'e2e';
+const MAX_JOURNEY_FEATURES = 1_000;
 export const MAX_LOGGED_BODY_LENGTH = 500;
 
 type Scenario = {
@@ -69,21 +71,121 @@ function main(): void {
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, caller: string, scenariosUrl: string, classifier: Classifier) {
-  if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts only' });
-  const { feature, address } = await readJson<{ feature: string; address: string }>(request);
-  if (!feature || !FEATURE_PATTERN.test(feature)) return reply(response, HTTP_BAD_REQUEST, { error: `feature must match ${FEATURE_PATTERN.source}` });
+  if (request.method === 'POST' && request.url === '/journeys') return handleJourneys(request, response, scenariosUrl);
+  if (request.method === 'POST' && request.url === '/scenarios') {
+    const body: unknown = await readJson<object>(request).catch(() => undefined);
+    const features = scenarioRequest(body);
+    if (typeof features === 'string') return reply(response, HTTP_BAD_REQUEST, { error: features });
+    try {
+      return reply(response, HTTP_OK, { missing: await missingScenarioFeatures(scenariosUrl, features) });
+    } catch (error) {
+      log('scenario listing failed', { error: String(error) });
+      return reply(response, HTTP_UNPROCESSABLE, errorReply(error));
+    }
+  }
+  if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts, POST /scenarios and POST /journeys only' });
+  const body = await readBody400<{ feature: string; journey: string; address: string }>(request, response);
+  if (!body) return;
+  const { feature, journey, address } = body;
+  if (journey !== undefined && feature !== undefined) return reply(response, HTTP_BAD_REQUEST, { error: 'give feature or journey, not both' });
+  const kind = journey === undefined ? 'feature' : 'journey';
+  const name = journey ?? feature;
+  if (typeof name !== 'string' || !FEATURE_PATTERN.test(name)) return reply(response, HTTP_BAD_REQUEST, { error: `${kind} must match ${FEATURE_PATTERN.source}` });
   if (!address || !sandboxAddress().test(address)) return reply(response, HTTP_BAD_REQUEST, { error: 'address must be a sandbox address' });
+  const label = kind === 'feature' ? name : `${JOURNEY_DIR}/${name}`;
   try {
-    const scenarios = await loadScenarios(scenariosUrl, feature);
-    if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for feature ${feature}` });
+    const scenarios = await loadScenarios(scenariosUrl, label);
+    if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for ${kind} ${name}` });
     await waitReachable(address);
-    const verdict = await tracked(agentOf(`http://${address}`), feature, () => judgeScenarios(feature, scenarios, address, classifier));
-    log('verdict', { caller, feature, address, ...verdict });
+    const verdict = await tracked(agentOf(`http://${address}`), label, () => judgeScenarios(label, scenarios, address, classifier));
+    log('verdict', { caller, feature: label, address, ...verdict });
     reply(response, HTTP_OK, verdict);
   } catch (error) {
-    log('judging failed', { feature, error: String(error) });
+    log('judging failed', { feature: label, error: String(error) });
     reply(response, HTTP_UNPROCESSABLE, errorReply(error));
   }
+}
+
+async function handleJourneys(request: IncomingMessage, response: ServerResponse, scenariosUrl: string) {
+  const body = await readBody400<{ features: unknown }>(request, response);
+  if (!body) return;
+  const { features } = body;
+  if (!Array.isArray(features) || features.length > MAX_JOURNEY_FEATURES || !features.every((name) => typeof name === 'string')) {
+    return reply(response, HTTP_BAD_REQUEST, { error: `features must be an array of at most ${MAX_JOURNEY_FEATURES} strings` });
+  }
+  try {
+    reply(response, HTTP_OK, await listJourneys(scenariosUrl, features));
+  } catch (error) {
+    log('listing journeys failed', { error: String(error) });
+    reply(response, HTTP_INTERNAL_ERROR, { error: String(error) });
+  }
+}
+
+// An unparseable or non-object body is answered 400 and any other read failure 500; undefined means the reply is sent.
+async function readBody400<T extends object>(request: IncomingMessage, response: ServerResponse): Promise<Partial<T> | undefined> {
+  try {
+    return await readJson<T>(request);
+  } catch (error) {
+    const malformed = error instanceof BadRequest || error instanceof SyntaxError;
+    if (!response.headersSent) reply(response, malformed ? HTTP_BAD_REQUEST : HTTP_INTERNAL_ERROR, { error: String(error instanceof Error ? error.message : error) });
+    return undefined;
+  }
+}
+
+// The first line of a journey's features.txt is `Features: a, b`; anything else is unreadable.
+export function parseJourneyFeatures(text: string): string[] | undefined {
+  const match = /^Features:(.*)$/.exec(text.split(/\r?\n/)[0]);
+  const names = match ? match[1].split(',').map((name) => name.trim()).filter((name) => name !== '') : [];
+  return names.length > 0 ? names : undefined;
+}
+
+export type JourneyListing = { journeys: { name: string; features: string[] }[]; refused: { name: string; unknown: string[]; reason?: string }[] };
+
+// A journey naming a feature outside `known` is refused, as is one whose features.txt cannot be read; neither runs.
+export async function listJourneys(repoUrl: string, known: string[], sync: (repoUrl: string) => Promise<void> = syncScenarios, root: string = SCENARIO_DIR): Promise<JourneyListing> {
+  const queued = scenarioQueue.then(() => sync(repoUrl));
+  scenarioQueue = queued.catch(() => undefined);
+  await queued;
+  const entries = await readdir(`${root}/${JOURNEY_DIR}`, { withFileTypes: true }).catch(() => []);
+  const listing: JourneyListing = { journeys: [], refused: [] };
+  const knownSet = new Set(known);
+  for (const name of entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()) {
+    if (!FEATURE_PATTERN.test(name)) {
+      listing.refused.push({ name, unknown: [], reason: `journey name must match ${FEATURE_PATTERN.source}` });
+      continue;
+    }
+    const text = await readFile(`${root}/${JOURNEY_DIR}/${name}/features.txt`, 'utf8').catch(() => undefined);
+    const features = text === undefined ? undefined : parseJourneyFeatures(text);
+    if (!features) {
+      listing.refused.push({ name, unknown: [], reason: 'features.txt is missing or has no first line of the form "Features: a, b"' });
+      continue;
+    }
+    const unknown = features.filter((feature) => !knownSet.has(feature));
+    if (unknown.length > 0) listing.refused.push({ name, unknown });
+    else listing.journeys.push({ name, features });
+  }
+  return listing;
+}
+
+export const MAX_SCENARIO_FEATURES = 200;
+
+// The features of a POST /scenarios body, or the error text when the body is malformed.
+export function scenarioRequest(body: unknown): string[] | string {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'body must be an object';
+  const { features } = body as { features?: unknown };
+  if (!isStringArray(features)) return 'features must be an array of strings';
+  if (features.length > MAX_SCENARIO_FEATURES) return `at most ${MAX_SCENARIO_FEATURES} features`;
+  return features;
+}
+
+export function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+// The features, in input order, that `has` says have no scenario file. A name that is no feature name has none.
+export async function missingFeatures(features: string[], has: (feature: string) => Promise<boolean>): Promise<string[]> {
+  const found = await Promise.all(features.map((feature) => (FEATURE_PATTERN.test(feature) ? has(feature) : false)));
+  return features.filter((_, index) => !found[index]);
 }
 
 // A classifier failure is told apart from every other judge failure by `kind`, not by its message text.
@@ -306,20 +408,45 @@ export function outcomeOf(probability: number, floor: number = CONFIDENCE_FLOOR)
 // Concurrent verdicts share one scenarios checkout; overlapping fetch and reset collide on git's index lock.
 let scenarioQueue: Promise<unknown> = Promise.resolve();
 
-function loadScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
-  const load = scenarioQueue.then(() => readScenarios(repoUrl, feature));
+function queued<T>(job: () => Promise<T>): Promise<T> {
+  const load = scenarioQueue.then(job);
   scenarioQueue = load.catch(() => undefined);
   return load;
 }
 
-async function readScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
+// `feature` is a feature name or e2e/<journey>; callers have matched every name part against FEATURE_PATTERN.
+function loadScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
+  return queued(() => readScenarios(repoUrl, feature));
+}
+
+// One checkout sync for the whole request, whatever the number of features.
+function missingScenarioFeatures(repoUrl: string, features: string[]): Promise<string[]> {
+  return queued(async () => {
+    await syncScenarios(repoUrl);
+    return missingFeatures(features, async (feature) => (await listScenarioFiles(feature)).files.length > 0);
+  });
+}
+
+async function syncScenarios(repoUrl: string): Promise<void> {
   const git = (args: string[]) => runGit(podName, SCENARIO_DIR, args);
   if (!(await isRepository(SCENARIO_DIR))) await git(['clone', '--config', 'core.symlinks=false', repoUrl, '.']);
   await git(['fetch', '--prune', 'origin']);
   await git(['reset', '--hard', 'origin/main']);
+}
+
+async function scenarioFiles(repoUrl: string, feature: string): Promise<{ featureDir: string; files: string[] }> {
+  await syncScenarios(repoUrl);
+  return listScenarioFiles(feature);
+}
+
+async function listScenarioFiles(feature: string): Promise<{ featureDir: string; files: string[] }> {
   const featureDir = `${SCENARIO_DIR}/${feature}`;
   const files = await readdir(featureDir).catch(() => [] as string[]);
-  const jsonFiles = files.filter((file) => file.endsWith('.json')).sort();
+  return { featureDir, files: files.filter((file) => file.endsWith('.json')).sort() };
+}
+
+async function readScenarios(repoUrl: string, feature: string): Promise<Scenario[]> {
+  const { featureDir, files: jsonFiles } = await scenarioFiles(repoUrl, feature);
   return Promise.all(jsonFiles.map(async (file) => parseScenario(file, await readFile(`${featureDir}/${file}`, 'utf8'))));
 }
 

@@ -68,6 +68,44 @@ type Integration = { text: string; rework: Record<string, string>; integrated?: 
 type Delivery = { delivered: boolean; rounds: number; text: string; branch?: string; sha?: string; review?: Promise<ReviewOutcome>; history?: string[] };
 const MAX_SETTLED_TEXT_CHARS = 2000;
 
+export type JourneyListing = { journeys: { name: string; features: string[] }[]; refused: { name: string; unknown: string[]; reason?: string }[] };
+// One run's end-to-end state: the journeys listed on the first wave, and the names already judged.
+export type E2eState = { listing?: Promise<{ listing: JourneyListing } | { error: string }>; judged: Set<string> };
+export type E2eDeps = { list: () => Promise<JourneyListing>; judge: (journey: string, index: number) => Promise<string> };
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+// The end-to-end text of one settled wave; never rejects. Nothing here blocks or reworks a feature.
+export async function e2eAfterWave(state: E2eState, deps: E2eDeps, wave: number, features: string[], integrated: string[], last: boolean): Promise<string> {
+  try {
+    const first = !state.listing;
+    state.listing ??= deps.list().then((listing) => ({ listing }), (error) => ({ error: messageOf(error) }));
+    const listed = await state.listing;
+    if ('error' in listed) return first ? `Wave ${wave}:\n- journeys: ${listed.error}` : '';
+    const { journeys, refused } = listed.listing;
+    const lines: string[] = [];
+    if (wave === 1) {
+      for (const entry of refused) {
+        lines.push(`- ${entry.name}: refused: names unknown feature ${entry.unknown.length ? entry.unknown.join(', ') : (entry.reason ?? 'no reason given')}`);
+      }
+    }
+    const covered = (journey: { features: string[] }) => journey.features.every((feature) => integrated.includes(feature));
+    const fresh = journeys.filter((journey) => !state.judged.has(journey.name));
+    const toJudge = fresh.filter((journey) => covered(journey) && (last || journey.features.some((feature) => features.includes(feature))));
+    for (const journey of toJudge) state.judged.add(journey.name);
+    const judged = await Promise.all(toJudge.map((journey, index) => deps.judge(journey.name, index).catch((error) => `- ${journey.name}: ${messageOf(error)}`)));
+    lines.push(...judged);
+    if (last) {
+      for (const journey of fresh) {
+        if (!covered(journey)) lines.push(`- ${journey.name}: not run: ${journey.features.find((feature) => !integrated.includes(feature))} not integrated`);
+      }
+    }
+    return lines.length ? `Wave ${wave}:\n${lines.join('\n')}` : '';
+  } catch (error) {
+    return `Wave ${wave}:\n- journeys: ${messageOf(error)}`;
+  }
+}
+
 export type FinalDeps = { factory: Pick<Factory, 'integrate'>; reviews: Map<string, Promise<ReviewOutcome>>; reviewWaitMs?: number };
 
 // Merges what is left, has the judge check every feature on the final build, and collects the reviewers' findings. Throws on a factory failure.
@@ -111,6 +149,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
     return mine;
   };
   const plans = { briefs, skeletons, designs };
+  const e2e = new Map<string, E2eState>();
   // The latest result of every feature of each run and the order the features were delivered in.
   const results = new Map<string, Map<string, FeatureResult>>();
   const deliveryOrder = new Map<string, string[]>();
@@ -163,6 +202,14 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
           checkSkeleton: (files) => new Factory(peers, `${taskId}-skeleton`, report).checkSkeleton(files),
           installSkeleton: (files) => new Factory(peers, `${taskId}-skeleton`, report).installSkeleton(files),
           designRequested: () => requestedDesigns.has(run),
+          scenariosMissing: async (features) => {
+            try {
+              return await new Factory(peers, `${taskId}-scenarios`, report).scenariosMissing(features);
+            } catch (error) {
+              report('scenario check failed', { run, error: error instanceof Error ? error.message : String(error) });
+              throw error;
+            }
+          },
           brief: (feature, outline, attempt) => {
             // A standalone write_brief call ends its turn with no accompanying model text, so the A2A task's own
             // answer is always empty: the planner publishes the rendered brief over HTTP instead, keyed by this id.
@@ -179,6 +226,16 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             reportSettled(run, feature, result);
             record(run, feature, result);
           },
+          waveSettled: async (wave, features, integrated, last) => {
+            report('wave settled', { run, wave, features, integrated });
+            let state = e2e.get(run);
+            if (!state) e2e.set(run, (state = { judged: new Set() }));
+            const factory = new Factory(peers, `${taskId}-e2e`, report);
+            return e2eAfterWave(state, {
+              list: () => factory.listJourneys([...(briefs.get(run)?.keys() ?? [])]),
+              judge: (journey, index) => factory.judgeJourney(run, journey, index),
+            }, wave, features, integrated, last);
+          },
         });
         return outcome(await redeliverFactoryFailures(run, taskId, text));
       } catch (error) {
@@ -187,6 +244,7 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
       } finally {
         requestedDesigns.delete(run);
         outlinedPlans.delete(run);
+        e2e.delete(run);
       }
     },
   });
@@ -610,6 +668,35 @@ export class Factory {
     return [`Integration at ${head}, judged:`, ...outcomes.map((outcome) => outcome.line as string)];
   }
 
+  // The journeys the judge can run for these features, and those it refuses; a failed or malformed answer throws.
+  async listJourneys(features: string[]): Promise<JourneyListing> {
+    const answer = await this.call<Partial<JourneyListing> | null>(this.peers.judgeUrl, '/journeys', { method: 'POST', body: JSON.stringify({ features }) });
+    const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every((name) => typeof name === 'string');
+    const journeys = answer?.journeys;
+    const refused = answer?.refused;
+    if (!Array.isArray(journeys) || !journeys.every((entry) => typeof entry?.name === 'string' && isNames(entry.features))) throw new Error('the judge answered no list of journeys');
+    if (!Array.isArray(refused) || !refused.every((entry) => typeof entry?.name === 'string' && isNames(entry.unknown))) throw new Error('the judge answered no list of refused journeys');
+    return { journeys, refused };
+  }
+
+  // Judges one journey on its own fresh sandbox of the integration tip and returns its report line; never throws.
+  async judgeJourney(run: string, journey: string, index: number): Promise<string> {
+    try {
+      const head = (await this.tip(INTEGRATION)) ?? (await this.tip('main'));
+      if (!head) return `- ${journey}: no integration commit to judge`;
+      const line = await this.withSandbox<string>(head, integrationTag(index, `e2e-${journey}`), journey, async (sandbox) => {
+        const verdict = await this.call<Verdict>(this.peers.judgeUrl, '/verdicts', { method: 'POST', body: JSON.stringify({ journey, address: sandbox.address }) });
+        this.report('journey judged', { run, journey, sha: head, ...verdict });
+        if (verdict.error) return `- ${journey}: ${verdict.error}`;
+        if (verdict.verdict === 'pass') return `- ${journey}: pass, ${verdict.passed} passed`;
+        return `- ${journey}: ${verdict.verdict}; failing: ${[...verdict.failed, ...verdict.unsure].join('; ')}`;
+      }, { built: () => `- ${journey}: the app serves nothing, so the judge checked nothing` });
+      return typeof line === 'string' ? line : `- ${journey}: fails the build: ${line.feedback}`;
+    } catch (error) {
+      return `- ${journey}: ${messageOf(error)}`;
+    }
+  }
+
   private async judgeOne(feature: string, head: string, tag: string): Promise<{ line?: string; stop?: string }> {
     const result = await this.withSandbox<{ line?: string; stop?: string }>(head, tag, INTEGRATION, async (sandbox) => {
       const verdict = await this.askJudge(feature, sandbox.address);
@@ -658,6 +745,13 @@ export class Factory {
         // Logging is best effort.
       }
     }
+  }
+
+  // The features the judge has no scenario file for; a non-2xx answer, a network error or an unreadable answer throws.
+  async scenariosMissing(features: string[]): Promise<string[]> {
+    const answer = await this.call<{ missing?: unknown }>(this.peers.judgeUrl, '/scenarios', { method: 'POST', body: JSON.stringify({ features }) });
+    if (!Array.isArray(answer?.missing) || !answer.missing.every((name) => typeof name === 'string')) throw new Error('the judge answered no list of missing features');
+    return answer.missing;
   }
 
   private askJudge(feature: string, address: string): Promise<Verdict> {
