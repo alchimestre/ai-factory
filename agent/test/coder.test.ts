@@ -97,10 +97,13 @@ test('delete refuses files that exist on integration and allows feature-only fil
   await git(['push', 'origin', 'HEAD']);
   writeFileSync(join(clone, 'mine.txt'), 'y');
   assert.equal(
-    await deleteRefusal(git, 'delivered.txt', 'delivered.txt'),
-    'delivered.txt exists on integration: it belongs to delivered work; change it instead of deleting it',
+    await deleteRefusal('unrelated brief', git, 'delivered.txt', 'delivered.txt'),
+    'delivered.txt exists on integration: it belongs to delivered work; change it instead of deleting it. A file may only be deleted when the brief names it',
   );
-  assert.equal(await deleteRefusal(git, 'mine.txt', 'mine.txt'), undefined);
+  assert.match(String(await deleteRefusal(undefined, git, 'delivered.txt', 'delivered.txt')), /only be deleted when the brief names it/);
+  assert.match(String(await deleteRefusal('', git, 'delivered.txt', 'delivered.txt')), /exists on integration/);
+  assert.equal(await deleteRefusal('delete delivered.txt please', git, 'delivered.txt', 'delivered.txt'), undefined);
+  assert.equal(await deleteRefusal('nothing', git, 'mine.txt', 'mine.txt'), undefined);
 });
 
 test('integration falls back to main until the integration branch exists', async () => {

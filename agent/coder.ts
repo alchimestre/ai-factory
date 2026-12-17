@@ -61,14 +61,16 @@ export function countQuestion(counts: Map<string, number>, conversation: string,
 }
 
 // The refusal text when `relativePath` exists on the integration branch, else undefined.
-export async function deleteRefusal(git: (args: string[]) => Promise<string>, relativePath: string, shown: string): Promise<string | undefined> {
+// A delivered file may be deleted only when the brief names its path.
+export async function deleteRefusal(brief: string | undefined, git: (args: string[]) => Promise<string>, relativePath: string, shown: string): Promise<string | undefined> {
   const source = await integrationBranch(git);
   try {
     await git(['cat-file', '-e', `origin/${source}:${relativePath.split(sep).join('/')}`]);
   } catch {
     return undefined;
   }
-  return `${shown} exists on integration: it belongs to delivered work; change it instead of deleting it`;
+  if ((brief ?? '').includes(relativePath.split(sep).join('/'))) return undefined;
+  return `${shown} exists on integration: it belongs to delivered work; change it instead of deleting it. A file may only be deleted when the brief names it`;
 }
 
 // Merges origin/<source> into HEAD: undefined when clean, else the conflicted files.
@@ -232,12 +234,12 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     description: 'Delete one file of the working copy. The deletion is part of the next git_commit.',
     parameters: obj({ path: str({ description: 'File path, relative to the repository root' }) }),
     replay: 'safe',
-    execute: async ({ path }, _api, context) => {
+    execute: async ({ path }, api, context) => {
       const env = coderEnv();
       const resolved = await resolveInWorkingCopy(path, context, env);
       if (!resolved.ok) return failure(resolved.error.message);
       return attempt(async () => {
-        const refusal = await deleteRefusal((args) => git(env.cwd, args), resolved.value, path);
+        const refusal = await deleteRefusal(await briefOf(api.conversationId, context), (args) => git(env.cwd, args), resolved.value, path);
         if (refusal) throw new Error(refusal);
         await rm(join(env.cwd, resolved.value), { force: true });
         return `Deleted ${path}.`;
