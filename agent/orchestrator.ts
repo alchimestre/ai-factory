@@ -226,13 +226,13 @@ export function orchestratorExtension(peers: Peers, report: Report, reviewWaitMs
             reportSettled(run, feature, result);
             record(run, feature, result);
           },
-          waveSettled: async (wave, features, integrated, last) => {
+          waveSettled: async (wave, features, integrated, last, planFeatures) => {
             report('wave settled', { run, wave, features, integrated });
             let state = e2e.get(run);
             if (!state) e2e.set(run, (state = { judged: new Set() }));
             const factory = new Factory(peers, `${taskId}-e2e`, report);
             return e2eAfterWave(state, {
-              list: () => factory.listJourneys([...(briefs.get(run)?.keys() ?? [])]),
+              list: () => factory.listJourneys(planFeatures),
               judge: (journey, index) => factory.judgeJourney(run, journey, index),
             }, wave, features, integrated, last);
           },
@@ -686,7 +686,7 @@ export class Factory {
       if (!head) return `- ${journey}: no integration commit to judge`;
       const line = await this.withSandbox<string>(head, integrationTag(index, `e2e-${journey}`), journey, async (sandbox) => {
         const verdict = await this.call<Verdict>(this.peers.judgeUrl, '/verdicts', { method: 'POST', body: JSON.stringify({ journey, address: sandbox.address }) });
-        this.report('journey judged', { run, journey, sha: head, ...verdict });
+        this.report('journey judged', { ...verdict, run, journey, sha: head });
         if (verdict.error) return `- ${journey}: ${verdict.error}`;
         if (verdict.verdict === 'pass') return `- ${journey}: pass, ${verdict.passed} passed`;
         return `- ${journey}: ${verdict.verdict}; failing: ${[...verdict.failed, ...verdict.unsure].join('; ')}`;

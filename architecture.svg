@@ -69,6 +69,13 @@
   <text x="550" y="232" text-anchor="middle" class="edge">ask_coder</text>
   <text x="550" y="256" text-anchor="middle" class="edge">GET /facts</text>
 
+  <rect x="20" y="170" width="250" height="100" rx="8" class="box"/>
+  <text x="145" y="190" text-anchor="middle" font-weight="600">Model roles</text>
+  <text x="145" y="206" text-anchor="middle" class="muted">planner, coders, judge, reviewer, designer</text>
+  <text x="145" y="232" text-anchor="middle" class="edge">GET /quota/wait</text>
+  <text x="145" y="250" text-anchor="middle" class="edge">POST /quota/spend</text>
+  <path d="M150,170 L150,157 L285,157 L285,144" class="call" marker-end="url(#c)"/><text x="40" y="154" class="edge">quota, via ORCHESTRATOR_URL</text>
+
   <path d="M420,144 L420,170" class="line" marker-end="url(#a)"/><text x="428" y="161" class="edge">brief, rework (A2A)</text>
   <path d="M770,250 L870,250 L870,430" class="line" marker-end="url(#a)"/><text x="815" y="242" text-anchor="middle" class="edge">push</text>
 

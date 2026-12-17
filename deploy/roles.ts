@@ -3,6 +3,7 @@
 import { REVIEW_MERGES } from '../agent/reviewer.ts';
 import type { CustomModel, CustomProvider } from '../agent/model.ts';
 import type { SandboxSettings } from './extensions.ts';
+import { parseQuota, type QuotaConfig } from '../agent/quota.ts';
 
 export type Role = { model: string; replicas?: number; contextTokens?: number };
 type JudgeRole = Role & { confidenceFloor?: number };
@@ -17,6 +18,8 @@ export type FactoryConfig = {
   // `merge`: how reviews affect delivery: advisory (default) or judge. `judgeModel`: the review judge's model; defaults to the reviewer's.
   review?: { merge?: string; judgeModel?: string };
   humanTimeoutSeconds?: number;
+  // Spend limits over a rolling window; without it nothing is limited. Checked by quotaEnv.
+  quota?: QuotaConfig;
   sandbox: Partial<SandboxSettings>;
   // Without `advisor`, the orchestrator gets no consult_advisor.
   // Only the orchestrator ever gets it.
@@ -53,18 +56,22 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
   const coderUrls = value('CODER_URLS', Array.from({ length: coderReplicas }, (_, index) => at.agentUrl('coder', index)).join(','));
   const integratorUrl = value('INTEGRATOR_URL', at.agentUrl('integrator', 0));
   humanTimeoutOf(config);
+  const quota = quotaEnv(config);
   const merge = reviewMergeOf(config);
   const mergeEnv = value('REVIEW_MERGE', merge);
   const judgeModel = config.review?.judgeModel;
   const judgeEnv = judgeModel ? [value('REVIEW_JUDGE_MODEL', judgeModel), ...keyEnv(config, { model: judgeModel })] : [];
   const advisor = roles.advisor ? [value('ADVISOR_MODEL', roles.advisor.model), ...keyEnv(config, roles.advisor)] : [];
+  // Every role with a model reaches the orchestrator's quota routes, so it is a caller there and knows its address.
+  const orchestratorUrl = value('ORCHESTRATOR_URL', at.agentUrl('orchestrator', 0));
+  const modelCallers = ['planner', 'coder', 'judge', 'reviewer', ...(roles.designer ? ['designer'] : [])];
   const specs: AgentSpec[] = [
     {
       role: 'orchestrator',
       port: 'a2a',
       prompts: true,
       env: [
-        value('CALLERS', 'operator,planner'),
+        value('CALLERS', ['operator', ...modelCallers].join(',')),
         coderUrls,
         value('PLANNER_URL', at.agentUrl('planner', 0)),
         value('REVIEWER_URL', at.agentUrl('reviewer', 0)),
@@ -76,19 +83,20 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
         ...modelEnv(config, roles.orchestrator),
         ...advisor,
         mergeEnv,
+        ...quota,
         ...(config.humanTimeoutSeconds === undefined ? [] : [value('HUMAN_TIMEOUT_SECONDS', String(config.humanTimeoutSeconds))]),
       ],
     },
-    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), value('ORCHESTRATOR_URL', at.agentUrl('orchestrator', 0)), ...(roles.designer ? [value('DESIGNER_URL', at.agentUrl('designer', 0))] : []), ...modelEnv(config, roles.planner)] },
-    { role: 'coder', port: 'a2a', prompts: true, replicas: coderReplicas, env: [value('CALLERS', 'orchestrator,coder'), codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
+    { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), orchestratorUrl, ...(roles.designer ? [value('DESIGNER_URL', at.agentUrl('designer', 0))] : []), ...modelEnv(config, roles.planner)] },
+    { role: 'coder', port: 'a2a', prompts: true, replicas: coderReplicas, env: [value('CALLERS', 'orchestrator,coder'), orchestratorUrl, codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
     {
       role: 'judge',
       port: 'https',
       script: 'agent/judge.ts',
-      env: [value('CALLERS', 'orchestrator'), value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge), ...(roles.judge.confidenceFloor === undefined ? [] : [value('CONFIDENCE_FLOOR', String(roles.judge.confidenceFloor))])],
+      env: [value('CALLERS', 'orchestrator'), orchestratorUrl, value('SCENARIOS_REPO_URL', at.scenariosRepo), value('SANDBOX_ADDRESS_PATTERN', at.sandboxAddressPattern), ...modelEnv(config, roles.judge), ...(roles.judge.confidenceFloor === undefined ? [] : [value('CONFIDENCE_FLOOR', String(roles.judge.confidenceFloor))])],
     },
-    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: [value('CALLERS', 'orchestrator'), codeRepo, ...modelEnv(config, roles.reviewer), mergeEnv, ...judgeEnv] },
-    ...(roles.designer ? [{ role: 'designer', port: 'https' as const, prompts: true, script: 'agent/designer.ts', env: [value('CALLERS', 'planner'), ...modelEnv(config, roles.designer)] }] : []),
+    { role: 'reviewer', port: 'https', prompts: true, script: 'agent/reviewer.ts', env: [value('CALLERS', 'orchestrator'), orchestratorUrl, codeRepo, ...modelEnv(config, roles.reviewer), mergeEnv, ...judgeEnv] },
+    ...(roles.designer ? [{ role: 'designer', port: 'https' as const, prompts: true, script: 'agent/designer.ts', env: [value('CALLERS', 'planner'), orchestratorUrl, ...modelEnv(config, roles.designer)] }] : []),
     {
       role: 'integrator',
       port: 'https',
@@ -128,6 +136,12 @@ function modelEnv(config: FactoryConfig, role: Role): Env[] {
 export function humanTimeoutOf(config: FactoryConfig): void {
   const human = config.humanTimeoutSeconds;
   if (human !== undefined && !(Number.isInteger(human) && human >= 0)) throw new Error(`humanTimeoutSeconds: unsupported value ${JSON.stringify(human)} (expected a non-negative integer)`);
+}
+
+// The orchestrator's QUOTA variable: the factory file's quota block as JSON, none without one. A bad block is refused naming its key.
+export function quotaEnv(config: FactoryConfig): Env[] {
+  const quota = parseQuota(config.quota, config.providerKeys);
+  return quota ? [value('QUOTA', JSON.stringify(quota))] : [];
 }
 
 // review.merge, advisory when the factory leaves it out; any other value is refused.

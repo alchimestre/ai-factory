@@ -32,6 +32,13 @@ sandbox:
   # mutationCommand: "" # turns off the mutation testing the node extension ships
   ttlSeconds: 7200
 
+# quota: # spend limits over a rolling window; without it nothing is limited
+#   windowHours: 5 # default 5
+#   usd: 40 # optional factory-wide limit; pauses every provider
+#   providers: # each provider must be in providerKeys
+#     anthropic: {usd: 30}
+#     typesafe: {tokens: 2000000, windowHours: 1} # tokens: input plus output
+
 # humanTimeoutSeconds: 600 # seconds to wait for a person to answer an unsure verdict; default 0 means do not wait
 
 # The language stack: build image, build, run and mutation commands, prompts and push checks; see README

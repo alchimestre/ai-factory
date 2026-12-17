@@ -82,6 +82,13 @@ A `review` question is opened when the review judge (`review.merge` `judge`) end
 - `POST /questions/<id>` takes `{"verdict": "pass"|"fail", "note"?: string}` with a note of at most 2000 characters, and returns 200 `{"ok": true}`.
 - Errors: 400 `{"error": string}` for a bad body; 404 `{"error": string}` for an unknown or already-answered id; 403 for a caller that is not the operator (on both `/questions` routes).
 
+| Orchestrator quota route | Body | Answer |
+| --- | --- | --- |
+| `POST /quota/spend` | `{provider: string, usd: number, tokens: number}` | 204; 400 for a null, non-object or malformed body, a non-string provider, or a non-finite or negative `usd`/`tokens` |
+| `GET /quota/wait?provider=<id>` | none | 200 `{resumeAt?: number}`: epoch ms when the provider may call again (the moment enough spend leaves the window to fall below every reached limit; the latest when several are reached), absent when it may go; 400 without a provider |
+
+The ledger is kept in the orchestrator's data directory (`quota.json`), so a restart keeps it. `quota paused` `{provider, limit, resumeAt}` and `quota resumed` `{provider}` are reported once per transition.
+
 `pass` delivers the commit as if the judge had passed it. `fail` sends the feature back to its coder with the note as feedback, counting one round toward the round limit.
 
 The orchestrator waits `humanTimeoutSeconds` (`HUMAN_TIMEOUT_SECONDS`, default 0; see [Configure a factory](#configure-a-factory)), and at most 50 questions are open at once. When a question times out, the cap is reached or the wait is 0, the feature stops as before: `Stopped at <commit> for a person: the judge could not decide on: ...`.
@@ -230,6 +237,8 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 | `sandbox.resources` | Kubernetes `resources` for sandbox pods; default 250m/256Mi requested, 2 CPUs/2Gi limit; locally only `limits.cpu` and `limits.memory` apply |
 | `sandbox.buildDeadlineSeconds` | Seconds a sandbox build, the repository's tests included, may run; default 1800 |
 | `humanTimeoutSeconds` / `HUMAN_TIMEOUT_SECONDS` | Optional seconds the orchestrator waits for a person to answer an `unsure` verdict; default `0` (no waiting: the feature stops at once), set it to opt into waiting. The wait restarts once, when the question is first listed by `GET /questions` |
+| `quota` / `QUOTA` | Optional spend limits: `{windowHours?: number (default 5), usd?: number, providers?: {<providerId>: {usd?, tokens?, windowHours?}}}`. `usd` limits the whole factory over `windowHours` and pauses every provider; a provider's limits pause that provider, over its own `windowHours` (default: the block's); `tokens` is input plus output. A limit is reached when the total is `>=` it. Loading refuses a non-positive number, an unknown key and a provider absent from `providerKeys`, naming the key (`quota.providers.unknown`). Without the block nothing is limited. The orchestrator gets the block as JSON in `QUOTA` |
+| `ORCHESTRATOR_URL` | Set by both bindings for every role with a model (planner, coder, judge, reviewer, designer): the orchestrator's address, where they call `GET /quota/wait` and `POST /quota/spend`. The orchestrator lists each of those roles in its `CALLERS`. Not configurable; no network policy restricts agent traffic |
 | `extensions` | Extension directories, relative to the factory file (its symlink target when `factories/<name>.yaml` links into a project repo), applied in order; see [Extensions](#extensions) |
 
 ## Extensions

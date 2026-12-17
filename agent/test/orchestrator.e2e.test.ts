@@ -100,6 +100,15 @@ test('a journey is judged on a fresh sandbox of the integration tip and reported
   assert.equal(judged?.fields.verdict, 'fail');
 });
 
+test('a verdict carrying run, journey and sha fields cannot overwrite the orchestrator values in the event', async () => {
+  const { factory, events } = journeyFactory(() => ({ verdict: 'pass', passed: 1, failed: [], unsure: [], run: 'x', journey: 'y', sha: 'z' }));
+  await factory.judgeJourney('run', 'signup', 0);
+  const judged = events.find((entry) => entry.event === 'journey judged');
+  assert.equal(judged?.fields.run, 'run');
+  assert.equal(judged?.fields.journey, 'signup');
+  assert.equal(judged?.fields.sha, HEAD);
+});
+
 test('a passing verdict reads pass with its count', async () => {
   const { factory } = journeyFactory(() => ({ verdict: 'pass', passed: 3, failed: [], unsure: [] }));
   assert.equal(await factory.judgeJourney('run', 'signup', 0), '- signup: pass, 3 passed');

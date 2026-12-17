@@ -15,6 +15,8 @@ import { plannerExtension, plannerInstructions } from './planner.ts';
 import { parseReviewMerge } from './reviewer.ts';
 import { publishBrief, publishSkeleton, recordDesignRequest } from './publish-brief.ts';
 import { questionsRoute } from './questions.ts';
+import { quotaRoutes } from './quota.ts';
+import { quotaExtension } from './quota-client.ts';
 import { telemetryExtension } from './telemetry.ts';
 import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { CoderPool, codersOf } from './coder-pool.ts';
@@ -44,6 +46,7 @@ useFactoryIdentity(podName);
 const registry = createRegistry();
 // Lesson distillation runs on the orchestrator's own model: always configured, unlike the optional advisor.
 if (role === 'orchestrator') registry.install(orchestratorExtension(peersFromEnv(), report, undefined, undefined, undefined, models, model));
+const quotaRoute = role === 'orchestrator' ? quotaRoutes(process.env.QUOTA, report) : undefined;
 const designerUrl = process.env.DESIGNER_URL;
 // The lookup runs only inside a tool call, after `harness` below is opened.
 const conversationOf = (id: ConversationId, context: Parameters<typeof harness.conversation>[1]) => harness.conversation(id, context);
@@ -51,6 +54,7 @@ const designer = designerUrl ? { url: designerUrl, conversationOf } : undefined;
 if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(','), conversationOf));
 if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL'), designer, conversationOf));
 registry.install(telemetryExtension());
+registry.install(quotaExtension(model.provider));
 const advisorModel = process.env.ADVISOR_MODEL;
 if (advisorModel && shouldUseAdvisor(role, advisorModel)) registry.install(advisorExtension(models, parseModelSpec(advisorModel), readFileSync(`${PROMPT_DIR}/advisor.md`, 'utf8')));
 for (const { file, extension } of await extensionTools(EXTENSIONS_DIR, { role, podName })) {
@@ -106,6 +110,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/skeleton') return publishSkeleton(request, response);
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/design-requested') return recordDesignRequest(request, response);
   if (role === 'orchestrator' && await questionsRoute(request, response)) return;
+  if (quotaRoute && await quotaRoute(request, response)) return;
   if (await a2a(request, response)) return;
   response.writeHead(HTTP_NOT_FOUND).end();
 }

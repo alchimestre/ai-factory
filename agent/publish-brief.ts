@@ -43,6 +43,38 @@ export async function recordDesignRequest(request: IncomingMessage, response: Se
 const OUTLINE_LIKE = /^\s*[-*]\s.*depends on\s*:/i;
 const OUTLINE_FORM = '- <feature-name> — Depends on: <comma-separated names | none>, where a feature name is lowercase letters, digits and hyphens, such as fix-login-redirect';
 
+// The refusal text when a dependency names an unlisted feature or the dependencies form a cycle; undefined when the outline can be delivered.
+export function checkOutline(features: { name: string; dependsOn: string[] }[]): string | undefined {
+  const deps = new Map(features.map((feature) => [feature.name, feature.dependsOn]));
+  const unknown: string[] = [];
+  for (const feature of features) {
+    for (const dependency of feature.dependsOn) if (!deps.has(dependency)) unknown.push(`${dependency} (in ${feature.name})`);
+  }
+  if (unknown.length > 0) {
+    return `Outline refused: unknown dependencies: ${unknown.join(', ')}. Every name in Depends on must be a feature listed in the outline; add the feature or remove the dependency.`;
+  }
+  const done = new Set<string>();
+  const path: string[] = [];
+  const visit = (name: string): string[] | undefined => {
+    const at = path.indexOf(name);
+    if (at >= 0) return [...path.slice(at), name];
+    if (done.has(name)) return undefined;
+    path.push(name);
+    for (const dependency of deps.get(name) ?? []) {
+      const cycle = visit(dependency);
+      if (cycle) return cycle;
+    }
+    path.pop();
+    done.add(name);
+    return undefined;
+  };
+  for (const feature of features) {
+    const cycle = visit(feature.name);
+    if (cycle) return `Outline refused: dependency cycle: ${cycle.join(' -> ')}. Remove one of these dependencies so every feature can be delivered after its dependencies.`;
+  }
+  return undefined;
+}
+
 // Throws BadRequest when the outline names no feature or a `Depends on:` line cannot be read.
 function refuseUnreadableOutline(text: string): void {
   const unreadable = text.split(/\r?\n/).filter((line) => OUTLINE_LIKE.test(line) && parseOutlineLine(line) === null);
@@ -51,6 +83,8 @@ function refuseUnreadableOutline(text: string): void {
     throw new BadRequest(`Outline refused. Expected form: ${OUTLINE_FORM}. These lines cannot be read: ${quoted}`);
   }
   if (parseOutline(text).length === 0) throw new BadRequest(`Outline refused, it names no feature. Expected form: ${OUTLINE_FORM}`);
+  const refusal = checkOutline(parseOutline(text));
+  if (refusal) throw new BadRequest(refusal);
 }
 
 // POST /plan/brief: a planner hands over one finished section of the plan being written.

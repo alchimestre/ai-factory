@@ -19,7 +19,7 @@ import { copyJourneys, JOURNEY_DIR } from './journeys.ts';
 import { localLauncherEnvironment } from './launcher-env.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
 import { clearConversationStores, resetAgentState } from './reset.ts';
-import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, providersEnv } from './roles.ts';
+import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, providersEnv, quotaEnv } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
 
 type State = { token: string; ports: Record<string, number>; pids: Record<string, number> };
@@ -42,6 +42,7 @@ const [command, configFile = 'factory.yaml', project] = process.argv.slice(2);
 if (!command) throw new Error(USAGE);
 if (command === 'setup') setup(configFile);
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
+quotaEnv(config);
 const configDir = dirname(realpathSync(configFile));
 const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(configDir, dir)));
 const home = join(configDir, '.factory', config.name);

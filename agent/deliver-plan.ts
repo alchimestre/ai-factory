@@ -36,7 +36,8 @@ export type PlanDeps = {
   settled?: (feature: string, result: FeatureResult) => void;
   // Called once per wave (`Depends on` depth, 1 for features with no dependency), in wave order, once every feature of the wave has settled
   // and the feature list is final. `integrated`: every feature delivered and integrated so far; `last`: the highest wave. Returns the wave's end-to-end text.
-  waveSettled?: (wave: number, features: string[], integrated: string[], last: boolean) => Promise<string>;
+  // `planFeatures`: every feature of the plan, including those whose brief never arrived.
+  waveSettled?: (wave: number, features: string[], integrated: string[], last: boolean, planFeatures: string[]) => Promise<string>;
 };
 type Verdict = 'ok' | 'bad' | 'absent';
 type Slot = { promise: Promise<Verdict>; settle: (verdict: Verdict) => void };
@@ -103,9 +104,10 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
       const members = waves.get(wave) ?? [];
       if (!members.every((name) => settledNames.has(name))) return;
       const integrated = names.filter((name) => results.get(name)?.delivered && results.get(name)?.integrated);
+      const planFeatures = [...new Set([...names, ...parsePlan(assemble()).keys()])];
       let call: Promise<string>;
       try {
-        call = Promise.resolve(io.waveSettled(wave, members, integrated, wave === highest));
+        call = Promise.resolve(io.waveSettled(wave, members, integrated, wave === highest, planFeatures));
       } catch (error) {
         call = Promise.reject(error);
       }

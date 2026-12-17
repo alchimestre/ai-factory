@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
 import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment, type Extension } from './extensions.ts';
-import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, SANDBOX_OBSERVER, value } from './roles.ts';
+import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
 
@@ -31,6 +31,7 @@ const RUNTIME_LABEL = 'factory.example/runtime-class';
 
 const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
+quotaEnv(config);
 const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
 // Kubernetes renders the sandbox network policy from egress, so it must be set here or by an extension.
 const egress = config.sandbox?.egress ?? extensions.map((extension) => extension.sandbox.egress).findLast((setting) => setting !== undefined);

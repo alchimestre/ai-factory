@@ -50,3 +50,43 @@ test('a rejecting waveSettled changes no outcome and the reply still comes', asy
   assert.match(reply, /b: Delivered b/);
   assert.match(reply, /End-to-end:\nnone/);
 });
+
+test('without an Outline the plan features passed on are those of the reply', async () => {
+  const seen: string[][] = [];
+  await deliverPlan({
+    designRequested: () => false,
+    reply: Promise.resolve(plan),
+    deliver: async (f) => ok(f),
+    store: async () => {},
+    waveSettled: async (_wave, _features, _integrated, _last, planFeatures) => {
+      seen.push(planFeatures);
+      return '';
+    },
+  });
+  assert.ok(seen.length > 0);
+  for (const features of seen) assert.deepEqual([...features].sort(), ['a', 'b', 'c']);
+});
+
+test('with an Outline the plan features include a feature whose brief never arrived', async () => {
+  const seen: string[][] = [];
+  await deliverPlan({
+    designRequested: () => false,
+    reply: Promise.resolve('## Assumptions\n- one\n'),
+    subscribe: (accept) => {
+      accept('Outline', '- a — Depends on: none\n- b — Depends on: none');
+      return () => {};
+    },
+    brief: async (feature) => {
+      if (feature === 'b') throw new Error('no brief');
+      return '## a\nObjective A.\nDepends on: none';
+    },
+    deliver: async (f) => ok(f),
+    store: async () => {},
+    waveSettled: async (_wave, _features, _integrated, _last, planFeatures) => {
+      seen.push(planFeatures);
+      return '';
+    },
+  });
+  assert.ok(seen.length > 0);
+  for (const features of seen) assert.deepEqual([...features].sort(), ['a', 'b']);
+});
