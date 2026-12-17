@@ -11,7 +11,7 @@ import { createEditTool, createReadTool, createWriteTool } from '@earendil-works
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { SendMessageRequest } from '@a2a-js/sdk';
 import type { Client } from '@a2a-js/sdk/client';
-import { connectAgent, isTask, newMessageId, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
+import { connectAgent, isTask, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
 import { A2A_CONNECTION, agentOf, DATA_DIR, TLS_DIR } from './service.ts';
 import { firstUserText } from './conversation.ts';
 import { grepChecked } from './grep.ts';
@@ -28,37 +28,7 @@ const GIT_MAX_OUTPUT_BYTES = 1_000_000;
 const AGENT_BRANCH = /^agents\/[a-z0-9-]+\/[a-z0-9-]+$/;
 const runFile = promisify(execFile);
 
-export const QUESTION_LIMIT_TEXT = 'at most three questions per feature; build from the answers you have';
-const QUESTIONS_PER_FEATURE = 3;
-
-const PEER_ANSWER_MAX_LINES = 15;
 const FACTS_PREFIX = 'Facts:';
-export const FACTS_PATH = '/facts';
-const FACTS_TIMEOUT_MS = 30_000;
-
-// Keeps the first `max` lines of a peer's answer, noting the cut when lines were dropped.
-export function capAnswer(text: string, max = PEER_ANSWER_MAX_LINES): string {
-  const lines = text.split('\n');
-  if (lines.length <= max) return text;
-  return [...lines.slice(0, max), `[answer cut at ${max} lines]`].join('\n');
-}
-
-// The capped answer ending with the peer's Facts line; a Facts line the answer wrote itself is replaced.
-export function answerWithFacts(answer: string, facts: string): string {
-  const lines = capAnswer(answer).trimEnd().split('\n');
-  if (lines.at(-1)?.startsWith(FACTS_PREFIX)) lines.pop();
-  const body = lines.join('\n').trimEnd();
-  return body ? `${body}\n${facts}` : facts;
-}
-
-// Counts one question for (conversation, feature); false once the limit is reached.
-export function countQuestion(counts: Map<string, number>, conversation: string, feature: string): boolean {
-  const key = `${conversation}\0${feature}`;
-  const asked = counts.get(key) ?? 0;
-  if (asked >= QUESTIONS_PER_FEATURE) return false;
-  counts.set(key, asked + 1);
-  return true;
-}
 
 // The refusal text when `relativePath` exists on the integration branch, else undefined.
 // A delivered file may be deleted only when the brief names its path.
@@ -92,8 +62,7 @@ function mergeReport(conflicted: string | undefined): string {
 }
 
 // `conversationOf` finds the conversation of a tool call, whose first user message is the brief the push is checked against.
-export function coderExtension(podName: string, repoUrl: string, coderUrls: string[], conversationOf?: ConversationAccess) {
-  const questions = new Map<string, number>();
+export function coderExtension(podName: string, repoUrl: string, conversationOf?: ConversationAccess) {
   const briefOf = async (conversationId: Parameters<ConversationAccess>[0], context: unknown) => {
     const conversation = await conversationOf?.(conversationId, context);
     return conversation && firstUserText(conversation, context);
@@ -123,7 +92,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
         const remoteBranch = await git(cwd, ['branch', '--remotes', '--list', `origin/${branch}`]);
         const start = from ?? (await integrationBranch((args) => git(cwd, args)));
         await git(cwd, ['checkout', '-B', branch, remoteBranch ? `origin/${branch}` : `origin/${start}`]);
-        // Pushed at once so other coders find who works on this feature (ask_coder) before the first commit.
+        // Pushed at once so the branch exists on the remote before the first commit.
         if (!remoteBranch) await git(cwd, ['push', 'origin', `HEAD:refs/heads/${branch}`]);
         const where = `On branch ${branch}${remoteBranch ? ' (existing: this is rework)' : ` (new, from ${start})`}.`;
         if (!remoteBranch) return where;
@@ -181,29 +150,6 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     replay: 'safe',
     execute: async () => attempt(async () => `${await git(WORK_DIR, ['status', '--short', '--branch'])}\n\n${await git(WORK_DIR, ['log', '--oneline', '-5'])}\n\n${await pushFacts((args) => git(WORK_DIR, args))}`),
   });
-  const askPeer = defineTool({
-    name: 'ask_coder',
-    description: 'Ask the coder working on another feature a question, such as the routes, data shapes or files it is '
-      + 'building, and return its answer. It reads its own working copy to answer and cannot change anything. Takes a minute.',
-    parameters: obj({
-      feature: str({ description: 'The other feature' }),
-      question: str({ description: 'One specific question' }),
-    }),
-    execute: async ({ feature, question }, api) => {
-      if (!FEATURE_PATTERN.test(feature)) return failure(`feature must match ${FEATURE_PATTERN.source}`);
-      if (!countQuestion(questions, String(api.conversationId), feature)) return failure(QUESTION_LIMIT_TEXT);
-      return attempt(async () => {
-        const peer = await coderOf(git, feature, podName);
-        if (!peer) return `No coder has started ${feature} yet. Build from your brief; once ${feature} is delivered, git_merge integration.`;
-        // CODER_URLS lists coder-0, coder-1, … in order.
-        const peerUrl = coderUrls[Number(peer.slice(peer.lastIndexOf('-') + 1))];
-        if (!peerUrl) throw new Error(`${peer} is not a coder of this factory`);
-        const answer = await askAgent(peerUrl, newMessageId(), `Feature: ${feature}\n\n${question}`, feature);
-        const facts = await peerFacts(peerUrl).catch((error: unknown) => `${FACTS_PREFIX} unavailable (${error}); ask again before you git_merge.`);
-        return `${peer}, on agents/${peer}/${feature}, answers:\n${answerWithFacts(answer, facts)}`;
-      });
-    },
-  });
   const listFiles = defineTool({
     name: 'list_files',
     description: 'List every file of the working copy, tracked or new, one path per line, relative to the repository root. '
@@ -247,7 +193,7 @@ export function coderExtension(podName: string, repoUrl: string, coderUrls: stri
     },
   });
   const fileTools = [createReadTool(), createWriteTool(), createEditTool(), deleteFile];
-  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push, askPeer] });
+  return defineExtension({ name: 'coder', tools: [checkout, merge, status, listFiles, grep, ...fileTools, commit, push] });
 }
 
 // One line of facts about the working copy: its branch, and whether the code on it can be merged by another coder yet.
@@ -259,17 +205,6 @@ export async function pushFacts(git: (args: string[]) => Promise<string>): Promi
   const settled = unpushed === 0 && uncommitted === 0 && !merging;
   const verdict = settled ? `everything is pushed: git_merge ${branch}` : 'not everything is pushed: do not git_merge it yet';
   return `${FACTS_PREFIX} branch ${branch}; ${unpushed} commit(s) not on the remote; ${uncommitted} uncommitted file(s); merge in progress: ${merging ? 'yes' : 'no'}; ${verdict}.`;
-}
-
-// The Facts line of the coder at `peerUrl`, read from its own working copy by its /facts route.
-async function peerFacts(peerUrl: string): Promise<string> {
-  const response = await fetch(`${peerUrl}${FACTS_PATH}`, { signal: AbortSignal.timeout(FACTS_TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`${peerUrl}${FACTS_PATH} replied ${response.status}`);
-  return response.text();
-}
-
-export function workingCopyFacts(podName: string): Promise<string> {
-  return pushFacts((args) => runGit(podName, WORK_DIR, args));
 }
 
 // Refusal text unless the working copy is on an agents/<pod>/<feature> branch, which git_checkout is the only way to set.
@@ -311,17 +246,6 @@ export async function pushBranch(git: (args: string[]) => Promise<string>, messa
     return [pushed, ...notes].join('\n');
   });
   return result.isError || message === undefined ? result : { ...result, control: { terminate: true } };
-}
-
-// shortcut: when two coders hold the feature's branch (a handover), the one with the newest commit wins; ties pick either.
-async function coderOf(git: (cwd: string, args: string[]) => Promise<string>, feature: string, self: string): Promise<string | undefined> {
-  const listing = await git(WORK_DIR, ['ls-remote', '--heads', 'origin', `refs/heads/agents/*/${feature}`]);
-  const pods = listing.split('\n').filter(Boolean).map((line) => line.split('/')[3]).filter((pod) => pod !== self);
-  if (pods.length <= 1) return pods[0];
-  await git(WORK_DIR, ['fetch', 'origin']);
-  const refs = pods.map((pod) => `refs/remotes/origin/agents/${pod}/${feature}`);
-  const newest = await git(WORK_DIR, ['for-each-ref', '--sort=-committerdate', '--count=1', '--format=%(refname)', ...refs]);
-  return newest.split('/')[4];
 }
 
 // The agent dedupes on messageId, so a replayed call with the same id resumes the same task.

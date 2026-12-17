@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { countQuestion, deleteRefusal, integrationBranch, listFilesUnder, resolveInWorkingCopy, runGit, WorkDirEnv } from '../coder.ts';
+import { coderExtension, deleteRefusal, integrationBranch, listFilesUnder, resolveInWorkingCopy, runGit, WorkDirEnv } from '../coder.ts';
 
 // A host's global git config (commit signing, hooks) must not leak into the test's merges and commits.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -75,12 +75,12 @@ test('list_files filters by path, and refuses paths outside the working copy', a
   assert.equal((await list('/etc')).error, true);
 });
 
-test('the fourth question about one feature in a conversation is refused; others count separately', () => {
-  const counts = new Map<string, number>();
-  const ask = (conversation: string, feature: string) => countQuestion(counts, conversation, feature);
-  assert.deepEqual([1, 2, 3, 4].map(() => ask('c1', 'auth')), [true, true, true, false]);
-  assert.equal(ask('c1', 'billing'), true);
-  assert.equal(ask('c2', 'auth'), true);
+test('the coder extension is named coder and lists its tools without a duplicate', () => {
+  const extension = coderExtension('test-coder', 'https://repo');
+  const names = (extension.tools ?? []).map((tool) => tool.name);
+  assert.equal(extension.name, 'coder');
+  assert.equal(new Set(names).size, names.length);
+  assert.ok(names.length > 0);
 });
 
 test('delete refuses files that exist on integration and allows feature-only files', async () => {

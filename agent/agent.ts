@@ -9,7 +9,7 @@ import { createDurableA2A, type Identity } from '@leocavalcante/pi-a2a/durable';
 import { A2A_DOCUMENT_MAX_BODY_BYTES, a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
 import { advisorExtension, shouldUseAdvisor } from './advisor.ts';
 import { extensionTools } from './extensions.ts';
-import { coderEnv, coderExtension, FACTS_PATH, workingCopyFacts } from './coder.ts';
+import { coderEnv, coderExtension } from './coder.ts';
 import { conversationKey, resumable, type IncomingMessage as IncomingA2AMessage } from './conversation.ts';
 import { plannerExtension, plannerInstructions } from './planner.ts';
 import { parseReviewMerge } from './reviewer.ts';
@@ -27,7 +27,6 @@ const A2A_PORT = 8443;
 // Must match EXTENSIONS_DIR in deploy/factory.ts.
 const EXTENSIONS_DIR = process.env.EXTENSIONS_DIR ?? '/app/extensions';
 const MAX_TOOL_ROUNDS = 200;
-const PEER_MAX_TOOL_ROUNDS = 20;
 const context = BACKGROUND_CONTEXT;
 
 const podName = required('POD_NAME');
@@ -51,7 +50,7 @@ const designerUrl = process.env.DESIGNER_URL;
 // The lookup runs only inside a tool call, after `harness` below is opened.
 const conversationOf = (id: ConversationId, context: Parameters<typeof harness.conversation>[1]) => harness.conversation(id, context);
 const designer = designerUrl ? { url: designerUrl, conversationOf } : undefined;
-if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), required('CODER_URLS').split(','), conversationOf));
+if (isCoder) registry.install(coderExtension(podName, required('CODE_REPO_URL'), conversationOf));
 if (role === 'planner') registry.install(plannerExtension(required('ORCHESTRATOR_URL'), designer, conversationOf));
 registry.install(telemetryExtension());
 registry.install(quotaExtension(model.provider));
@@ -78,14 +77,6 @@ const agent = {
   instructions: instructionsFor(readFileSync(`${PROMPT_DIR}/${isCoder ? 'coder' : role}.md`, 'utf8')),
   maxTurns: MAX_TOOL_ROUNDS,
 };
-// Another coder's question runs beside this coder's own work, on the same working copy, so it gets read-only tools.
-const peerAgent = {
-  ...agent,
-  instructions: readFileSync(`${PROMPT_DIR}/peer.md`, 'utf8'),
-  // createConversation reads each tool's `name`; bare strings are stored as undefined and the conversation fails.
-  tools: ['git_status', 'list_files', 'read'].map((name) => ({ name })),
-  maxTurns: PEER_MAX_TOOL_ROUNDS,
-};
 const root = await harness.root(context, { agent });
 const durableOptions = { harness, card: agentCard(), conversation: conversationFor, documents: true };
 const a2a = a2aHttpHandler(
@@ -100,10 +91,6 @@ process.on('SIGTERM', () => void shutdown());
 async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (request.method === 'GET' && request.url === '/usage' && callerOf(request)) {
     response.writeHead(HTTP_OK, { 'Content-Type': 'application/json' }).end(JSON.stringify(await harness.usage(context)));
-    return;
-  }
-  if (isCoder && request.method === 'GET' && request.url === FACTS_PATH && callerOf(request)) {
-    response.writeHead(HTTP_OK, { 'Content-Type': 'text/plain' }).end(await workingCopyFacts(podName));
     return;
   }
   if (role === 'orchestrator' && request.method === 'POST' && request.url === '/plan/brief') return publishBrief(request, response);
@@ -126,18 +113,16 @@ function callerOf(request: IncomingMessage): string | undefined {
   return undefined;
 }
 
-// A coder keeps one conversation per feature for the orchestrator; peer questions always start fresh.
+// A coder keeps one conversation per feature for the orchestrator.
 const featureConversations = new Map<string, Awaited<ReturnType<typeof harness.createConversation>>>();
 
 async function conversationFor(identity: Identity, request: { reason: 'send' | 'adopt'; message?: IncomingA2AMessage }) {
   if (request.reason === 'adopt') return root;
-  const fromPeer = isCoder && /^coder-\d+$/.test(identity.userId);
   const key = isCoder ? conversationKey(identity.userId, request.message) : undefined;
   log('conversation', { caller: identity.userId, key });
   const kept = key && resumable(key) ? featureConversations.get(key) : undefined;
   if (kept) return kept;
-  const base = fromPeer ? peerAgent : agent;
-  const created = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: base }, context);
+  const created = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent }, context);
   if (key && resumable(key)) featureConversations.set(key, created);
   return created;
 }

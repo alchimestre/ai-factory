@@ -24,6 +24,13 @@ test('the orchestrator is built with the advisor', () => {
   assert.ok(envNames('orchestrator').includes('ADVISOR_MODEL'));
 });
 
+test('a coder pod refuses other coders and is not given CODER_URLS, while the orchestrator still is', () => {
+  const coder = specs.find((spec) => spec.role === 'coder');
+  assert.deepEqual(coder?.env.find((entry) => entry.name === 'CALLERS'), { name: 'CALLERS', value: 'orchestrator' });
+  assert.ok(!envNames('coder').includes('CODER_URLS'));
+  assert.ok(envNames('orchestrator').includes('CODER_URLS'));
+});
+
 test('the reviewer env has no REVIEW_MODELS', () => {
   assert.ok(!envNames('reviewer').includes('REVIEW_MODELS'));
 });

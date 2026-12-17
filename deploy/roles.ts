@@ -90,7 +90,7 @@ export function agentSpecs(config: FactoryConfig, at: Addresses): AgentSpec[] {
       ],
     },
     { role: 'planner', port: 'a2a', prompts: true, env: [value('CALLERS', 'orchestrator,operator'), orchestratorUrl, ...(roles.designer ? [value('DESIGNER_URL', at.agentUrl('designer', 0))] : []), ...modelEnv(config, roles.planner)] },
-    { role: 'coder', port: 'a2a', prompts: true, replicas: coderReplicas, env: [value('CALLERS', 'orchestrator,coder'), orchestratorUrl, codeRepo, coderUrls, ...modelEnv(config, roles.coder)] },
+    { role: 'coder', port: 'a2a', prompts: true, replicas: coderReplicas, env: [value('CALLERS', 'orchestrator'), orchestratorUrl, codeRepo, ...modelEnv(config, roles.coder)] },
     {
       role: 'judge',
       port: 'https',
