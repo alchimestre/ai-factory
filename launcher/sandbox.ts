@@ -262,15 +262,21 @@ export function fetchJob({ id, sha, base }: Pick<Sandbox, 'id' | 'sha' | 'base'>
   return job(id, 'fetch', FETCH_DEADLINE_SECONDS, container, config);
 }
 
+export const BUILD_STATUS_FILE = '/tmp/build.status';
+
+export function buildContainerCommand(build: string, logFile = BUILD_LOG_FILE, terminationLog = '/dev/termination-log', statusFile = BUILD_STATUS_FILE): string {
+  const keepLog = `tail -c ${BUILD_LOG_TAIL_BYTES} ${logFile} > ${terminationLog}`;
+  return `{ (${build}) 2>&1; echo $? > ${statusFile}; } | tee ${logFile}; ${keepLog}; if [ -s ${statusFile} ]; then exit $(cat ${statusFile}); else exit 1; fi`;
+}
+
 export function buildJob(id: string, config: SandboxConfig) {
   const build = buildScript(config);
-  const keepLog = `cat ${BUILD_LOG_FILE}; tail -c ${BUILD_LOG_TAIL_BYTES} ${BUILD_LOG_FILE} > /dev/termination-log`;
   const container = {
     name: 'build',
     image: config.buildImage,
     workingDir: WORK_DIR,
     env: extraEnv(config, CACHE_DIR),
-    command: ['sh', '-c', `(${build}) > ${BUILD_LOG_FILE} 2>&1; status=$?; ${keepLog}; exit $status`],
+    command: ['sh', '-c', buildContainerCommand(build)],
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }, { name: 'cache', mountPath: CACHE_DIR }],
   };
   const cache = { name: 'cache', persistentVolumeClaim: { claimName: BUILD_CACHE_CLAIM } };
