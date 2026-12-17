@@ -183,6 +183,8 @@ flowchart LR
 
 Each factory file deploys to its own namespaces, Forgejo and certificate authority. Rerun `deploy/up.sh` after editing a factory file.
 
+With `git: bare` in the factory file, `deploy/up.sh` runs `deploy/git-setup.sh <namespace>` instead of `deploy/forgejo-setup.sh`. It creates the bare `code` and `scenarios` repositories under `/data/git/factory` in `forgejo-0`, gives each an initial commit on `main` when it has none, and installs their update hooks from `deploy/hooks.ts`. Running it again changes nothing.
+
 After pulling a new version, reapply the shared policies before `deploy/up.sh`; an older `deploy/cluster.yaml` refuses pods the new launcher creates, such as the browser pod of an inspection:
 
 ```sh
@@ -215,6 +217,7 @@ Each factory is one YAML file in `factories/`; copy `factories/example.yaml`. Ev
 |---|---|
 | `name` | Namespace of the agents; sandboxes run in `<name>-sandboxes` |
 | `image` | Agent image |
+| `git` | Optional git host on Kubernetes: `forgejo` (default) or `bare`, the bare git host `deploy/git-host.ts` in the agent image, stored under `/data/git/<owner>/<repo>.git`. Both run as StatefulSet `forgejo` behind the same proxy and addresses. Any other value is refused when the factory file is loaded |
 | `roles.<role>.model` | `provider/model[:thinking]` for `orchestrator`, `planner`, `advisor` (optional), `designer` (optional), `coder`, `reviewer`, `judge`; a judge on a chat model answers Yes or No instead of reading label probabilities |
 | `roles.judge.confidenceFloor` / `CONFIDENCE_FLOOR` | Optional number above 0.5 and below 1: the judge passes a scenario at or above this confidence and fails it at or below 1 minus it. Default `0.7`; any other value stops the judge at start-up |
 | `review.merge` | Optional: `advisory` (default; findings never block) or `judge` (a review-judge model decides; slower). Any other value is refused when the factory file is loaded |
@@ -269,6 +272,8 @@ extensions: [../extensions/node, ../../my-project/factory/extension]
 The project builds and loads any image its extension names, such as a build image, into the cluster, like the agent image.
 
 ## Run a specification
+
+The bench scripts (`orchestrator.sh`, `project.sh`, `push-scenarios.sh`) detect the git host from the `forgejo` StatefulSet (`bench/git-host.sh`): when its container runs `deploy/git-host.ts` they reset the code repository and push scenarios with plain git through `kubectl exec forgejo-0` on the bare repositories, otherwise through Forgejo.
 
 `bench/orchestrator.sh` pushes a spec's scenarios to the factory's Forgejo, sends the spec to its orchestrator and appends one JSON line of results:
 

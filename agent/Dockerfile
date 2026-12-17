@@ -1,6 +1,6 @@
 FROM node:26-alpine
 ARG GITLEAKS_VERSION=8.30.1
-RUN apk add --no-cache git \
+RUN apk add --no-cache git git-daemon \
  && case "$(uname -m)" in aarch64) arch=arm64 ;; x86_64) arch=x64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac \
  && base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}" \
  && archive="gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz" \
@@ -16,5 +16,6 @@ COPY agent/*.ts agent/gitleaks.toml agent/
 COPY launcher/*.ts launcher/
 COPY bench/coder.ts bench/orchestrator.ts bench/planner.ts bench/usage.ts bench/
 COPY bench/cases bench/cases
+COPY deploy/git-host.ts deploy/hooks.ts deploy/
 USER node
 CMD ["node", "agent/agent.ts"]

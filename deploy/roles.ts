@@ -18,6 +18,8 @@ export type FactoryConfig = {
   // `merge`: how reviews affect delivery: advisory (default) or judge. `judgeModel`: the review judge's model; defaults to the reviewer's.
   review?: { merge?: string; judgeModel?: string };
   humanTimeoutSeconds?: number;
+  // Git host on Kubernetes: forgejo (default) or bare (deploy/git-host.ts). Checked by gitHost in deploy/factory.ts.
+  git?: string;
   // Spend limits over a rolling window; without it nothing is limited. Checked by quotaEnv.
   quota?: QuotaConfig;
   sandbox: Partial<SandboxSettings>;

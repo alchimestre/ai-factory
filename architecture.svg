@@ -139,7 +139,7 @@
   <text x="220" y="748" class="muted">mTLS client certificate from cert-manager</text>
   <text x="590" y="748" class="muted">caller header and a per-factory token</text>
   <text x="40" y="774" font-weight="600">Code, scenarios</text>
-  <text x="220" y="774" class="muted">Forgejo repositories and push rules</text>
+  <text x="220" y="774" class="muted">Forgejo (default) or bare git host: git key</text>
   <text x="590" y="774" class="muted">bare repositories and update hooks</text>
   <text x="40" y="800" font-weight="600">Sandboxes</text>
   <text x="220" y="800" class="muted">pods in &lt;name&gt;-sandboxes, NetworkPolicy</text>

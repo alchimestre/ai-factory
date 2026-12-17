@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { CODE_HOOK, SCENARIOS_HOOK, installHook } from '../hooks.ts';
+
+const IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false'];
+const SCRIPT = join(import.meta.dirname, '..', 'git-host.ts');
+
+function run(args: string[], cwd: string, command = 'git'): Promise<{ ok: boolean; out: string; err: string }> {
+  return new Promise((resolve) => {
+    const env: Record<string, string> = { ...(process.env as Record<string, string>), GIT_TERMINAL_PROMPT: '0' };
+    delete env.POD_NAME;
+    const child = spawn(command, command === 'git' ? [...IDENTITY, ...args] : args, { cwd, env });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d: Buffer) => (out += d));
+    child.stderr.on('data', (d: Buffer) => (err += d));
+    child.on('error', (e) => resolve({ ok: false, out, err: String(e) }));
+    child.on('close', (code) => resolve({ ok: code === 0, out: out.trim(), err }));
+  });
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const s = createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+describe('git host', () => {
+  let ready = false;
+  let root: string;
+  let work: string;
+  let base: string;
+  let sha: string;
+  let child: ChildProcess;
+
+  const as = (user: string) => ['-c', `http.extraHeader=X-WEBAUTH-USER: ${user}`];
+
+  before(async () => {
+    const exec = await run(['--exec-path'], tmpdir());
+    if (!exec.ok) return;
+    const backend = await run(['-h'], tmpdir(), join(exec.out, 'git-http-backend'));
+    if (backend.err.includes('ENOENT')) return;
+    root = mkdtempSync(join(tmpdir(), 'git-host-test-'));
+    const data = join(root, 'data');
+    work = join(root, 'work');
+    mkdirSync(join(data, 'factory'), { recursive: true });
+    assert.ok((await run(['init', '--quiet', '--initial-branch=main', work], root)).ok);
+    writeFileSync(join(work, 'hello.txt'), 'hi\n');
+    assert.ok((await run(['add', 'hello.txt'], work)).ok);
+    assert.ok((await run(['commit', '-m', 'start'], work)).ok);
+    const hooks = { code: CODE_HOOK, scenarios: SCENARIOS_HOOK };
+    for (const [name, hook] of Object.entries(hooks)) {
+      const bare = join(data, 'factory', `${name}.git`);
+      assert.ok((await run(['init', '--quiet', '--bare', '--initial-branch=main', bare], root)).ok);
+      assert.ok((await run(['push', bare, 'HEAD:refs/heads/main'], work)).ok);
+      installHook(bare, hook);
+    }
+    sha = (await run(['rev-parse', 'HEAD'], work)).out;
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
+    child = spawn(process.execPath, [SCRIPT], {
+      env: { ...(process.env as Record<string, string>), PORT: String(port), GIT_DATA: data },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('exit', () => reject(new Error('git-host exited early')));
+      child.stdout!.on('data', (d: Buffer) => d.toString().includes('listening') && resolve());
+    });
+    ready = true;
+  });
+
+  after(() => {
+    child?.kill();
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it('accepts a coder push to its own branch and refuses one to integration', async () => {
+    if (!ready) return; // git or git-http-backend missing
+    const own = await run([...as('coder-1'), 'push', `${base}/factory/code.git`, 'HEAD:refs/heads/agents/coder-1/x'], work);
+    assert.ok(own.ok, own.err);
+    const other = await run([...as('coder-1'), 'push', `${base}/factory/code.git`, 'HEAD:refs/heads/integration'], work);
+    assert.equal(other.ok, false);
+  });
+
+  it('refuses a scenarios clone for a coder and allows it for a judge', async () => {
+    if (!ready) return;
+    const denied = await run([...as('coder-1'), 'clone', `${base}/factory/scenarios.git`, join(root, 'c1')], root);
+    assert.equal(denied.ok, false);
+    assert.match(denied.err, /403/);
+    const allowed = await run([...as('judge-1'), 'clone', `${base}/factory/scenarios.git`, join(root, 'j1')], root);
+    assert.ok(allowed.ok, allowed.err);
+  });
+
+  it('answers 401 without identity and 404 for unknown repositories', async () => {
+    if (!ready) return;
+    assert.equal((await fetch(`${base}/factory/code.git/info/refs?service=git-upload-pack`)).status, 401);
+    const empty = await fetch(`${base}/factory/code.git/info/refs?service=git-upload-pack`, { headers: { 'X-WEBAUTH-USER': '' } });
+    assert.equal(empty.status, 401);
+    const headers = { 'X-WEBAUTH-USER': 'coder-1' };
+    assert.equal((await fetch(`${base}/nobody/code.git/info/refs?service=git-upload-pack`, { headers })).status, 404);
+    assert.equal((await fetch(`${base}/factory/nope.git/info/refs?service=git-upload-pack`, { headers })).status, 404);
+  });
+
+  it('streams an archive of a commit and answers 404 for a bad sha', async () => {
+    if (!ready) return;
+    const headers = { 'X-WEBAUTH-USER': 'coder-1' };
+    const ok = await fetch(`${base}/api/v1/repos/factory/code/archive/${sha}.tar.gz`, { headers });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('content-type'), 'application/gzip');
+    const tar = gunzipSync(Buffer.from(await ok.arrayBuffer()));
+    assert.ok(tar.toString('latin1').includes('hello.txt'));
+    const bad = await fetch(`${base}/api/v1/repos/factory/code/archive/${'0'.repeat(40)}.tar.gz`, { headers });
+    assert.equal(bad.status, 404);
+    const denied = await fetch(`${base}/api/v1/repos/factory/scenarios/archive/${sha}.tar.gz`, { headers });
+    assert.equal(denied.status, 403);
+  });
+});

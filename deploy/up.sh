@@ -9,4 +9,9 @@ ns=$(node -e 'console.log(require("yaml").parse(require("fs").readFileSync(proce
 node "$here/factory.ts" "$config" | kubectl apply -f -
 kubectl -n "$ns" create secret generic factory-keys --from-env-file="$env_file" --dry-run=client -o yaml | kubectl apply -f -
 for statefulset in $(kubectl -n "$ns" get statefulsets -o name); do kubectl -n "$ns" rollout status "$statefulset" --timeout=600s; done
-"$here/forgejo-setup.sh" "$ns"
+git_host=$(node -e 'console.log(require("yaml").parse(require("fs").readFileSync(process.argv[1], "utf8")).git ?? "forgejo")' "$config")
+if [ "$git_host" = bare ]; then
+  "$here/git-setup.sh" "$ns"
+else
+  "$here/forgejo-setup.sh" "$ns"
+fi

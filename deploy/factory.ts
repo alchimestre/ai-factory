@@ -32,6 +32,8 @@ const RUNTIME_LABEL = 'factory.example/runtime-class';
 const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
 const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
 quotaEnv(config);
+const gitHost = config.git ?? 'forgejo';
+if (gitHost !== 'forgejo' && gitHost !== 'bare') throw new Error(`git must be forgejo or bare, got ${JSON.stringify(gitHost)}`);
 const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
 // Kubernetes renders the sandbox network policy from egress, so it must be set here or by an extension.
 const egress = config.sandbox?.egress ?? extensions.map((extension) => extension.sandbox.egress).findLast((setting) => setting !== undefined);
@@ -99,13 +101,23 @@ function forgejo(): void {
     service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: 'true',
     service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: 'false',
   };
+  const forgejoContainer = {
+    name: 'forgejo',
+    image: 'codeberg.org/forgejo/forgejo:17.0.3',
+    env: Object.entries(settings).map(([key, value]) => ({ name: `FORGEJO__${key}`, value })),
+    volumeMounts: [{ name: 'data', mountPath: '/data' }],
+  };
+  // The bare git host listens on its default port, Forgejo's behind the proxy, on localhost only.
+  const bareContainer = {
+    name: 'forgejo',
+    image: config.image,
+    imagePullPolicy: 'IfNotPresent',
+    command: ['node', 'deploy/git-host.ts'],
+    env: [{ name: 'GIT_DATA', value: '/data/git' }],
+    volumeMounts: [{ name: 'data', mountPath: '/data' }],
+  };
   const containers = [
-    {
-      name: 'forgejo',
-      image: 'codeberg.org/forgejo/forgejo:17.0.3',
-      env: Object.entries(settings).map(([key, value]) => ({ name: `FORGEJO__${key}`, value })),
-      volumeMounts: [{ name: 'data', mountPath: '/data' }],
-    },
+    gitHost === 'bare' ? bareContainer : forgejoContainer,
     {
       name: 'proxy',
       image: 'nginx:1.31-alpine',
@@ -118,7 +130,8 @@ function forgejo(): void {
     },
   ];
   const volumes = [{ name: 'proxy-config', configMap: { name: 'forgejo-proxy' } }, tlsVolume('forgejo', 'digital signature,server auth')];
-  add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, containers, volumes }, FORGEJO_DATA_SIZE));
+  const security = gitHost === 'bare' ? { securityContext: { fsGroup: AGENT_USER_GROUP } } : {};
+  add(statefulSet('forgejo', 1, { automountServiceAccountToken: false, enableServiceLinks: false, ...security, containers, volumes }, FORGEJO_DATA_SIZE));
 }
 
 // Packages fetched once from the npm registry and kept; publishing is closed, so a build cannot plant a package for another. Browser inspections install their driver through it too.
