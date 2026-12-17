@@ -24,7 +24,7 @@ The model makes one call, `deliver_plan`; the round loop, redelivery and merge o
 - `deliverOne` (`agent/orchestrator.ts:225`) runs `Factory.deliver`, then merges the branch (`integrateDelivery`, :258-262). A merge conflict gets one rework round (:236-243).
 - Coder rounds stop at `MAX_ROUNDS = 3` (`agent/orchestrator.ts:24`, :303).
 - A feature whose failure was the factory's, not the code's, is delivered once more and then integrated (`redeliverFactoryFailures`, :191-207).
-- Integrator calls: `POST /skeleton/candidates`, whose candidate is then built in a sandbox (`checkSkeleton`, `agent/orchestrator.ts:524-527`), `POST /skeleton` (:518-521), `POST /merges` up to `MERGE_ATTEMPTS = 3` times (:555), `POST /promotions` (:580). A 409 on a merge becomes a coder rework (:546-551).
+- Integrator calls: `POST /skeleton/candidates`, whose candidate is then built in a sandbox (`checkSkeleton`, `agent/orchestrator.ts:527-535`; a build still running after `SKELETON_CHECK_MS` is answered as a hang), `POST /skeleton` (:521-524), `POST /merges` up to `MERGE_ATTEMPTS = 3` times (:563), `POST /promotions` (:588). One merge, build and promotion runs at a time across all runs (`oneIntegrationAtATime`, :731), so a candidate does not go stale while another is promoted. A 409 on a merge becomes a coder rework (:565-568).
 - `noteLessons` is started without `await` (:233, :246), so it cannot delay or fail a feature.
 - `consult_advisor` is added to this role when `ADVISOR_MODEL` is set (`agent/agent.ts:55`). The prompt does not name it.
 

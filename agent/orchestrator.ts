@@ -30,6 +30,9 @@ const EXPIRY_DELETE_MS = 10_000;
 const ROOT_PROBE_MS = 5_000;
 // The name a skeleton build check reports its sandbox under, where a feature check reports the feature.
 const SKELETON_CHECK = 'skeleton';
+// The planner waits on the check in one HTTP request, which its client closes after 300 s without a response.
+const SKELETON_CHECK_MS = 240_000;
+const MS_PER_SECOND = 1000;
 
 export type Peers = {
   coders: CoderPool;
@@ -405,8 +408,8 @@ export class Factory {
 
   // The one place a sandbox lives: run it, report it, answer a failed build with its feedback, refuse a status that is neither ready nor built, and destroy it however `use` ends.
   // `use` sees a ready sandbox; a built one goes to `options.built`, which a caller without it treats as an unexpected end.
-  private async withSandbox<T>(sha: string, tag: string | undefined, feature: string, use: (sandbox: Sandbox) => Promise<T>, options: { extra?: object; base?: string; built?: (sandbox: Sandbox) => T | Promise<T> } = {}): Promise<T | { feedback: string }> {
-    const sandbox = await this.runSandbox(sha, tag, options.base);
+  private async withSandbox<T>(sha: string, tag: string | undefined, feature: string, use: (sandbox: Sandbox) => Promise<T>, options: { extra?: object; base?: string; deadline?: number; built?: (sandbox: Sandbox) => T | Promise<T> } = {}): Promise<T | { feedback: string }> {
+    const sandbox = await this.runSandbox(sha, tag, options.base, options.deadline);
     this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases, ...options.extra });
     try {
       if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
@@ -523,7 +526,12 @@ export class Factory {
   // The build feedback when the shared files, committed on integration as a candidate, do not build and start; undefined when they do.
   async checkSkeleton(files: SkeletonFile[]): Promise<string | undefined> {
     const { candidate } = await this.call<{ candidate: string }>(this.peers.integratorUrl, '/skeleton/candidates', { method: 'POST', body: JSON.stringify({ files }) });
-    return this.buildFailure(SKELETON_CHECK, candidate);
+    try {
+      return await this.buildFailure(SKELETON_CHECK, candidate, Date.now() + SKELETON_CHECK_MS);
+    } catch (error) {
+      if (!(error instanceof SandboxTooSlow)) throw error;
+      return `The build did not finish within ${SKELETON_CHECK_MS / MS_PER_SECOND} s: a build step or a test hangs, such as a test that starts the app and never stops it.`;
+    }
   }
 
   async integrate(features: Delivered[]): Promise<Integration> {
@@ -536,7 +544,7 @@ export class Factory {
   async merge(features: Delivered[]): Promise<Merged> {
     const merged: Merged = { lines: [], rework: {}, integrated: [] };
     for (const delivered of features) {
-      const result = await this.integrateOne(delivered);
+      const result = await oneIntegrationAtATime(() => this.integrateOne(delivered));
       merged.lines.push(`${delivered.feature}: ${result.text}`);
       if (result.rework) merged.rework[delivered.feature] = result.rework;
       if (!result.integration) continue;
@@ -546,7 +554,7 @@ export class Factory {
     return merged;
   }
 
-  // Deliveries integrate in parallel: the integrator refuses a candidate that integration moved past, and it is merged again.
+  // The integrator refuses a candidate that integration moved past, and it is merged again; only a push to integration from outside causes that.
   private async integrateOne(delivered: Delivered): Promise<{ text: string; integration?: string; rework?: string }> {
     let refusal = '';
     for (let attempt = 1; attempt <= MERGE_ATTEMPTS; attempt++) {
@@ -585,8 +593,8 @@ export class Factory {
     }
   }
 
-  private async buildFailure(feature: string, candidate: string): Promise<string | undefined> {
-    const result = await this.withSandbox<undefined>(candidate, undefined, feature, async () => undefined, { built: () => undefined });
+  private async buildFailure(feature: string, candidate: string, deadline?: number): Promise<string | undefined> {
+    const result = await this.withSandbox<undefined>(candidate, undefined, feature, async () => undefined, { built: () => undefined, deadline });
     return result?.feedback;
   }
 
@@ -612,12 +620,12 @@ export class Factory {
   }
 
   // One tracked call for the whole wait: the polls beneath it would log a line each second.
-  private runSandbox(sha: string, tag?: string, base?: string): Promise<Sandbox> {
-    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha, tag, base));
+  private runSandbox(sha: string, tag?: string, base?: string, deadline = Infinity): Promise<Sandbox> {
+    return tracked(agentOf(this.peers.launcherUrl), 'sandbox', () => this.polledSandbox(sha, tag, base, deadline));
   }
 
   // A SHA's sandbox may still be shutting down from an earlier check of the same SHA; ask again once it is gone.
-  private async polledSandbox(sha: string, tag?: string, base?: string): Promise<Sandbox> {
+  private async polledSandbox(sha: string, tag?: string, base?: string, deadline = Infinity): Promise<Sandbox> {
     const body = JSON.stringify({ sha, observer: this.peers.observer, ...(tag && { tag }), ...(base && { base }) });
     let sandbox = await this.request<Sandbox>(this.peers.launcherUrl, '/sandboxes', { method: 'POST', body });
     while (sandbox.status === 'destroying' || PENDING_STATUSES.has(sandbox.status)) {
@@ -625,6 +633,10 @@ export class Factory {
       if (Date.now() > sandbox.expiresAt) {
         await this.destroy(sandbox, EXPIRY_DELETE_MS);
         throw new Error(`sandbox ${sandbox.id} still ${sandbox.status} at its expiry`);
+      }
+      if (Date.now() > deadline) {
+        await this.destroy(sandbox, EXPIRY_DELETE_MS);
+        throw new SandboxTooSlow(`sandbox ${sandbox.id} still ${sandbox.status} at the caller's deadline`);
       }
       await sleep(SANDBOX_POLL_MS);
       sandbox = sandbox.status === 'destroying'
@@ -710,6 +722,16 @@ export function coderRequest(feature: string, brief: string, feedback: string, s
     ? `Another coder's last attempt is on \`${startFrom}\`: call \`git_checkout\` with \`from: "${startFrom}"\` to continue it.`
     : 'The branch already holds your last attempt.';
   return `${request}\n\n## Rework\n\n${attempt} The factory checked it:\n\n${feedback}`;
+}
+
+class SandboxTooSlow extends Error {}
+
+// Integrations wait for one another: a candidate built while another one is promoted is refused as stale, then merged and built again.
+let integrationQueue: Promise<unknown> = Promise.resolve();
+function oneIntegrationAtATime<T>(integrate: () => Promise<T>): Promise<T> {
+  const run = integrationQueue.then(integrate);
+  integrationQueue = run.catch(() => undefined);
+  return run;
 }
 
 // A fetch that fails is the factory's fault (token, network), so it is thrown instead of sent to the coder as feedback.

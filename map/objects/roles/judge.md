@@ -32,13 +32,13 @@ Held by code: the floor, the retries, the verdict rule, the order, the key reord
 ## Connected to
 
 - **owns:** the scenario format, the outcome rule, and the verdict shape.
-- **owned-by:** none. `agent/orchestrator.ts:643` calls `POST /verdicts` with `{ feature, address }`.
+- **owned-by:** none. `agent/orchestrator.ts:664` calls `POST /verdicts` with `{ feature, address }`.
 - **joins:** `agent/coder.ts` for `FEATURE_PATTERN`, `isRepository` and `runGit` (`agent/judge.ts:8`); `agent/telemetry.ts` for `recordLlm` and `tracked` (`agent/judge.ts:9`).
 - **looks-like-but-is-not:** the review judge in `agent/reviewer.ts` (`review-judge.md`) reads review findings, not scenarios. It shares the word "judge" only.
 
 ## If you change this
 
-- **Hits:** the response shape is read by the orchestrator's `Verdict` type (`agent/orchestrator.ts:643`). Required scenario fields (`parseScenario`, `:326-332`) apply to every scenarios repo. `CONFIDENCE_FLOOR` changes every probability outcome (`:300-304`).
+- **Hits:** the response shape is read by the orchestrator's `Verdict` type (`agent/orchestrator.ts:664`). Required scenario fields (`parseScenario`, `:326-332`) apply to every scenarios repo. `CONFIDENCE_FLOOR` changes every probability outcome (`:300-304`).
 - **Does not hit:** `agent/reviewer.ts` and `agent/prompts/review-judge.md`; neither imports this file. The sandbox itself: the judge only sends it HTTP requests.
 
 ## Surfaces

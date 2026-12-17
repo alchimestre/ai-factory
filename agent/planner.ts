@@ -45,8 +45,8 @@ export function plannerInstructions(prompt: string, hasDesigner: boolean): strin
 // An Outline refusal quotes every unreadable line after the expected form; the planner needs both to republish.
 const PUBLISH_ERROR_CHARS = 2000;
 const PUBLISH_TIMEOUT_MS = 60_000;
-// The orchestrator answers a skeleton only after building it; this outlasts the default 30-minute build deadline.
-const SKELETON_PUBLISH_TIMEOUT_MS = 2_100_000;
+// The orchestrator answers a skeleton only after building it, within 240 s; undici closes a response not started within 300 s anyway.
+const SKELETON_PUBLISH_TIMEOUT_MS = 290_000;
 
 // The planner hands each finished section of its plan to the orchestrator, which starts the feature without waiting for the reply.
 // With a designer address it can also ask for a design system, which it publishes as the `Design system` section when it arrives.

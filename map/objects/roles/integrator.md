@@ -34,7 +34,7 @@ Citations: `agent/integrator.ts:9-15,39-60,83-120,123-201`
 ## Connected to
 
 - **owns:** the integration branch and the skeleton record in the work clone (`${DATA_DIR}/integration`, `agent/integrator.ts:10`).
-- **owned-by:** the orchestrator, which calls all three routes (`agent/orchestrator.ts:516`, `:546`, `:571`); `deploy/roles.ts:96` lists it as the only caller.
+- **owned-by:** the orchestrator, which calls all three routes (`agent/orchestrator.ts:522`, `:563`, `:588`); `deploy/roles.ts:96` lists it as the only caller.
 - **joins:** `agent/coder.ts` (`FEATURE_PATTERN`, `INTEGRATION`, `isRepository`, `runGit`, imported at `agent/integrator.ts:5`), `agent/skeleton.ts` (`skeletonProblem`, `SKELETON_COMMIT_SUBJECT`, :6), and `agent/reviewer.ts` (`freshBase`, `gitIn`, `agent/reviewer.ts:7`).
 - **looks-like-but-is-not:** the coder's feature branches. The coder pushes `agents/<pod>/<feature>` (`agent/coder.ts:134`); the integrator only reads them.
 
@@ -48,7 +48,7 @@ Citations: `agent/integrator.ts:9-15,39-60,83-120,123-201`
 | Surface | Role |
 |---|---|
 | orchestrator | writes: calls `/skeleton/candidates`, `/skeleton`, `/merges`, `/promotions`; reads the replies |
-| coder | writes: its branches are merged; restores skeleton files on rework (`agent/orchestrator.ts:551`) |
+| coder | writes: its branches are merged; restores skeleton files on rework (`agent/orchestrator.ts:568`) |
 | reviewer | reads: `freshBase` and `gitIn` set its checkout |
 | push gate | reads: matches the skeleton commit subject (`agent/push-gate.ts:3`) |
 

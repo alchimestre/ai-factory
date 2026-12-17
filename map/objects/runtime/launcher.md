@@ -35,7 +35,7 @@ Known limits:
 ## Connected to
 
 - **owns:** the sandbox lifecycle in the cluster (claim, jobs, pods, service, policies) and the archive endpoint. `launcher/docker.ts` owns the same lifecycle on local Docker.
-- **owned-by:** the orchestrator calls it (`agent/orchestrator.ts:607-632` for `/sandboxes` and `:429` for inspections). `agent/agent.ts:170` reads `LAUNCHER_URL`.
+- **owned-by:** the orchestrator calls it (`agent/orchestrator.ts:623-648` for `/sandboxes` and `:435` for inspections). `agent/agent.ts:170` reads `LAUNCHER_URL`.
 - **joins:** `launcher/sandbox.ts` (shapes and state rules), `launcher/inspection.ts` and `launcher/browser-job.ts` (inspection), `launcher/docker.ts`.
 - **looks-like-but-is-not:** `viewer/server.ts` reads sandbox pods by label. It never calls the launcher.
 

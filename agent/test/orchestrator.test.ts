@@ -489,6 +489,20 @@ test('a sandbox that is still pending at its expiry is deleted before the timeou
   assert.deepEqual(calls.at(-1), { url: 'http://launcher.test/sandboxes/sb-9', method: 'DELETE' });
 });
 
+const UNEXPIRED_MS = 60_000;
+
+test('a skeleton build still running at the check deadline is deleted and answered as a hang', async () => {
+  const pending = { id: 'sb-9', status: 'building', phases: {}, address: '', expiresAt: Date.now() + UNEXPIRED_MS };
+  const { factory, calls } = launcherFactory((_url, init) => (init.method === 'DELETE' ? new Response('{}') : Response.json(pending)));
+  const polled = factory as unknown as { polledSandbox: (sha: string, tag?: string, base?: string, deadline?: number) => Promise<unknown> };
+  Object.assign(factory, {
+    call: async () => ({ candidate: NEW_SHA }),
+    runSandbox: (sha: string) => polled.polledSandbox(sha, undefined, undefined, Date.now() - 1),
+  });
+  assert.match(await factory.checkSkeleton([{ path: 'server.js', content: 'x' }]) ?? '', /did not finish within 240 s: a build step or a test hangs/);
+  assert.deepEqual(calls.at(-1), { url: 'http://launcher.test/sandboxes/sb-9', method: 'DELETE' });
+});
+
 test('a failing delete at expiry is logged and the timeout error is still thrown', async () => {
   const pending = { id: 'sb-9', status: 'building', phases: {}, address: '', expiresAt: Date.now() - 1 };
   const { factory, logs } = launcherFactory((_url, init) => (init.method === 'DELETE' ? new Response('nope', { status: 500 }) : Response.json(pending)));
@@ -538,6 +552,30 @@ test('promotions always refused with 409 exhaust the merge attempts with the usu
     assert.match(merged.lines[0], /integration did not move after 3 merges: integration moved/);
     assert.equal(promotions(), 3);
   });
+});
+
+const INTEGRATOR_LATENCY_MS = 10;
+
+test('two deliveries integrating at once merge and promote one after the other, so neither candidate goes stale', async () => {
+  const calls: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', async () => {
+      calls.push(req.url ?? '');
+      await wait(INTEGRATOR_LATENCY_MS);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(req.url === '/merges' ? { status: 'merged', candidate: NEW_SHA, sameTree: true } : { integration: NEW_SHA }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  try {
+    const integratorUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const factoryOf = (run: string) => new Factory({ coders: new CoderPool([]), ...NO_PEERS, integratorUrl }, run, () => {});
+    await Promise.all([factoryOf('a').merge([DELIVERED]), factoryOf('b').merge([{ ...DELIVERED, feature: 'count', branch: 'agents/coder-1/count' }])]);
+    assert.deepEqual(calls, ['/merges', '/promotions', '/merges', '/promotions']);
+  } finally {
+    server.close();
+  }
 });
 
 test('a promotion answered with 500 still throws', async () => {

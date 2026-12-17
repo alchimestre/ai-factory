@@ -22,14 +22,14 @@ A feature that fails its scenarios must not reach integration, so the judge runs
 ## Steps
 
 1. `agent/orchestrator.ts:370-374` (`check`) starts a sandbox with `withSandbox` (`:405-416`, `POST /sandboxes` at `:613` through `runSandbox`) and calls `judgeAndRebuild` (`:453-461`).
-2. `agent/orchestrator.ts:642-644` (`askJudge`) posts to `/verdicts` on the judge.
+2. `agent/orchestrator.ts:663-665` (`askJudge`) posts to `/verdicts` on the judge.
 3. `agent/judge.ts:71-86` (`handle`) loads the scenarios (`readScenarios`, `:315-324`), refuses an empty set with 422 (`:78`), waits for the sandbox, and judges through `judgeScenarios` (`:98-116`).
 4. `agent/judge.ts:300-304` (`outcomeOf`) maps each scenario to pass, fail or unsure against `CONFIDENCE_FLOOR` (`agent/judge.ts:21`, default `0.7`).
 5. `agent/orchestrator.ts:376-387` maps the verdict: unsure with a person available becomes `undecided` (`:377`), pass goes on to inspection (`:380`), and failed scenarios become feedback (`:387`).
-6. `agent/orchestrator.ts:520-538` (`integrate`, `merge`) posts to `/merges` through `integrateOne` (`:541-566`, `POST /merges` at `:546`).
+6. `agent/orchestrator.ts:537-555` (`integrate`, `merge`) posts to `/merges` through `integrateOne` (`:558-583`, `POST /merges` at `:563`), one integration at a time (`oneIntegrationAtATime`, `:731`).
 7. `agent/integrator.ts:51-62` routes `/merges`. `agent/integrator.ts:83-109` (`mergeFeature`) checks ancestry (`:86`), merges with `--no-ff` (`:90`), aborts on conflict (`:91-96`), and checks the skeleton (`:101-104`).
-8. `agent/orchestrator.ts:555-566` returns rework on a conflict (`:555`) or a build failure of the merged candidate (`:559`). It posts `/promotions` (`:560`, `agent/integrator.ts:71-76`) and retries the merge when a promotion is refused, up to `MERGE_ATTEMPTS` (`:542`).
-9. `agent/orchestrator.ts:586-603` (`judgeIntegration`, `judgeOne`) judges every merged feature on the built tip.
+8. `agent/orchestrator.ts:572-583` returns rework on a conflict (`:572`) or a build failure of the merged candidate (`:575`). It posts `/promotions` (`:577`, `agent/integrator.ts:73-78`) and retries the merge when a promotion is refused, up to `MERGE_ATTEMPTS` (`:560`).
+9. `agent/orchestrator.ts:603-620` (`judgeIntegration`, `judgeOne`) judges every merged feature on the built tip.
 10. `agent/orchestrator.ts:225-262` (`deliverOne`, `integrateDelivery`) runs the feature and merges it, with one conflict rework at `:240-250`.
 
 ## If you change this
