@@ -258,7 +258,7 @@ FACTORY=factory bench/orchestrator.sh app results.jsonl 1
 | `bench/specs/toolbox` | slugify, celsius, wordcount as separate apps |
 | `bench/specs/ui` | a feedback form page; exercises the designer and the ui and ux reviews' browser evidence (set `roles.designer`) |
 
-Before a new run, delete `integration` in the `code` repository: coders start from it when it exists. To compare models, deploy one factory per model set and run the same spec on each.
+Each rep deletes the `code` repository and recreates it with `deploy/forgejo-setup.sh`, so its coders start from a new `main`. To compare models, deploy one factory per model set and run the same spec on each.
 
 ## Build a project
 

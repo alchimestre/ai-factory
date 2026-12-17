@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: FACTORY=<namespace> bench/orchestrator.sh <spec> <results.jsonl> <reps>
 # Sends bench/specs/<spec>/spec.md to the factory's orchestrator once per rep, with the models of its config.
-# Each run gets fresh feature names, so no branch or scenario set is reused. To compare models, deploy one factory per model set.
+# Each run gets fresh feature names, so no branch or scenario set is reused, and a new `code` repository, as a new factory has.
+# To compare models, deploy one factory per model set.
 set -euo pipefail
 ns=${FACTORY:?set FACTORY to the factory namespace}
 spec_dir="$(dirname "$0")/specs/$1"
@@ -11,7 +12,16 @@ coder_model=$(model_of coder)
 model=$(model_of orchestrator)
 planner_model=$(model_of planner)
 label=$(echo "$ns-$model-planner-$planner_model" | tr '/:.' '---')
+# Forgejo refuses to delete the protected `integration` branch, so the whole repository goes and forgejo-setup.sh recreates it with its rules.
+reset_code_repository() {
+  local forgejo=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo --) password
+  password=$(openssl rand -hex 16)
+  "${forgejo[@]}" su-exec git forgejo admin user change-password --username factory --password "$password" --must-change-password=false >/dev/null
+  "${forgejo[@]}" curl -sf -u "factory:$password" -X DELETE http://127.0.0.1:3000/api/v1/repos/factory/code >/dev/null
+  "$(dirname "$0")/../deploy/forgejo-setup.sh" "$ns" >/dev/null
+}
 for rep in $(seq "$reps"); do
+  reset_code_repository
   run=$(date +%s | tail -c 7)
   for set_dir in "$spec_dir"/scenarios/*/; do
     set_name=$(basename "$set_dir")
