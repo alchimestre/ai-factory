@@ -1,0 +1,16 @@
+name: python
+sandbox:
+  buildImage: python:3.15.3-slim
+  buildCommand: |
+    set -e
+    python -m venv .venv
+    . .venv/bin/activate
+    if [ -f requirements.txt ]; then pip install --disable-pip-version-check -r requirements.txt; fi
+    python -m pytest --version >/dev/null 2>&1 || pip install --disable-pip-version-check pytest==9.2.0
+    # pytest exits 5 when it collects no test, as in a fresh repository
+    python -m pytest -q || [ $? -eq 5 ]
+  runCommand: if [ -f app.py ]; then exec .venv/bin/python app.py; fi
+  allowedHosts: [pypi.org, files.pythonhosted.org]
+  env:
+    PIP_CACHE_DIR: ${BUILD_CACHE}/pip
+    PYTHONDONTWRITEBYTECODE: "1"
