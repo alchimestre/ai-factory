@@ -10,7 +10,7 @@ import {
   callerName, createServer, HTTP_ACCEPTED, HTTP_BAD_REQUEST, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  AGENT_PORT, APP_PORT, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, type Sandbox, sandboxId, sandboxStatus, startError,
+  AGENT_PORT, APP_PORT, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, deadlineReport, type TimedLine, type Sandbox, sandboxId, sandboxStatus, startError,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { type Exit, LABEL_KEY } from '../deploy/destroy.ts';
@@ -30,6 +30,8 @@ export const PIDS_LIMIT = 512;
 type LocalSandbox = Sandbox & { failureLog?: string; port?: number; teardown?: Promise<void> };
 const DEFAULT_DOCKER_TIMEOUT_MS = 60_000;
 type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable; timeoutMs?: number };
+const MAX_TIMED_LINES = 1_000;
+type DeadlineExit = Exit & { deadline: true; startMs: number; stopMs: number; lines: TimedLine[] };
 type Archive = { stdout: Readable | null; exit: Promise<Exit> };
 // The side effects: the docker command runner and the git archive of a commit. Functions take them as a parameter, defaulting to the real ones; tests pass fakes.
 export type Deps = { docker: (args: string[], options?: DockerOptions) => Promise<Exit>; archive: (sha: string) => Archive };
@@ -266,8 +268,12 @@ function cacheArgs(): string[] {
 function record(sandbox: LocalSandbox, phase: 'fetch' | 'build', exit: Exit): boolean {
   if (sandbox.deleting) return false;
   sandbox[phase] = exit.code === 0 ? 'succeeded' : 'failed';
-  if (exit.code !== 0) sandbox.failureLog = tail(exit.output);
+  if (exit.code !== 0) sandbox.failureLog = phase === 'build' && (exit as DeadlineExit).deadline ? deadlineLog(exit as DeadlineExit) : tail(exit.output);
   return exit.code === 0;
+}
+
+function deadlineLog({ output, startMs, stopMs, lines }: DeadlineExit): string {
+  return deadlineReport({ seconds: config.buildDeadlineSeconds, startMs, stopMs, lines, tail: tail(output) });
 }
 
 // Published on loopback only: the judge reaches the app, other machines do not.
@@ -374,13 +380,20 @@ function gitArchive(sha: string): Archive {
 
 // A shell as PID 1 ignores SIGTERM, so a phase past its deadline is removed rather than signalled.
 // A call without its own deadline is killed after timeoutMs and rejects.
-function runDocker(args: string[], { deadlineSeconds, container, input, timeoutMs = DEFAULT_DOCKER_TIMEOUT_MS }: DockerOptions = {}, spawnFn: typeof spawn = spawn): Promise<Exit> {
+// A phase its own deadline timer removed comes back with deadline: true, when it started and stopped and its timed output lines.
+function runDocker(args: string[], { deadlineSeconds, container, input, timeoutMs = DEFAULT_DOCKER_TIMEOUT_MS }: DockerOptions = {}, spawnFn: typeof spawn = spawn, now: () => number = Date.now): Promise<Exit> {
   const child = spawnFn('docker', args, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   if (input && child.stdin) input.pipe(child.stdin);
-  const exited = exitOf(child, [child.stdout, child.stderr]);
+  const startMs = now();
+  const lines: TimedLine[] = [];
+  const exited = exitOf(child, [child.stdout, child.stderr], lines, now);
   if (deadlineSeconds && container) {
-    const deadline = setTimeout(() => void runDocker(['rm', '--force', container]).catch(() => undefined), deadlineSeconds * MS_PER_SECOND);
-    return exited.finally(() => clearTimeout(deadline));
+    let stopMs: number | undefined;
+    const deadline = setTimeout(() => {
+      stopMs = now();
+      void runDocker(['rm', '--force', container], {}, spawnFn, now).catch(() => undefined);
+    }, deadlineSeconds * MS_PER_SECOND);
+    return exited.finally(() => clearTimeout(deadline)).then((exit): Exit => (stopMs === undefined ? exit : { ...exit, deadline: true, startMs, stopMs, lines } as DeadlineExit));
   }
   let limit: NodeJS.Timeout | undefined;
   const timedOut = new Promise<Exit>((_, reject) => {
@@ -392,12 +405,28 @@ function runDocker(args: string[], { deadlineSeconds, container, input, timeoutM
   return Promise.race([exited, timedOut]).finally(() => clearTimeout(limit));
 }
 
-function exitOf(child: ChildProcess, outputs: (Readable | null)[]): Promise<Exit> {
+// With `lines`, also records each output line with its arrival time (the newest MAX_TIMED_LINES).
+function exitOf(child: ChildProcess, outputs: (Readable | null)[], lines?: TimedLine[], now: () => number = Date.now): Promise<Exit> {
   const { promise, resolve } = Promise.withResolvers<Exit>();
   const retained = createTail(BUILD_LOG_TAIL_BYTES);
-  for (const output of outputs) output?.on('data', (chunk: Buffer) => retained.push(chunk));
+  let pending = '';
+  let pendingAt = 0;
+  for (const output of outputs) {
+    output?.on('data', (chunk: Buffer) => {
+      retained.push(chunk);
+      if (!lines) return;
+      pendingAt = now();
+      const complete = (pending + chunk.toString('utf8')).split('\n');
+      pending = complete.pop() ?? '';
+      for (const line of complete) lines.push({ at: pendingAt, line });
+      if (lines.length > MAX_TIMED_LINES) lines.splice(0, lines.length - MAX_TIMED_LINES);
+    });
+  }
   child.once('error', (error) => resolve({ code: -1, output: String(error) }));
-  child.once('close', (code) => resolve({ code: code ?? -1, output: retained.toString() }));
+  child.once('close', (code) => {
+    if (lines && pending) lines.push({ at: pendingAt, line: pending });
+    resolve({ code: code ?? -1, output: retained.toString() });
+  });
   return promise;
 }
 

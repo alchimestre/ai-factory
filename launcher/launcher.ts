@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog,
+  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog, deadlineExceeded, deadlineStop, BUILD_DEADLINE_SECONDS,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths,
   ARCHIVE_PORT, AGENT_PORT, DEFAULT_TTL_SECONDS, MS_PER_SECOND,
 } from './sandbox.ts';
@@ -115,7 +115,17 @@ async function describe(id: string) {
   const sandbox = observe(claim, byName(jobs.items), byName(pods.items));
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
-  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: failureLog(pods.items, phases), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: failureLog(pods.items, phases, await buildDeadlineStop(jobs.items, pods.items, phases.build)), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+}
+
+// The killed build script wrote no termination message, so a deadline stop is reported from the pod log.
+async function buildDeadlineStop(jobs: KubeObject[], pods: KubeObject[], build: string | undefined) {
+  const job = jobs.find((item) => item.metadata.name.endsWith('-build'));
+  if (build !== 'failed' || !job || !deadlineExceeded(job)) return undefined;
+  const pod = pods.find((candidate) => candidate.metadata.labels?.phase === 'build');
+  const path = pod && `${KINDS.pod}/${pod.metadata.name}/log?container=build&timestamps=true&tailLines=1000`;
+  const podLog = path ? await kubeText(path).catch(() => '') : '';
+  return deadlineStop(job, podLog, config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS);
 }
 
 const browserKube: BrowserKube = {

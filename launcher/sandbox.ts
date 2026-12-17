@@ -64,11 +64,45 @@ export interface SandboxConfig {
   buildDeadlineSeconds?: number;
 }
 
-interface Condition { type: string; status: string; reason?: string }
+interface Condition { type: string; status: string; reason?: string; lastTransitionTime?: string }
 interface ContainerStatus { state?: { terminated?: { message?: string } } }
 export interface KubeObject {
   metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string>; deletionTimestamp?: string };
-  status?: { phase?: string; podIP?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
+  status?: { phase?: string; podIP?: string; startTime?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
+}
+
+// One line of build output and when it arrived (ms since the epoch).
+export type TimedLine = { at: number; line: string };
+// What a build stopped by its deadline leaves: the deadline, when the build started and stopped, its timed lines and the log tail to show.
+export type DeadlineStop = { seconds: number; startMs: number; stopMs: number; lines: TimedLine[]; tail: string };
+
+// The coder's view of a deadline stop: how long the build had been quiet, its last line, then the log tail.
+export function deadlineReport({ seconds, startMs, stopMs, lines, tail }: DeadlineStop): string {
+  const last = lines.at(-1);
+  const quiet = Math.floor((stopMs - (last?.at ?? startMs)) / MS_PER_SECOND);
+  return `Build stopped at the ${Math.trunc(seconds)} s deadline; the last output came ${quiet} s before the stop:\n${last?.line ?? ''}\n${tail}`;
+}
+
+const LOG_TIMESTAMP = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z (.*)$/;
+
+// A pod log read with timestamps=true: each line starts with an RFC 3339 time. Lines without one are skipped.
+export function timedLines(log: string): TimedLine[] {
+  const lines: TimedLine[] = [];
+  for (const text of log.split('\n')) {
+    const match = LOG_TIMESTAMP.exec(text);
+    if (match) lines.push({ at: Date.parse(`${match[1]}.${(match[2] ?? '').padEnd(3, '0').slice(0, 3)}Z`), line: match[3] });
+  }
+  return lines;
+}
+
+// The deadline stop of a build Job, from its pod log (read with timestamps).
+export function deadlineStop(job: KubeObject, podLog: string, seconds: number): DeadlineStop {
+  const lines = timedLines(podLog);
+  const failed = (job.status?.conditions ?? []).find((c) => c.type === 'Failed' && c.reason === 'DeadlineExceeded');
+  const tail = Buffer.from(lines.map((l) => l.line).join('\n')).subarray(-BUILD_LOG_TAIL_BYTES).toString('utf8');
+  const stopMs = Date.parse(failed?.lastTransitionTime ?? '') || Date.now();
+  const startMs = Date.parse(job.status?.startTime ?? '') || stopMs;
+  return { seconds, startMs, stopMs, lines, tail };
 }
 
 const TAG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -190,8 +224,9 @@ export function podState(pod: KubeObject | undefined): RunState | undefined {
 }
 
 // The end of the failed phase's log: the build's tail, or the app's last output when it exits at start.
-export function failureLog(pods: KubeObject[], phases: Record<string, string | undefined>): string | undefined {
+export function failureLog(pods: KubeObject[], phases: Record<string, string | undefined>, deadline?: DeadlineStop): string | undefined {
   const failed = Object.entries(phases).find(([, state]) => state === 'failed')?.[0];
+  if (deadline && failed === 'build') return deadlineReport(deadline);
   const pod = pods.find((candidate) => candidate.metadata.labels?.phase === failed);
   return pod?.status?.containerStatuses?.[0]?.state?.terminated?.message;
 }
