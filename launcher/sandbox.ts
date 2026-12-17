@@ -68,7 +68,7 @@ interface Condition { type: string; status: string; reason?: string; lastTransit
 interface ContainerStatus { state?: { terminated?: { message?: string } } }
 export interface KubeObject {
   metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string>; deletionTimestamp?: string };
-  status?: { phase?: string; podIP?: string; startTime?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
+  status?: { phase?: string; active?: number; podIP?: string; startTime?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
 }
 
 // One line of build output and when it arrived (ms since the epoch).
@@ -105,6 +105,35 @@ export function deadlineStop(job: KubeObject, podLog: string, seconds: number): 
   return { seconds, startMs, stopMs, lines, tail };
 }
 
+// What enforcing a build deadline needs from the cluster and the clock.
+export interface DeadlineDeps {
+  now: () => number;
+  seconds: number;
+  readLog: (podName: string) => Promise<string>;
+  deleteJob: (jobName: string) => Promise<void>;
+}
+
+// Stops a build Job that ran past its deadline while its pod and log still exist, and keeps the report in memory (per sandbox id).
+// Returns the report once the build was stopped, undefined while it is within its deadline.
+export function enforceBuildDeadline(kept: Map<string, Promise<string>>, id: string, job: KubeObject | undefined, pods: KubeObject[], deps: DeadlineDeps): Promise<string> | undefined {
+  const existing = kept.get(id);
+  if (existing) return existing;
+  const startMs = Date.parse(job?.status?.startTime ?? '');
+  if (!job || Number.isNaN(startMs) || jobState(job) !== 'running' || !((job.status?.active ?? 0) >= 1)) return undefined;
+  const stopMs = deps.now();
+  if (!(stopMs - startMs > deps.seconds * MS_PER_SECOND)) return undefined;
+  const pod = pods.find((candidate) => candidate.metadata.labels?.phase === 'build');
+  const report = (async () => {
+    const podLog = pod ? await deps.readLog(pod.metadata.name).catch(() => '') : '';
+    await deps.deleteJob(job.metadata.name).catch(() => undefined);
+    return deadlineReport({ ...deadlineStop(job, podLog, deps.seconds), stopMs });
+  })();
+  kept.set(id, report);
+  return report;
+}
+
+// The Job's own deadline is only a backstop for a launcher that restarted.
+export const BUILD_BACKSTOP_SECONDS = 60;
 const TAG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const MAX_TAG_LENGTH = 20;
 
@@ -280,7 +309,7 @@ export function buildJob(id: string, config: SandboxConfig) {
     volumeMounts: [{ name: 'work', mountPath: WORK_DIR }, { name: 'cache', mountPath: CACHE_DIR }],
   };
   const cache = { name: 'cache', persistentVolumeClaim: { claimName: BUILD_CACHE_CLAIM } };
-  return job(id, 'build', config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS, container, config, { dnsConfig: NDOTS_DNS_CONFIG }, [cache]);
+  return job(id, 'build', (config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS) + BUILD_BACKSTOP_SECONDS, container, config, { dnsConfig: NDOTS_DNS_CONFIG }, [cache]);
 }
 
 export function runPod(id: string, config: SandboxConfig) {

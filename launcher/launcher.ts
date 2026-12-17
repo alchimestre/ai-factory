@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog, deadlineExceeded, deadlineStop, BUILD_DEADLINE_SECONDS,
+  SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog, deadlineExceeded, deadlineStop, enforceBuildDeadline, BUILD_DEADLINE_SECONDS,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths,
   ARCHIVE_PORT, AGENT_PORT, DEFAULT_TTL_SECONDS, MS_PER_SECOND,
 } from './sandbox.ts';
@@ -110,12 +110,41 @@ async function requireSingleReplica(role: string): Promise<void> {
 
 async function describe(id: string) {
   const claim = await kube<KubeObject>('GET', `${KINDS.claim}/${id}`);
+  const keptReport = keptDeadlines.get(id);
+  if (keptReport) {
+    // The build was stopped at its deadline: no Job or pod listing is needed.
+    const stopped = observe(claim, new Map(), new Map());
+    stopped.fetch = 'succeeded';
+    stopped.build = 'failed';
+    const phases = { fetch: stopped.fetch, build: stopped.build, run: stopped.run };
+    return { id, sha: stopped.sha, observer: stopped.observer, status: sandboxStatus(stopped), phases, failureLog: await keptReport, address: address(id, config.namespace), expiresAt: stopped.expiresAt };
+  }
   const selector = `?labelSelector=${encodeURIComponent(`${SANDBOX_LABEL}=${id}`)}`;
   const [jobs, pods] = await Promise.all([kube<KubeList>('GET', KINDS.job + selector), kube<KubeList>('GET', KINDS.pod + selector)]);
   const sandbox = observe(claim, byName(jobs.items), byName(pods.items));
+  const kept = await stopLateBuild(sandbox, jobs.items, pods.items);
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
-  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: failureLog(pods.items, phases, await buildDeadlineStop(jobs.items, pods.items, phases.build)), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: kept ?? failureLog(pods.items, phases, await buildDeadlineStop(jobs.items, pods.items, phases.build)), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+}
+
+// Reports of builds the launcher stopped at their deadline; kept in memory only, by sandbox id.
+const keptDeadlines = new Map<string, Promise<string>>();
+const deadlineDeps = {
+  now: Date.now,
+  seconds: config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS,
+  readLog: (podName: string) => kubeText(`${KINDS.pod}/${podName}/log?container=build&timestamps=true&tailLines=1000`),
+  deleteJob: async (jobName: string) => void await kube('DELETE', `${KINDS.job}/${jobName}?propagationPolicy=Background`).catch(ignoreMissing),
+};
+
+// Stops the sandbox's build when it ran past its deadline, marking it failed; returns the kept report.
+async function stopLateBuild(sandbox: Sandbox, jobs: KubeObject[], pods: KubeObject[]): Promise<string | undefined> {
+  const job = jobs.find((item) => item.metadata.name === `${sandbox.id}-build`);
+  const own = pods.filter((pod) => pod.metadata.labels?.[SANDBOX_LABEL] === sandbox.id);
+  const report = enforceBuildDeadline(keptDeadlines, sandbox.id, job, own, deadlineDeps);
+  if (!report) return undefined;
+  sandbox.build = 'failed';
+  return report;
 }
 
 // The killed build script wrote no termination message, so a deadline stop is reported from the pod log.
@@ -165,6 +194,7 @@ async function reconcile(): Promise<void> {
   const podsByName = byName(pods.items);
   for (const claim of claims.items) {
     const sandbox = observe(claim, jobsByName, podsByName);
+    await stopLateBuild(sandbox, jobs.items, pods.items);
     // One sandbox the cluster refuses must not stop the others from advancing.
     await advance(sandbox, nextAction(sandbox, Date.now())).catch((error: Error) => log('sandbox step failed', { id: sandbox.id, error: error.message }));
   }
@@ -189,6 +219,7 @@ async function removeSandbox(id: string): Promise<void> {
     const deletions = items.map((item) => kube('DELETE', `${KINDS[kind]}/${item.metadata.name}?propagationPolicy=Background`).catch(ignoreMissing));
     await Promise.all(deletions);
   }
+  keptDeadlines.delete(id);
   for (const [token, entry] of archiveTokens) if (entry.id === id) archiveTokens.delete(token);
 }
 
