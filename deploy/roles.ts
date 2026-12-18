@@ -4,6 +4,12 @@ import { REVIEW_MERGES } from '../agent/reviewer.ts';
 import type { CustomModel, CustomProvider } from '../agent/model.ts';
 import type { SandboxSettings } from './extensions.ts';
 import { parseQuota, type QuotaConfig } from '../agent/quota.ts';
+import { APP_PORT, RENDER_PORT } from '../launcher/sandbox.ts';
+
+// The addresses the launcher hands out for a sandbox in `namespace`: the app on APP_PORT and the renderer on RENDER_PORT.
+export function sandboxAddressPattern(namespace: string): string {
+  return `^sb-[a-z0-9-]+\\.${namespace}\\.svc:(${APP_PORT}|${RENDER_PORT})$`;
+}
 
 export type Role = { model: string; replicas?: number; contextTokens?: number };
 type JudgeRole = Role & { confidenceFloor?: number };

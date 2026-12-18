@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentSpecs, humanTimeoutOf, type FactoryConfig } from '../roles.ts';
+import { agentSpecs, humanTimeoutOf, sandboxAddressPattern, type FactoryConfig } from '../roles.ts';
 
 const model = 'anthropic/claude-sonnet-5-5:medium';
 const config: FactoryConfig = {
@@ -19,6 +19,15 @@ const config: FactoryConfig = {
 };
 const specs = agentSpecs(config, { agentUrl: () => '', codeRepo: '', scenariosRepo: '', sandboxAddressPattern: '' });
 const envNames = (role: string) => specs.find((spec) => spec.role === role)?.env.map((entry) => entry.name) ?? [];
+
+test('the sandbox address pattern matches the app and the renderer of a sandbox and nothing else', () => {
+  const pattern = new RegExp(sandboxAddressPattern('sandboxes'));
+  assert.ok(pattern.test('sb-abc-1.sandboxes.svc:8080'));
+  assert.ok(pattern.test('sb-abc-1.sandboxes.svc:8090'));
+  assert.equal(pattern.test('sb-abc-1.sandboxes.svc:9000'), false);
+  assert.equal(pattern.test('evil.example.svc:8090'), false);
+  assert.equal(pattern.test('sb-abc-1.other.svc:8090'), false);
+});
 
 test('the orchestrator is built with the advisor', () => {
   assert.ok(envNames('orchestrator').includes('ADVISOR_MODEL'));

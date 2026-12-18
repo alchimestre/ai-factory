@@ -4,9 +4,9 @@ import { dirname, resolve } from 'node:path';
 import { ApiObject, App, Chart } from 'cdk8s';
 import { parse } from 'yaml';
 import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment, type Extension } from './extensions.ts';
-import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
+import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, sandboxAddressPattern, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
-import { AGENT_PORT, APP_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
+import { AGENT_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
 
 type PodEnv = { name: string; value?: string; valueFrom?: object };
 type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
@@ -201,7 +201,7 @@ function agents(): void {
     agentUrl,
     codeRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/code.git`,
     scenariosRepo: `https://forgejo-0.forgejo.${ns}.svc/factory/scenarios.git`,
-    sandboxAddressPattern: `^sb-[a-z0-9-]+\\.${sandboxNs}\\.svc:${APP_PORT}$`,
+    sandboxAddressPattern: sandboxAddressPattern(sandboxNs),
   };
   for (const { script, ...spec } of agentSpecs(config, addresses)) {
     const selfUrl = spec.port === 'a2a' ? [value('AGENT_URL', `https://$(POD_NAME).${spec.role}.${ns}.svc:${AGENT_PORT}`)] : [];

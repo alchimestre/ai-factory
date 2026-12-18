@@ -1,4 +1,4 @@
-import { ARCHIVE_PORT, DNS_PORT, KUBE_DNS_PEER, NPM_CACHE_POD, npmCachePeer } from '../launcher/sandbox.ts';
+import { ARCHIVE_PORT, DNS_PORT, KUBE_DNS_PEER, NPM_CACHE_POD, RENDER_LABEL, npmCachePeer } from '../launcher/sandbox.ts';
 
 const HTTPS_PORT = 443;
 export const NPM_CACHE_PORT = 4873;
@@ -17,8 +17,27 @@ export function sandboxPolicies(agentsNs: string, sandboxNs: string, egress: 'ci
       spec: { podSelector: { matchLabels: { phase: 'fetch' } }, policyTypes: ['Egress'], egress: [{ to: [launcherPods], ports: [{ port: ARCHIVE_PORT }] }] },
     },
     egress === 'cilium' ? ciliumBuildEgress(metadata('build-registry-only'), agentsNs, allowedHosts) : openBuildEgress(metadata('build-https'), agentsNs),
+    renderEgress(metadata('render-egress'), agentsNs),
     ...launcherAccess(agentsNs, sandboxNs),
   ];
+}
+
+// The renderer sits in the app's pod, which only sandboxes asked to render label: it loads the app over loopback, so its egress reaches only cluster DNS and the npm cache, nothing else.
+// Ingress on the render port is granted per sandbox, to the judge only, by the same policy as the app port (observerPolicy).
+export function renderEgress(metadata: object, agentsNs: string): object {
+  return {
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata,
+    spec: {
+      podSelector: { matchLabels: { phase: 'run', [RENDER_LABEL]: 'true' } },
+      policyTypes: ['Egress'],
+      egress: [
+        { to: [KUBE_DNS_PEER], ports: [{ port: DNS_PORT, protocol: 'UDP' }, { port: DNS_PORT, protocol: 'TCP' }] },
+        { to: [npmCachePeer(agentsNs)], ports: [{ port: NPM_CACHE_PORT, protocol: 'TCP' }] },
+      ],
+    },
+  };
 }
 
 // Builds take packages through the factory's pull-through cache; they cannot publish to it, so one build cannot poison another.

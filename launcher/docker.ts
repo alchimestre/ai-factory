@@ -10,11 +10,12 @@ import {
   callerName, createServer, HTTP_ACCEPTED, HTTP_BAD_REQUEST, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  AGENT_PORT, APP_PORT, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, deadlineReport, type TimedLine, type Sandbox, sandboxId, sandboxStatus, startError,
+  AGENT_PORT, APP_PORT, RENDER_PORT, RENDERER_GRACE_MS, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, deadlineReport, type TimedLine, type Sandbox, sandboxId, sandboxStatus, startError,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { type Exit, LABEL_KEY } from '../deploy/destroy.ts';
 import { createTail } from './tail.ts';
+import { renderEnv } from './renderer.ts';
 import {
   browserCommand, browserEnv, BUDGET_EXIT_CODE, DEFAULT_BROWSER_IMAGE, INSPECTION_DEADLINE_MS, InspectionError, InspectionTimeout, inspectionStatus, MAX_OUTPUT_BYTES, OutputTooLarge, parseInspections, parsePaths, TOTAL_DEADLINE_MS,
 } from './inspection.ts';
@@ -27,14 +28,15 @@ const WORK_DIR = '/work';
 const LOOPBACK = '127.0.0.1';
 export const PIDS_LIMIT = 512;
 
-type LocalSandbox = Sandbox & { failureLog?: string; port?: number; teardown?: Promise<void> };
+type LocalSandbox = Sandbox & { failureLog?: string; port?: number; renderPort?: number; renderFailed?: boolean; teardown?: Promise<void> };
 const DEFAULT_DOCKER_TIMEOUT_MS = 60_000;
 type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable; timeoutMs?: number };
 const MAX_TIMED_LINES = 1_000;
 type DeadlineExit = Exit & { deadline: true; startMs: number; stopMs: number; lines: TimedLine[] };
 type Archive = { stdout: Readable | null; exit: Promise<Exit> };
 // The side effects: the docker command runner and the git archive of a commit. Functions take them as a parameter, defaulting to the real ones; tests pass fakes.
-export type Deps = { docker: (args: string[], options?: DockerOptions) => Promise<Exit>; archive: (sha: string) => Archive };
+// rendererGraceMs: how long a renderer that has not answered is given once the app has; tests set a few ms.
+export type Deps = { docker: (args: string[], options?: DockerOptions) => Promise<Exit>; archive: (sha: string) => Archive; rendererGraceMs?: number };
 const realDeps: Deps = { docker: runDocker, archive: gitArchive };
 
 const factory = required('FACTORY_NAME');
@@ -73,8 +75,9 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   const [, collection, id, action] = new URL(request.url ?? '/', 'http://launcher').pathname.split('/');
   if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
   if (request.method === 'POST' && !id) {
-    const { sha, observer, tag, base } = await readJson<{ sha: string; observer: string; tag?: string; base?: string }>(request);
-    const [status, body] = start(sha, observer, realDeps, tag, base);
+    const { sha, observer, tag, base, render } = await readJson<{ sha: string; observer: string; tag?: string; base?: string; render?: unknown }>(request);
+    if (render !== undefined && typeof render !== 'boolean') return reply(response, HTTP_BAD_REQUEST, { error: 'render must be a boolean' });
+    const [status, body] = start(sha, observer, realDeps, tag, base, render);
     return reply(response, status, body);
   }
   const sandbox = id ? sandboxes.get(id) : undefined;
@@ -162,14 +165,14 @@ function runBrowser(args: string[], timeoutMs: number, spawnFn: typeof spawn = s
   return promise.finally(() => clearTimeout(limit));
 }
 
-function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps, tag?: string, base?: string): [number, object] {
+function start(sha: string | undefined, observer: string | undefined, deps: Deps = realDeps, tag?: string, base?: string, render?: boolean): [number, object] {
   const refused = startError({ sha, observer, tag, base }, config.observers);
   if (refused) return [HTTP_BAD_REQUEST, { error: refused }];
   const id = sandboxId(sha as string, observer as string, tag);
   const existing = sandboxes.get(id);
   if (existing) return [HTTP_CREATED, describe(existing)];
   const ttlMs = config.ttlSeconds * MS_PER_SECOND;
-  const sandbox: LocalSandbox = { id, sha: sha as string, base, observer: observer as string, expiresAt: Date.now() + ttlMs };
+  const sandbox: LocalSandbox = { id, sha: sha as string, base, observer: observer as string, expiresAt: Date.now() + ttlMs, ...(render === true && { render: true }) };
   sandboxes.set(id, sandbox);
   armExpiry(sandbox, ttlMs, deps);
   log('sandbox requested', { id, sha, observer });
@@ -181,8 +184,9 @@ function start(sha: string | undefined, observer: string | undefined, deps: Deps
 }
 
 function describe(sandbox: LocalSandbox) {
-  const { id, sha, observer, fetch, build, run, failureLog, port, expiresAt } = sandbox;
-  return { id, sha, observer, status: sandboxStatus(sandbox), phases: { fetch, build, run }, failureLog, address: port ? `${LOOPBACK}:${port}` : '', expiresAt };
+  const { id, sha, observer, fetch, build, run, failureLog, port, renderPort, renderFailed, expiresAt } = sandbox;
+  const body = { id, sha, observer, status: sandboxStatus(sandbox), phases: { fetch, build, run }, failureLog, address: port ? `${LOOPBACK}:${port}` : '', expiresAt };
+  return sandbox.render && !renderFailed ? { ...body, renderAddress: renderPort ? `${LOOPBACK}:${renderPort}` : '' } : body;
 }
 
 // A failed destroy leaves the sandbox in the map, so the timer fires again until every removal has succeeded.
@@ -282,7 +286,7 @@ async function startApp(sandbox: LocalSandbox, deps: Deps, settings: typeof conf
   const container = `${containerOf(sandbox)}-run`;
   const app = [
     'run', '--detach', ...sandboxArgs(container), '--env', `PORT=${APP_PORT}`, '--volume', `${volumeOf(sandbox)}:${WORK_DIR}:ro,nocopy`, '--tmpfs', '/tmp',
-    '--publish', `${LOOPBACK}::${APP_PORT}`, settings.runImage, 'sh', '-c', runScript(settings),
+    '--publish', `${LOOPBACK}::${APP_PORT}`, ...(sandbox.render ? ['--publish', `${LOOPBACK}::${RENDER_PORT}`] : []), settings.runImage, 'sh', '-c', runScript(settings),
   ];
   const started = await deps.docker(app);
   if (await cancelled(sandbox, deps)) return;
@@ -290,10 +294,36 @@ async function startApp(sandbox: LocalSandbox, deps: Deps, settings: typeof conf
   const published = await deps.docker(['port', container, String(APP_PORT)]);
   if (await cancelled(sandbox, deps)) return;
   sandbox.port = Number(published.output.trim().split('\n')[0].split(':').at(-1));
+  if (sandbox.render && !(await startRenderer(sandbox, container, deps))) return;
   await watchApp(sandbox, container, deps);
 }
 
+// The renderer joins the app container's network, so it reaches the app at loopback and listens on the port the app container published.
+async function startRenderer(sandbox: LocalSandbox, appContainer: string, deps: Deps): Promise<boolean> {
+  const name = `${containerOf(sandbox)}-render`;
+  const env = Object.entries(renderEnv(APP_PORT, RENDER_PORT)).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
+  const [, ...rest] = browserArgs(name, `container:${appContainer}`, env, config.browserImage);
+  const started = await deps.docker(['run', '--detach', ...rest]);
+  if (await cancelled(sandbox, deps)) return false;
+  if (started.code !== 0) {
+    failRenderer(sandbox, started.output);
+    return true;
+  }
+  const published = await deps.docker(['port', appContainer, String(RENDER_PORT)]);
+  if (await cancelled(sandbox, deps)) return false;
+  sandbox.renderPort = Number(published.output.trim().split('\n')[0].split(':').at(-1));
+  return true;
+}
+
+// A failed renderer costs the renderAddress and a log line; the app and the sandbox go on.
+function failRenderer(sandbox: LocalSandbox, output: string): void {
+  sandbox.renderFailed = true;
+  log('renderer failed', { id: sandbox.id, log: tail(output) });
+}
+
 async function watchApp(sandbox: LocalSandbox, container: string, deps: Deps): Promise<void> {
+  const graceMs = deps.rendererGraceMs ?? RENDERER_GRACE_MS;
+  let appAnsweredAt: number | undefined;
   while (!sandbox.deleting) {
     const state = await deps.docker(['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', container]);
     const [running, exitCode] = state.output.trim().split(' ');
@@ -303,12 +333,27 @@ async function watchApp(sandbox: LocalSandbox, container: string, deps: Deps): P
       if (!succeeded) sandbox.failureLog = tail((await deps.docker(['logs', container])).output);
       return;
     }
+    if (sandbox.render && !sandbox.renderFailed && (await rendererExited(sandbox, deps))) await failRendererFromLog(sandbox, deps);
     if (sandbox.port && (await answers(sandbox.port))) {
-      sandbox.run = 'ready';
-      return;
+      appAnsweredAt ??= Date.now();
+      if (!sandbox.render || sandbox.renderFailed) return void (sandbox.run = 'ready');
+      if (sandbox.renderPort && (await answers(sandbox.renderPort))) return void (sandbox.run = 'ready');
+      if (Date.now() - appAnsweredAt >= graceMs) {
+        await failRendererFromLog(sandbox, deps);
+        return void (sandbox.run = 'ready');
+      }
     }
     await sleep(READY_POLL_MS);
   }
+}
+
+async function rendererExited(sandbox: LocalSandbox, deps: Deps): Promise<boolean> {
+  const state = await deps.docker(['inspect', '--format', '{{.State.Running}}', `${containerOf(sandbox)}-render`]);
+  return state.code !== 0 || state.output.trim() === 'false';
+}
+
+async function failRendererFromLog(sandbox: LocalSandbox, deps: Deps): Promise<void> {
+  failRenderer(sandbox, (await deps.docker(['logs', `${containerOf(sandbox)}-render`])).output);
 }
 
 // Docker's port proxy accepts connections before the app listens, so ready means the app answered a request.
@@ -347,7 +392,7 @@ function teardown(sandbox: LocalSandbox, deps: Deps): Promise<void> {
 async function removeAll(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   const name = containerOf(sandbox);
   const removals: [string[], RegExp][] = [
-    ...['fetch', 'build', 'run'].map((phase): [string[], RegExp] => [['rm', '--force', `${name}-${phase}`], /No such container/i]),
+    ...['fetch', 'build', 'run', ...(sandbox.render ? ['render'] : [])].map((phase): [string[], RegExp] => [['rm', '--force', `${name}-${phase}`], /No such container/i]),
     [['volume', 'rm', '--force', volumeOf(sandbox)], /No such volume/i],
   ];
   const errors: Error[] = [];

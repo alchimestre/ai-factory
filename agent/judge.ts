@@ -14,6 +14,7 @@ import { BadRequest, HTTP_BAD_REQUEST, HTTP_INTERNAL_ERROR, HTTP_NOT_FOUND, HTTP
 const PORT = 8443;
 const SCENARIO_DIR = `${DATA_DIR}/scenarios`;
 const REQUEST_TIMEOUT_MS = 30_000;
+const RENDER_TIMEOUT_MS = 15_000;
 const REACHABLE_DEADLINE_MS = 60_000;
 const REACHABLE_POLL_MS = 1_000;
 const MAX_BODY_CHARS = 8_000;
@@ -73,12 +74,12 @@ function main(): void {
 
 type Judging = {
   load?: (repoUrl: string, feature: string) => Promise<Scenario[]>;
-  judge?: (feature: string, scenarios: Scenario[], address: string, classifier: Classifier) => ReturnType<typeof judgeScenarios>;
+  judge?: (feature: string, scenarios: Scenario[], address: string, classifier: Classifier, renderAddress?: string) => ReturnType<typeof judgeScenarios>;
 };
 
 // `judging` lets a test replace the checkout and the model; the judge itself passes none.
 export async function handle(request: IncomingMessage, response: ServerResponse, caller: string, scenariosUrl: string, classifier: Classifier, judging: Judging = {}) {
-  const { load = loadScenarios, judge = judgeScenarios } = judging;
+  const { load = loadScenarios, judge = (feature, scenarios, address, classifier, renderAddress) => judgeScenarios(feature, scenarios, address, classifier, log, decideOutcome, renderAddress) } = judging;
   if (request.method === 'POST' && request.url === '/journeys') return handleJourneys(request, response, scenariosUrl);
   if (request.method === 'POST' && request.url === '/scenarios') {
     const body: unknown = await readJson<object>(request).catch(() => undefined);
@@ -92,20 +93,21 @@ export async function handle(request: IncomingMessage, response: ServerResponse,
     }
   }
   if (request.method !== 'POST' || request.url !== '/verdicts') return reply(response, HTTP_NOT_FOUND, { error: 'POST /verdicts, POST /scenarios and POST /journeys only' });
-  const body = await readBody400<{ feature: string; journey: string; address: string }>(request, response);
+  const body = await readBody400<{ feature: string; journey: string; address: string; renderAddress: string }>(request, response);
   if (!body) return;
-  const { feature, journey, address } = body;
+  const { feature, journey, address, renderAddress } = body;
   if (journey !== undefined && feature !== undefined) return reply(response, HTTP_BAD_REQUEST, { error: 'give feature or journey, not both' });
   const kind = journey === undefined ? 'feature' : 'journey';
   const name = journey ?? feature;
   if (typeof name !== 'string' || !FEATURE_PATTERN.test(name)) return reply(response, HTTP_BAD_REQUEST, { error: `${kind} must match ${FEATURE_PATTERN.source}` });
   if (typeof address !== 'string' || !address || !sandboxAddress().test(address)) return reply(response, HTTP_BAD_REQUEST, { error: 'address must be a sandbox address' });
+  if (renderAddress !== undefined && (typeof renderAddress !== 'string' || !sandboxAddress().test(renderAddress))) return reply(response, HTTP_BAD_REQUEST, { error: 'renderAddress must be a sandbox address' });
   const label = kind === 'feature' ? name : `${JOURNEY_DIR}/${name}`;
   try {
     const scenarios = await load(scenariosUrl, label);
     if (scenarios.length === 0) return reply(response, HTTP_UNPROCESSABLE, { error: `no scenarios for ${kind} ${name}` });
     await waitReachable(address);
-    const verdict = await tracked(agentOf(`http://${address}`), label, () => judge(label, scenarios, address, classifier));
+    const verdict = await tracked(agentOf(`http://${address}`), label, () => judge(label, scenarios, address, classifier, renderAddress));
     log('verdict', { caller, feature: label, address, ...verdict });
     reply(response, HTTP_OK, verdict);
   } catch (error) {
@@ -205,13 +207,13 @@ export function errorReply(error: unknown): { error: string; kind?: 'classifier'
 
 // Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
 // A scenario that does not pass logs what the app answered; the verdict reaching coders carries the app's own answer (status and body start) but nothing of the hidden scenario.
-export async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier, emit: typeof log = log, judge: typeof decideOutcome = decideOutcome) {
+export async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier, emit: typeof log = log, judge: typeof decideOutcome = decideOutcome, renderAddress?: string) {
   const results: Result[] = [];
   const cookies: Cookies = new Map();
   let answered = 0;
   for (const scenario of scenarios) {
     const filled = { ...scenario, request: fillRequest(scenario.request, cookies) };
-    const observed = await send(address, filled.request);
+    const observed = await rendered(await send(address, filled.request), filled, renderAddress, emit);
     if ('status' in observed) answered += 1;
     if ('setCookie' in observed) captureCookies(observed.setCookie, cookies);
     const { outcome, probability } = await judge(filled, observed, classifier);
@@ -254,6 +256,25 @@ export function summarise(results: Result[]) {
   const unsure = named('unsure');
   const verdict: Outcome = failed.length ? 'fail' : unsure.length ? 'unsure' : 'pass';
   return { verdict, passed: named('pass').length, failed, unsure };
+}
+
+// A 200 HTML answer to a GET is judged as the browser renders it; a failed render leaves the raw body to be judged.
+async function rendered(observed: Observed, scenario: Scenario, renderAddress: string | undefined, emit: typeof log): Promise<Observed> {
+  const { request } = scenario;
+  if (!renderAddress || !('status' in observed) || (request.method ?? 'GET').toUpperCase() !== 'GET' || observed.status !== 200 || !observed.contentType.startsWith('text/html')) return observed;
+  const cookie = Object.entries(request.headers ?? {}).find(([name]) => name.toLowerCase() === 'cookie')?.[1];
+  try {
+    const response = await fetch(`http://${renderAddress}/render?path=${encodeURIComponent(request.path)}`, {
+      headers: cookie === undefined ? undefined : { Cookie: cookie },
+      signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
+    });
+    const text = await response.text();
+    if (response.status !== 200) throw new Error(`render answered ${response.status}: ${text.slice(0, MAX_LOGGED_BODY_LENGTH)}`);
+    return { ...observed, body: text.slice(0, MAX_BODY_CHARS) };
+  } catch (error) {
+    emit('render failed', { behaviour: scenario.behaviour, error: String(error) });
+    return observed;
+  }
 }
 
 export async function send(address: string, request: Scenario['request']): Promise<Observed> {

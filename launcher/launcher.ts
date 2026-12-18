@@ -4,8 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog, deadlineExceeded, deadlineStop, enforceBuildDeadline, BUILD_DEADLINE_SECONDS,
-  workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths,
-  ARCHIVE_PORT, AGENT_PORT, DEFAULT_TTL_SECONDS, MS_PER_SECOND,
+  workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths, renderAddress, rendererState,
+  ARCHIVE_PORT, AGENT_PORT, BUILD_LOG_TAIL_BYTES, DEFAULT_TTL_SECONDS, MS_PER_SECOND, RENDERER_GRACE_MS,
 } from './sandbox.ts';
 import { DEFAULT_BROWSER_IMAGE, readCapped } from './inspection.ts';
 import { inspectSandbox } from './browser-job.ts';
@@ -27,7 +27,7 @@ const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 type Kind = 'claim' | 'job' | 'pod' | 'service' | 'policy';
 type HttpError = Error & { status: number };
 interface KubeList { items: KubeObject[] }
-interface StartRequest { sha?: string; observer?: string; tag?: string; base?: string }
+interface StartRequest { sha?: string; observer?: string; tag?: string; base?: string; render?: boolean }
 
 const config = {
   orchestrator: required('ORCHESTRATOR'),
@@ -90,13 +90,15 @@ async function handleControl(request: IncomingMessage, response: ServerResponse)
 async function start(request: StartRequest) {
   const refused = startError(request, config.observers);
   if (refused) throw httpError(HTTP_BAD_REQUEST, refused);
+  if (request.render !== undefined && typeof request.render !== 'boolean') throw httpError(HTTP_BAD_REQUEST, 'render must be a boolean');
   const { sha, observer, tag, base } = request as { sha: string; observer: string; tag?: string; base?: string };
+  const render = request.render === true;
   await requireSingleReplica(roleOf(observer));
   const id = sandboxId(sha, observer, tag);
   const expiresAt = Date.now() + config.ttlSeconds * MS_PER_SECOND;
-  await createOrKeep('claim', workClaim(id, sha, observer, expiresAt, base));
+  await createOrKeep('claim', workClaim(id, sha, observer, expiresAt, base, render));
   log('sandbox requested', { id, sha, observer });
-  return describe(id);
+  return describe(id, render);
 }
 
 // shortcut: checked at start only; scaling an observer role up later admits its new replicas until the sandbox's TTL. Recheck in reconcile if roles get scaled mid-wave.
@@ -108,8 +110,35 @@ async function requireSingleReplica(role: string): Promise<void> {
   }
 }
 
-async function describe(id: string) {
+// `render` is what the request just asked for; later calls read it from the claim.
+async function describe(id: string, render = false) {
   const claim = await kube<KubeObject>('GET', `${KINDS.claim}/${id}`);
+  const { body, rendererFailed } = await describeClaim(id, claim);
+  return !rendererFailed && (render || observe(claim, new Map(), new Map()).render) ? { ...body, renderAddress: renderAddress(id, config.namespace) } : body;
+}
+
+// When the app answered, per sandbox: the renderer's grace runs from there. Sandboxes whose renderer failure was logged are kept so it is logged once.
+const appReadyAt = new Map<string, number>();
+const rendererLogged = new Set<string>();
+const rendererGraceMs = Number(process.env.RENDERER_GRACE_MS ?? RENDERER_GRACE_MS);
+
+// A sandbox with a renderer is ready once the app answered and the renderer either answered or was given up; a failed renderer only costs the renderAddress.
+async function settleRenderer(sandbox: Sandbox, pods: KubeObject[]): Promise<boolean> {
+  const id = sandbox.id;
+  const pod = pods.find((item) => item.metadata.name === `${id}-run`);
+  if (sandbox.run === 'ready' && !appReadyAt.has(id)) appReadyAt.set(id, Date.now());
+  const state = rendererState(pod, appReadyAt.get(id), Date.now(), rendererGraceMs);
+  if (state === 'waiting' && sandbox.run === 'ready') sandbox.run = 'starting';
+  if (state !== 'failed') return false;
+  if (!rendererLogged.has(id)) {
+    rendererLogged.add(id);
+    const text = await kubeText(`${KINDS.pod}/${id}-run/log?container=render&tailLines=100`).catch((error: Error) => `(no renderer log: ${error.message})`);
+    log('renderer failed', { id, log: Buffer.from(text).subarray(-BUILD_LOG_TAIL_BYTES).toString('utf8') });
+  }
+  return true;
+}
+
+async function describeClaim(id: string, claim: KubeObject): Promise<{ body: object; rendererFailed: boolean }> {
   const keptReport = keptDeadlines.get(id);
   if (keptReport) {
     // The build was stopped at its deadline: no Job or pod listing is needed.
@@ -117,15 +146,17 @@ async function describe(id: string) {
     stopped.fetch = 'succeeded';
     stopped.build = 'failed';
     const phases = { fetch: stopped.fetch, build: stopped.build, run: stopped.run };
-    return { id, sha: stopped.sha, observer: stopped.observer, status: sandboxStatus(stopped), phases, failureLog: await keptReport, address: address(id, config.namespace), expiresAt: stopped.expiresAt };
+    return { body: { id, sha: stopped.sha, observer: stopped.observer, status: sandboxStatus(stopped), phases, failureLog: await keptReport, address: address(id, config.namespace), expiresAt: stopped.expiresAt }, rendererFailed: false };
   }
   const selector = `?labelSelector=${encodeURIComponent(`${SANDBOX_LABEL}=${id}`)}`;
   const [jobs, pods] = await Promise.all([kube<KubeList>('GET', KINDS.job + selector), kube<KubeList>('GET', KINDS.pod + selector)]);
   const sandbox = observe(claim, byName(jobs.items), byName(pods.items));
   const kept = await stopLateBuild(sandbox, jobs.items, pods.items);
+  const rendererFailed = sandbox.render === true && (await settleRenderer(sandbox, pods.items));
   const phases = { fetch: sandbox.fetch, build: sandbox.build, run: sandbox.run };
   const status = sandboxStatus(sandbox);
-  return { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: kept ?? failureLog(pods.items, phases, await buildDeadlineStop(jobs.items, pods.items, phases.build)), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+  const body = { id, sha: sandbox.sha, observer: sandbox.observer, status, phases, failureLog: kept ?? failureLog(pods.items, phases, await buildDeadlineStop(jobs.items, pods.items, phases.build)), address: address(id, config.namespace), expiresAt: sandbox.expiresAt };
+  return { body, rendererFailed };
 }
 
 // Reports of builds the launcher stopped at their deadline; kept in memory only, by sandbox id.
@@ -207,9 +238,10 @@ async function advance(sandbox: Sandbox, action: Action): Promise<void> {
   if (action === 'fetch') return createOrKeep('job', fetchJob(sandbox, config, (sha) => issueArchiveUrl({ id, sha })));
   if (action === 'build') return createOrKeep('job', buildJob(id, config));
   if (action !== 'run') return;
-  await createOrKeep('service', appService(id));
-  await createOrKeep('policy', observerPolicy(id, sandbox.observer, config.observerNamespace));
-  await createOrKeep('pod', runPod(id, config));
+  const render = sandbox.render === true;
+  await createOrKeep('service', appService(id, render));
+  await createOrKeep('policy', observerPolicy(id, sandbox.observer, config.observerNamespace, render));
+  await createOrKeep('pod', runPod(id, config, render));
 }
 
 async function removeSandbox(id: string): Promise<void> {
@@ -220,6 +252,8 @@ async function removeSandbox(id: string): Promise<void> {
     await Promise.all(deletions);
   }
   keptDeadlines.delete(id);
+  appReadyAt.delete(id);
+  rendererLogged.delete(id);
   for (const [token, entry] of archiveTokens) if (entry.id === id) archiveTokens.delete(token);
 }
 

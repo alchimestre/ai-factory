@@ -1,5 +1,12 @@
+import { browserCommand, DEFAULT_BROWSER_IMAGE } from './inspection.ts';
+import { renderEnv } from './renderer.ts';
+
 export const SANDBOX_LABEL = 'factory.example/sandbox';
 export const APP_PORT = 8080;
+// The renderer sidecar's port inside the sandbox.
+export const RENDER_PORT = 8090;
+// Marks the run pod of a sandbox that has a renderer, so the renderer's egress policy finds it.
+export const RENDER_LABEL = 'factory.example/render';
 // The launcher's archive port (sandbox fetch jobs read from it) and its control port.
 export const ARCHIVE_PORT = 8080;
 export const AGENT_PORT = 8443;
@@ -7,6 +14,8 @@ export const DNS_PORT = 53;
 export const SHA_PATTERN = /^[0-9a-f]{40}$/;
 export const DEFAULT_TTL_SECONDS = 7_200;
 export const MS_PER_SECOND = 1_000;
+// How long a renderer that has not answered is given, counted from the moment the app answered.
+export const RENDERER_GRACE_MS = 90_000;
 const DEFAULT_RESOURCES = { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '2', memory: '2Gi' } };
 const MILLICPUS_PER_CPU = 1_000;
 
@@ -44,6 +53,7 @@ export interface Sandbox {
   base?: string;
   observer: string;
   expiresAt: number;
+  render?: boolean;
   deleting?: boolean;
   fetch?: PhaseState;
   build?: PhaseState;
@@ -55,6 +65,7 @@ export interface SandboxConfig {
   fetchImage: string;
   buildImage: string;
   runImage?: string;
+  browserImage?: string;
   buildCommand: string;
   mutationCommand?: string;
   runCommand: string;
@@ -65,7 +76,7 @@ export interface SandboxConfig {
 }
 
 interface Condition { type: string; status: string; reason?: string; lastTransitionTime?: string }
-interface ContainerStatus { state?: { terminated?: { message?: string } } }
+interface ContainerStatus { name?: string; ready?: boolean; state?: { terminated?: { message?: string } } }
 export interface KubeObject {
   metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string>; deletionTimestamp?: string };
   status?: { phase?: string; active?: number; podIP?: string; startTime?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
@@ -191,6 +202,10 @@ export function address(id: string, namespace: string): string {
   return `${id}.${namespace}.svc:${APP_PORT}`;
 }
 
+export function renderAddress(id: string, namespace: string): string {
+  return `${id}.${namespace}.svc:${RENDER_PORT}`;
+}
+
 export function roleOf(agent: string): string {
   return agent.replace(/-\d+$/, '');
 }
@@ -222,6 +237,7 @@ export function observe(claim: KubeObject, jobsByName: Map<string, KubeObject>, 
     sha: annotations[`${ANNOTATION_PREFIX}sha`] ?? '',
     observer: annotations[`${ANNOTATION_PREFIX}observer`] ?? '',
     base: annotations[`${ANNOTATION_PREFIX}base`],
+    ...(annotations[`${ANNOTATION_PREFIX}render`] === 'true' && { render: true }),
     expiresAt: Number(annotations[`${ANNOTATION_PREFIX}expires-at`]),
     deleting: Boolean(claim.metadata.deletionTimestamp),
     fetch: jobState(jobsByName.get(`${id}-fetch`)),
@@ -244,12 +260,24 @@ export function deadlineExceeded(job: KubeObject): boolean {
   return (job.status?.conditions ?? []).some((c) => c.type === 'Failed' && c.status === 'True' && c.reason === 'DeadlineExceeded');
 }
 
+// The app container's own readiness decides: a renderer beside it that is not ready keeps the pod itself from being Ready.
 export function podState(pod: KubeObject | undefined): RunState | undefined {
   if (!pod) return undefined;
   if (pod.status?.phase === 'Succeeded') return 'none';
   if (pod.status?.phase === 'Failed') return 'failed';
-  const ready = (pod.status?.conditions ?? []).some((c) => c.type === 'Ready' && c.status === 'True');
+  const app = (pod.status?.containerStatuses ?? []).find((status) => status.name === 'app');
+  const ready = app ? app.ready === true : (pod.status?.conditions ?? []).some((c) => c.type === 'Ready' && c.status === 'True');
   return ready ? 'ready' : 'starting';
+}
+
+export type RendererState = 'answered' | 'failed' | 'waiting';
+
+// The renderer container of a run pod: failed when it exited, or when it has not answered `graceMs` after the app did.
+export function rendererState(pod: KubeObject | undefined, appReadyAt: number | undefined, now: number, graceMs: number): RendererState {
+  const render = (pod?.status?.containerStatuses ?? []).find((status) => status.name === 'render');
+  if (render?.state?.terminated) return 'failed';
+  if (render?.ready === true) return 'answered';
+  return appReadyAt !== undefined && now - appReadyAt >= graceMs ? 'failed' : 'waiting';
 }
 
 // The end of the failed phase's log: the build's tail, or the app's last output when it exits at start.
@@ -260,7 +288,7 @@ export function failureLog(pods: KubeObject[], phases: Record<string, string | u
   return pod?.status?.containerStatuses?.[0]?.state?.terminated?.message;
 }
 
-export function workClaim(id: string, sha: string, observer: string, expiresAt: number, base?: string) {
+export function workClaim(id: string, sha: string, observer: string, expiresAt: number, base?: string, render?: boolean) {
   return {
     apiVersion: 'v1',
     kind: 'PersistentVolumeClaim',
@@ -272,6 +300,7 @@ export function workClaim(id: string, sha: string, observer: string, expiresAt: 
         [`${ANNOTATION_PREFIX}observer`]: observer,
         [`${ANNOTATION_PREFIX}expires-at`]: String(expiresAt),
         ...(base && { [`${ANNOTATION_PREFIX}base`]: base }),
+        ...(render && { [`${ANNOTATION_PREFIX}render`]: 'true' }),
       },
     },
     spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: WORK_CLAIM_SIZE } } },
@@ -312,7 +341,8 @@ export function buildJob(id: string, config: SandboxConfig) {
   return job(id, 'build', (config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS) + BUILD_BACKSTOP_SECONDS, container, config, { dnsConfig: NDOTS_DNS_CONFIG }, [cache]);
 }
 
-export function runPod(id: string, config: SandboxConfig) {
+// With `render`, the renderer runs as a second container of the pod: it loads the app at the pod's loopback, and the pod is ready only when both listen.
+export function runPod(id: string, config: SandboxConfig, render = false) {
   const container = {
     name: 'app',
     image: config.runImage ?? config.buildImage,
@@ -327,12 +357,27 @@ export function runPod(id: string, config: SandboxConfig) {
       { name: 'tmp', mountPath: '/tmp' },
     ],
   };
-  const volumes = [workVolume(id, true), { name: 'tmp', emptyDir: {} }];
+  const volumes = [workVolume(id, true), { name: 'tmp', emptyDir: {} }, ...(render ? [{ name: 'render-tmp', emptyDir: {} }, { name: 'render-shm', emptyDir: { medium: 'Memory' } }] : [])];
   return {
     apiVersion: 'v1',
     kind: 'Pod',
-    metadata: { name: `${id}-run`, labels: labels(id, 'run') },
-    spec: sandboxPodSpec(container, volumes, config),
+    metadata: { name: `${id}-run`, labels: { ...labels(id, 'run'), ...(render && { [RENDER_LABEL]: 'true' }) } },
+    spec: sandboxPodSpec(container, volumes, config, render ? [renderContainer(config)] : []),
+  };
+}
+
+function renderContainer(config: SandboxConfig) {
+  const image = config.browserImage ?? DEFAULT_BROWSER_IMAGE;
+  const env = { ...renderEnv(APP_PORT, RENDER_PORT), npm_config_registry: config.npmRegistry, HOME: '/tmp' };
+  return {
+    name: 'render',
+    image,
+    command: ['sh', '-c', browserCommand(image)],
+    // The renderer's own values replace the sandbox's of the same name: its /tmp cache, not the build cache that is not mounted here.
+    env: [...extraEnv(config).filter(({ name }) => !(name in env)), ...Object.entries(env).map(([name, value]) => ({ name, value }))],
+    ports: [{ containerPort: RENDER_PORT }],
+    readinessProbe: { tcpSocket: { port: RENDER_PORT } },
+    volumeMounts: [{ name: 'render-tmp', mountPath: '/tmp' }, { name: 'render-shm', mountPath: '/dev/shm' }],
   };
 }
 
@@ -414,18 +459,21 @@ export function dockerLimits({ limits }: { limits?: { cpu?: string; memory?: str
   return ['--cpus', cpus, '--memory', memory];
 }
 
-export function appService(id: string) {
+export function appService(id: string, render = false) {
+  // A Service with several ports needs them named.
+  const ports: { name?: string; port: number }[] = render ? [{ name: 'app', port: APP_PORT }, { name: 'render', port: RENDER_PORT }] : [{ port: APP_PORT }];
   return {
     apiVersion: 'v1',
     kind: 'Service',
     metadata: { name: id, labels: labels(id) },
-    spec: { selector: labels(id, 'run'), ports: [{ port: APP_PORT }] },
+    // A renderer that is not ready must not hide the app from its service.
+    spec: { selector: labels(id, 'run'), ports, ...(render && { publishNotReadyAddresses: true }) },
   };
 }
 
 // Some CNIs (Cilium) leave statefulset.kubernetes.io/pod-name out of identities, so ingress is granted to the observer's role;
 // that equals the observer only while its role runs one replica, which start() enforces through OBSERVERS.
-export function observerPolicy(id: string, observer: string, observerNamespace: string) {
+export function observerPolicy(id: string, observer: string, observerNamespace: string, render = false) {
   const from = {
     namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': observerNamespace } },
     podSelector: { matchLabels: { app: roleOf(observer) } },
@@ -437,7 +485,7 @@ export function observerPolicy(id: string, observer: string, observerNamespace: 
     spec: {
       podSelector: { matchLabels: labels(id, 'run') },
       policyTypes: ['Ingress'],
-      ingress: [{ from: [from], ports: [{ port: APP_PORT }] }],
+      ingress: [{ from: [from], ports: [{ port: APP_PORT }, ...(render ? [{ port: RENDER_PORT }] : [])] }],
     },
   };
 }
@@ -458,7 +506,7 @@ function job(id: string, phase: string, deadlineSeconds: number, container: obje
   };
 }
 
-function sandboxPodSpec(container: object, volumes: object[], { runtimeClass, resources }: SandboxConfig) {
+function sandboxPodSpec(container: object, volumes: object[], { runtimeClass, resources }: SandboxConfig, sidecars: object[] = []) {
   return {
     ...(runtimeClass && { runtimeClassName: runtimeClass }),
     automountServiceAccountToken: false,
@@ -466,7 +514,7 @@ function sandboxPodSpec(container: object, volumes: object[], { runtimeClass, re
     securityContext: { runAsUser: SANDBOX_UID, runAsGroup: SANDBOX_UID },
     restartPolicy: 'Never',
     volumes,
-    containers: [{ ...container, resources: resources ?? DEFAULT_RESOURCES }],
+    containers: [container, ...sidecars].map((each) => ({ ...each, resources: resources ?? DEFAULT_RESOURCES })),
   };
 }
 

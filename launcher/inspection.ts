@@ -113,7 +113,7 @@ export function browserEnv(url: string, paths: string[]): Record<string, string>
 // The playwright package must match the browsers in the image, whose tag names the version. Every package is installed at an exact version.
 export function browserCommand(image: string): string {
   const version = /:v(\d+\.\d+\.\d+)/.exec(image)?.[1] ?? FALLBACK_PLAYWRIGHT_VERSION;
-  return `cd /tmp && npm install --no-save --no-audit --no-fund --silent playwright@${version} axe-core@${AXE_CORE_VERSION} >&2 && printf '%s' "$INSPECT_SCRIPT" > inspect.js && node inspect.js`;
+  return `cd /tmp && npm install --no-save --no-audit --no-fund playwright@${version} axe-core@${AXE_CORE_VERSION} >&2 && printf '%s' "$INSPECT_SCRIPT" > inspect.js && node inspect.js`;
 }
 
 // The browser's standard output as the 200 body; anything else is a failure.
