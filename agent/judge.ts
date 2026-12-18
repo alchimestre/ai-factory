@@ -25,6 +25,8 @@ const HTTP_UNPROCESSABLE = 422;
 const JOURNEY_DIR = 'e2e';
 const MAX_JOURNEY_FEATURES = 1_000;
 export const MAX_LOGGED_BODY_LENGTH = 500;
+// How much of the app's answer a failed behaviour carries back to the coder.
+const MAX_VERDICT_BODY_CHARS = 600;
 
 type Scenario = {
   behaviour: string;
@@ -205,25 +207,33 @@ export function errorReply(error: unknown): { error: string; kind?: 'classifier'
   return error instanceof ClassifierError ? { error: String(error), kind: 'classifier' } : { error: String(error) };
 }
 
-// Scenarios run in file order, one at a time, because a later one may depend on state an earlier one created.
+// Requests run in file order, one at a time, because a later one may depend on state an earlier one created.
+// Their answers are classified concurrently: no classification feeds a later request.
 // A scenario that does not pass logs what the app answered; the verdict reaching coders carries the app's own answer (status and body start) but nothing of the hidden scenario.
 export async function judgeScenarios(feature: string, scenarios: Scenario[], address: string, classifier: Classifier, emit: typeof log = log, judge: typeof decideOutcome = decideOutcome, renderAddress?: string) {
-  const results: Result[] = [];
   const cookies: Cookies = new Map();
   let answered = 0;
+  const classified = async (scenario: Scenario, observed: Observed): Promise<Result> => {
+    const { outcome, probability } = await judge(scenario, observed, classifier);
+    if (outcome !== 'pass') {
+      const answer = 'status' in observed ? { status: observed.status, body: observed.body.slice(0, MAX_LOGGED_BODY_LENGTH) } : { status: null, body: '' };
+      emit('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome, ...answer, ...(probability === undefined ? {} : { probability }) });
+    }
+    const seen = 'status' in observed ? { status: observed.status, body: observed.body.slice(0, MAX_VERDICT_BODY_CHARS) } : { status: null, body: '' };
+    return { behaviour: scenario.behaviour, outcome, observed: seen };
+  };
+  const pending: Promise<Result>[] = [];
   for (const scenario of scenarios) {
     const filled = { ...scenario, request: fillRequest(scenario.request, cookies) };
     const observed = await rendered(await send(address, filled.request), filled, renderAddress, emit);
     if ('status' in observed) answered += 1;
     if ('setCookie' in observed) captureCookies(observed.setCookie, cookies);
-    const { outcome, probability } = await judge(filled, observed, classifier);
-    if (outcome !== 'pass') {
-      const answer = 'status' in observed ? { status: observed.status, body: observed.body.slice(0, MAX_LOGGED_BODY_LENGTH) } : { status: null, body: '' };
-      emit('scenario not passed', { feature, address, behaviour: scenario.behaviour, outcome, ...answer, ...(probability === undefined ? {} : { probability }) });
-    }
-    const seen = 'status' in observed ? { status: observed.status, body: observed.body.slice(0, 600) } : { status: null, body: '' };
-    results.push({ behaviour: scenario.behaviour, outcome, observed: seen });
+    const result = classified(filled, observed);
+    // Without a handler now, a classification that fails while a later request is in flight crashes the process as unhandled.
+    result.catch(() => undefined);
+    pending.push(result);
   }
+  const results = await Promise.all(pending);
   // `answered` counts the requests the app replied to at all, whatever the status; the orchestrator inspects only an app that served.
   return { ...summarise(results), answered };
 }

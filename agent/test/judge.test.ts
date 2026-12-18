@@ -43,6 +43,49 @@ test('a request that gets no response is a failed entry with status null and an 
   assert.deepEqual(verdict.failed, [{ behaviour: 'b', observed: { status: null, body: '' } }]);
 });
 
+test('requests go out in order while earlier answers are still being classified, and results keep scenario order', async () => {
+  const paths: string[] = [];
+  const server = createServer((request, response) => { paths.push(request.url ?? ''); response.end('ok'); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { promise: firstHeld, resolve: releaseFirst } = Promise.withResolvers<void>();
+  const stub: typeof decideOutcome = async (scenario) => {
+    if (scenario.behaviour === 'first') await firstHeld;
+    else releaseFirst();
+    return { outcome: scenario.behaviour === 'first' ? 'fail' : 'pass' };
+  };
+  const scenarios = ['first', 'second'].map((behaviour) => ({ behaviour, request: { path: `/${behaviour}` }, expect: 'e' }));
+  try {
+    const verdict = await judgeScenarios('f', scenarios, address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub);
+    assert.deepEqual(paths, ['/first', '/second']);
+    assert.deepEqual(verdict.failed.map(({ behaviour }) => behaviour), ['first']);
+    assert.equal(verdict.passed, 1);
+  } finally {
+    server.close();
+  }
+});
+
+test('a classification that fails while a later request is in flight rejects the verdict instead of crashing', async () => {
+  const { promise: firstFailed, resolve: failFirst } = Promise.withResolvers<void>();
+  const server = createServer((request, response) => {
+    if (request.url === '/second') void firstFailed.then(() => response.end('ok'));
+    else response.end('ok');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const stub: typeof decideOutcome = async (scenario) => {
+    if (scenario.behaviour !== 'first') return { outcome: 'pass' };
+    failFirst();
+    throw new ClassifierError('classifier: overloaded');
+  };
+  const scenarios = ['first', 'second'].map((behaviour) => ({ behaviour, request: { path: `/${behaviour}` }, expect: 'e' }));
+  try {
+    await assert.rejects(judgeScenarios('f', scenarios, address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub), /overloaded/);
+  } finally {
+    server.close();
+  }
+});
+
 test('only a confident answer passes or fails a scenario', () => {
   assert.equal(outcomeOf(0.98), 'pass');
   assert.equal(outcomeOf(0.5), 'unsure');
