@@ -5,15 +5,14 @@ import { existsSync, readFileSync, readSync, openSync, closeSync, readdirSync, r
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
-import https from 'node:https';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { CONTROL_HEADER, commandArgs, isLocalCaller, runnableProjects, setupArgs, STOPPING_COMMANDS, type CommandRequest } from './commands.ts';
+import { kubeRequest, kubeStream, kubeText } from './kube.ts';
 import { applyLine, dropCallsFrom, roleOf, type FactoryActivity } from './state.ts';
 
 const PORT = Number(process.env.PORT ?? '8080');
-const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 // Must match AGENTS_LABEL in deploy/factory.ts and SANDBOX_LABEL in launcher/sandbox.ts.
 const FACTORY_SELECTOR = 'factory.example/agents=true';
 const SANDBOX_LABEL = 'factory.example/sandbox';
@@ -26,6 +25,8 @@ const HISTORY_SECONDS = 3_600;
 const PULSE_MAX_AGE_MS = 5_000;
 const LOG_LINES_KEPT = 40;
 const LOG_LINE_CHARS = 400;
+// A sandbox's log lines are served from memory for this long; the page asks for them more often than they change.
+const LOG_CACHE_MS = 2_000;
 const SANDBOX_PHASES = ['fetch', 'build', 'run'];
 const HTTP_OK = 200;
 const HTTP_ACCEPTED = 202;
@@ -35,7 +36,6 @@ const HTTP_CONFLICT = 409;
 const MAX_COMMAND_BODY_BYTES = 4_096;
 const SETUP_TIMEOUT_MS = 30_000;
 const LOCAL_SCRIPT = new URL('../deploy/local.ts', import.meta.url).pathname;
-const HTTP_REDIRECT_START = 300;
 const HTTP_NOT_FOUND = 404;
 const HTTP_BAD_GATEWAY = 502;
 const PAGE = readFileSync(new URL('index.html', import.meta.url));
@@ -62,10 +62,12 @@ const clients = new Set<ServerResponse>();
 let sentState = '';
 const logOffsets = new Map<string, number>();
 const recentLines = new Map<string, string[]>();
+const sandboxLogCache = new Map<string, { lines: string[]; fetchedAt: number }>();
 const factoryFiles = new Map<string, string>();
 const execFileAsync = promisify(execFile);
 // Tests replace exec to fake Docker.
-export const testing = { exec: execFileAsync as (file: string, args: string[], options?: object) => Promise<{ stdout: string | Buffer }>, factories, recentLines };
+// Tests also replace the clock of the log cache, and read lines through linesOf.
+export const testing = { exec: execFileAsync as (file: string, args: string[], options?: object) => Promise<{ stdout: string | Buffer }>, factories, recentLines, now: () => Date.now(), sandboxLogCache, linesOf };
 
 // Importing this file for its parser must not start the server.
 if (import.meta.main) {
@@ -198,11 +200,23 @@ async function serveLogs(factoryName: string, node: string, response: ServerResp
 async function linesOf(factoryName: string, node: string): Promise<string[]> {
   const sandbox = factories.get(factoryName)?.sandboxes.find((candidate) => candidate.id === node);
   if (!sandbox) return recentLines.get(`${factoryName}/${node}`) ?? [];
+  const key = `${factoryName}/${sandbox.id}`;
+  const cached = sandboxLogCache.get(key);
+  if (cached && testing.now() - cached.fetchedAt < LOG_CACHE_MS) return cached.lines;
   const read = LOCAL_REPO ? containerLines(factoryName, sandbox.id) : await podLines(factoryName, sandbox.id);
   const phases = SANDBOX_PHASES.filter((phase) => sandbox.phases[phase]);
+  let failed = false;
   // The page shows `== phase: state ==` lines as headings.
-  const sections = await Promise.all(phases.map(async (phase) => [`== ${phase}: ${sandbox.phases[phase]} ==`, ...(await read(phase).catch((error: Error) => [error.message]))]));
-  return sections.flat().map((line) => line.slice(0, LOG_LINE_CHARS));
+  const sections = await Promise.all(phases.map(async (phase) => [`== ${phase}: ${sandbox.phases[phase]} ==`, ...(await read(phase).catch((error: Error) => {
+    failed = true;
+    return [error.message];
+  }))]));
+  const lines = sections.flat().map((line) => line.slice(0, LOG_LINE_CHARS));
+  // A fetch that failed, wholly or in one phase, is not kept: the next request asks again.
+  if (failed) return lines;
+  for (const [other, entry] of sandboxLogCache) if (testing.now() - entry.fetchedAt >= LOG_CACHE_MS) sandboxLogCache.delete(other);
+  sandboxLogCache.set(key, { lines, fetchedAt: testing.now() });
+  return lines;
 }
 
 async function podLines(factoryName: string, id: string): Promise<PhaseLines> {
@@ -425,7 +439,7 @@ function forgetGone(factory: Factory, present: Set<string>): void {
 function open(tail: Tail): void {
   const since = tail.lastStamp ? `sinceTime=${encodeURIComponent(tail.lastStamp)}` : `sinceSeconds=${HISTORY_SECONDS}`;
   const path = `/api/v1/namespaces/${tail.factory.name}/pods/${tail.pod}/log?container=${tail.container}&follow=true&timestamps=true&${since}`;
-  const request = kubeRequest(path, (response) => {
+  const request = kubeStream(path, (response) => {
     response.on('close', () => close(tail, request));
     if (response.statusCode !== HTTP_OK) return response.resume();
     createInterface({ input: response }).on('line', (line) => onLogLine(tail, line));
@@ -451,33 +465,7 @@ function onLogLine(tail: Tail, line: string): void {
   if (pulse && fresh) send(`event: pulse\ndata: ${JSON.stringify({ factory: tail.factory.name, ...pulse })}\n\n`);
 }
 
-function kubeRequest(path: string, onResponse: (response: IncomingMessage) => void): ClientRequest {
-  const options = {
-    host: process.env.KUBERNETES_SERVICE_HOST,
-    port: process.env.KUBERNETES_SERVICE_PORT,
-    path,
-    ca: readFileSync(`${SERVICE_ACCOUNT_DIR}/ca.crt`),
-    headers: { Authorization: `Bearer ${readFileSync(`${SERVICE_ACCOUNT_DIR}/token`, 'utf8')}` },
-  };
-  return https.get(options, onResponse);
-}
-
+// The viewer's reads have no size cap.
 async function kube<T>(path: string): Promise<T> {
-  return JSON.parse((await kubeText(path)) || '{}');
-}
-
-function kubeText(path: string): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const request = kubeRequest(path, (response) => {
-    const chunks: Buffer[] = [];
-    response.on('data', (chunk: Buffer) => chunks.push(chunk));
-    response.on('error', reject);
-    response.on('end', () => {
-      const text = Buffer.concat(chunks).toString();
-      if ((response.statusCode ?? HTTP_OK) < HTTP_REDIRECT_START) return resolve(text);
-      reject(new Error(JSON.parse(text || '{}').message ?? `kubernetes answered ${response.statusCode}`));
-    });
-  });
-  request.on('error', reject);
-  return promise;
+  return await kubeRequest('GET', path) as T;
 }

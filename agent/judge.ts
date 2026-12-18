@@ -9,8 +9,8 @@ import { FEATURE_PATTERN, isRepository, runGit } from './coder.ts';
 import { tracked } from './telemetry.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
 import { HTTP_BAD_REQUEST, HTTP_INTERNAL_ERROR, HTTP_NOT_FOUND, HTTP_OK, agentOf, logger, meteredCall, readJson, reply, required, serialize, serveCallers, DATA_DIR } from './service.ts';
+import { AGENT_PORT } from './shared.ts';
 
-const PORT = 8443;
 const SCENARIO_DIR = `${DATA_DIR}/scenarios`;
 const REQUEST_TIMEOUT_MS = 30_000;
 const RENDER_TIMEOUT_MS = 15_000;
@@ -69,8 +69,8 @@ function main(): void {
   const scenariosUrl = required('SCENARIOS_REPO_URL');
   const classifier = classifierFromEnv();
   mkdirSync(SCENARIO_DIR, { recursive: true });
-  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, scenariosUrl, classifier),
-    () => log('started', { port: PORT, model: required('MODEL') }));
+  serveCallers(AGENT_PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, scenariosUrl, classifier),
+    () => log('started', { port: AGENT_PORT, model: required('MODEL') }));
 }
 
 type Judging = {

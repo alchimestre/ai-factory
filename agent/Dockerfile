@@ -14,6 +14,7 @@ COPY patches patches
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY agent/*.ts agent/gitleaks.toml agent/
 COPY launcher/*.ts launcher/
+COPY viewer/kube.ts viewer/
 COPY bench/coder.ts bench/orchestrator.ts bench/planner.ts bench/usage.ts bench/
 COPY bench/cases bench/cases
 COPY deploy/git-host.ts deploy/hooks.ts deploy/

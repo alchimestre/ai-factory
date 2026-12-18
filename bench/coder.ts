@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { type Coder, CoderPool, codersOf } from '../agent/coder-pool.ts';
 import { Factory, type Peers } from '../agent/orchestrator.ts';
+import { parseReviewMerge } from '../agent/reviewer.ts';
 import { required } from '../agent/service.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
@@ -29,7 +30,7 @@ async function runCase(coder: Coder, caseName: string, rep: number) {
     launcherUrl: required('LAUNCHER_URL'),
     codeRepo: required('CODE_REPO_URL'),
     observer: new URL(required('JUDGE_URL')).hostname.split('.')[0],
-    reviewMerge: 'advisory',
+    reviewMerge: parseReviewMerge(process.env.REVIEW_MERGE),
   };
   const brief = readFileSync(new URL(`${caseName}/brief.md`, CASE_DIR), 'utf8');
   const feature = `${caseName}-${stamp}-${rep}`;

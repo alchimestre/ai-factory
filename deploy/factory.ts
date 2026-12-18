@@ -5,7 +5,8 @@ import { extensionManifests, mergeSandbox, sandboxEnvironment, type Extension } 
 import { loadFactory } from './factory-file.ts';
 import { agentSpecs, type AgentSpec, type Env, LAUNCHER_CALLER, providersEnv, sandboxAddressPattern, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
-import { AGENT_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, RENDER_LABEL, roleOf } from '../launcher/sandbox.ts';
+import { AGENT_PORT } from '../agent/shared.ts';
+import { ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, RENDER_LABEL, roleOf } from '../launcher/sandbox.ts';
 
 type PodEnv = { name: string; value?: string; valueFrom?: object };
 type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
@@ -41,6 +42,8 @@ const chart = new Chart(app, config.name);
 const ns = config.name;
 const sandboxNs = `${ns}-sandboxes`;
 let objectCount = 0;
+// Marks the StatefulSets rendered from agentSpecs, so a reset selects agents and never the git host or npm cache.
+const FACTORY_AGENT_LABEL = 'factory.agent';
 
 namespaces();
 certificateAuthority();
@@ -202,7 +205,7 @@ function agents(): void {
   };
   for (const { script, ...spec } of agentSpecs(config, addresses)) {
     const selfUrl = spec.port === 'a2a' ? [value('AGENT_URL', `https://$(POD_NAME).${spec.role}.${ns}.svc:${AGENT_PORT}`)] : [];
-    agent({ ...spec, env: [...selfUrl, ...spec.env], ...(script && { command: ['node', script] }) });
+    agent({ ...spec, env: [...selfUrl, ...spec.env], ...(script && { command: ['node', script] }) }, true);
   }
   agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
 }
@@ -219,7 +222,7 @@ function viewerAccess(): void {
   }
 }
 
-function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }: PodSpec): void {
+function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }: PodSpec, resettable = false): void {
   if (port) add(headlessService(role, port, AGENT_PORT));
   const mounts = [{ name: 'tls', mountPath: '/tls', readOnly: true }];
   const volumes: object[] = [tlsVolume(role)];
@@ -246,7 +249,7 @@ function agent({ role, env, replicas = 1, command, port, prompts: withPrompts }:
     resources: AGENT_RESOURCES,
   };
   const pod = { automountServiceAccountToken: false, enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers: [container], volumes };
-  add(statefulSet(role, replicas, pod, port ? AGENT_DATA_SIZE : undefined));
+  add(statefulSet(role, replicas, pod, port ? AGENT_DATA_SIZE : undefined, resettable ? { [FACTORY_AGENT_LABEL]: 'true' } : {}));
 }
 
 // Credentials come from the factory-keys Secret.
@@ -262,16 +265,16 @@ function toolsConfigMap(extension: string): string {
   return `extension-${extension}-tools`;
 }
 
-function statefulSet(name: string, replicas: number, pod: object, dataSize?: string): object {
+function statefulSet(name: string, replicas: number, pod: object, dataSize?: string, extraLabels: Record<string, string> = {}): object {
   return {
     apiVersion: 'apps/v1',
     kind: 'StatefulSet',
-    metadata: { name, namespace: ns },
+    metadata: { name, namespace: ns, ...(Object.keys(extraLabels).length > 0 && { labels: extraLabels }) },
     spec: {
       replicas,
       serviceName: name,
       selector: { matchLabels: { app: name } },
-      template: { metadata: { labels: { app: name } }, spec: pod },
+      template: { metadata: { labels: { app: name, ...extraLabels } }, spec: pod },
       ...(dataSize && {
         volumeClaimTemplates: [{ metadata: { name: 'data' }, spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: dataSize } } } }],
       }),

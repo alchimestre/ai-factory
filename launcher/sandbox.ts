@@ -1,3 +1,4 @@
+import { SHA_PATTERN } from '../agent/shared.ts';
 import { browserCommand, DEFAULT_BROWSER_IMAGE } from './inspection.ts';
 import { renderEnv } from './renderer.ts';
 
@@ -9,11 +10,9 @@ export const RENDER_PORT = 8090;
 export const RENDER_LABEL = 'factory.example/render';
 // Marks the objects of a second app on a sandbox's build with that sandbox, so they are removed with it.
 export const OWNER_LABEL = 'factory.example/owner';
-// The launcher's archive port (sandbox fetch jobs read from it) and its control port.
+// The launcher's archive port (sandbox fetch jobs read from it); its control port is AGENT_PORT.
 export const ARCHIVE_PORT = 8080;
-export const AGENT_PORT = 8443;
 export const DNS_PORT = 53;
-export const SHA_PATTERN = /^[0-9a-f]{40}$/;
 export const DEFAULT_TTL_SECONDS = 7_200;
 export const MS_PER_SECOND = 1_000;
 // How long a renderer that has not answered is given, counted from the moment the app answered.

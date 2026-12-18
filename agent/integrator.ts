@@ -5,14 +5,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
 import { SKELETON_COMMIT_SUBJECT, skeletonProblem, type SkeletonFile } from './skeleton.ts';
 import { BadRequest, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serialize, serveCallers, DATA_DIR } from './service.ts';
+import { AGENT_PORT, SHA_PATTERN } from './shared.ts';
 
-const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/integration`;
 const ORCHESTRATOR = /^orchestrator-\d+$/;
 // Outside refs/heads, so the catch-all branch protection does not forbid deleting them.
 const CANDIDATES = 'refs/candidates/';
 const SHORT_SHA_LENGTH = 12;
-const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BRANCH_PATTERN = /^agents\/[a-z0-9-]+-\d+\/[a-z0-9-]+$/;
 const HTTP_CONFLICT = 409;
 
@@ -33,7 +32,7 @@ if (import.meta.main) main();
 function main(): void {
   const repo: Repo = { dir: WORK_DIR, url: required('CODE_REPO_URL'), podName };
   mkdirSync(WORK_DIR, { recursive: true });
-  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => route(request, response, caller, repo), () => log('started', { port: PORT }));
+  serveCallers(AGENT_PORT, required('CALLERS').split(','), (request, response, caller) => route(request, response, caller, repo), () => log('started', { port: AGENT_PORT }));
 }
 
 // One working copy: a merge and a promotion must not interleave.

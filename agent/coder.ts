@@ -9,10 +9,9 @@ import { err, FileError, type Result } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { obj, opt, str } from '@earendil-works/pi-schema';
-import { SendMessageRequest } from '@a2a-js/sdk';
-import type { Client } from '@a2a-js/sdk/client';
-import { connectAgent, isTask, sendText, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
+import { connectAgent, textOf } from '@leocavalcante/pi-a2a/client';
 import { A2A_CONNECTION, agentOf, DATA_DIR, TLS_DIR } from './service.ts';
+import { sendAndWait } from './shared.ts';
 import { firstUserText } from './conversation.ts';
 import { grepChecked } from './grep.ts';
 import type { ConversationAccess } from './planner.ts';
@@ -258,22 +257,8 @@ export async function pushBranch(git: (args: string[]) => Promise<string>, messa
 export function askAgent(url: string, messageId: string, text: string, what: string): Promise<string> {
   return tracked(agentOf(url), what, async () => {
     const client = await connectAgent(url, A2A_CONNECTION);
-    const response = await sendMessage(client, text, messageId);
-    const result = isTask(response) ? await waitForTask(client, response.id) : response;
-    return textOf(result);
+    return textOf(await sendAndWait(client, text, messageId));
   });
-}
-
-const A2A_TEXT_BYTES = 8_192;
-const LONG_MESSAGE_CAPTION = 'This request is too long for a text message, so it is the attached document message.md. '
-  + 'It comes from the same sender as this line: read it and act on it exactly as you would on a text message.';
-
-// A2A text parts stop at 8192 bytes; a longer brief, rework request or specification travels as one inline document.
-export function sendMessage(client: Client, text: string, messageId: string) {
-  if (Buffer.byteLength(text) <= A2A_TEXT_BYTES) return sendText(client, text, { messageId });
-  const document = { raw: Buffer.from(text).toString('base64'), mediaType: 'text/markdown', filename: 'message.md' };
-  const message = { messageId, role: 'ROLE_USER', parts: [{ text: LONG_MESSAGE_CAPTION, mediaType: 'text/plain' }, document] };
-  return client.sendMessage(SendMessageRequest.fromJSON({ message, configuration: { returnImmediately: true } }));
 }
 
 export function coderEnv(): WorkDirEnv {

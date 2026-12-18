@@ -1,14 +1,15 @@
 import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import {
   SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog, deadlineExceeded, deadlineStop, enforceBuildDeadline, BUILD_DEADLINE_SECONDS,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths, renderAddress, rendererState,
   appError, appIdOf, podState, HTTP_NOT_SERVING, notServingMessage, OWNER_LABEL,
-  ARCHIVE_PORT, AGENT_PORT, BUILD_LOG_TAIL_BYTES, DEFAULT_TTL_SECONDS, MS_PER_SECOND, RENDERER_GRACE_MS,
+  ARCHIVE_PORT, BUILD_LOG_TAIL_BYTES, DEFAULT_TTL_SECONDS, MS_PER_SECOND, RENDERER_GRACE_MS,
 } from './sandbox.ts';
-import { DEFAULT_BROWSER_IMAGE, readCapped } from './inspection.ts';
+import { AGENT_PORT, LOG_TAIL_PATTERN } from '../agent/shared.ts';
+import { DEFAULT_BROWSER_IMAGE, MAX_OUTPUT_BYTES, OutputTooLarge } from './inspection.ts';
+import { createOrKeep, KubeResponseTooLarge, KubeStatusError, kubeRequest, kubeText as readKubeText, useKubeFakes } from '../viewer/kube.ts';
 import { inspectSandbox } from './browser-job.ts';
 import type { BrowserKube } from './browser-job.ts';
 import type { Action, KubeObject, Sandbox } from './sandbox.ts';
@@ -20,10 +21,7 @@ import {
 const CONTROL_PORT = AGENT_PORT;
 const RECONCILE_INTERVAL_MS = 1_000;
 const TOKEN_BYTES = 32;
-// Not a status: the first one that is an error for a Kubernetes answer.
-const HTTP_REDIRECT_START = 300;
 const ERROR_CHARS = 1_000;
-const SERVICE_ACCOUNT_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
 type Kind = 'claim' | 'job' | 'pod' | 'service' | 'policy';
 type HttpError = Error & { status: number };
@@ -61,19 +59,11 @@ const log = logger('launcher');
 let reconciling = false;
 type Kube = <T = unknown>(method: string, path: string, body?: object) => Promise<T>;
 type KubeText = (path: string) => Promise<string>;
-// Every Kubernetes call goes through these; tests replace them and reset them afterwards.
-let kubeCall: Kube = realKube;
-let kubeTextCall: KubeText = realKubeText;
+// Every Kubernetes call goes through viewer/kube.ts; tests replace the calls and reset them afterwards.
 export const testing = {
-  handleControl, handleArchive, collectJson, archiveTokens, reconcile, start, destroy,
-  setKube: (fake: Kube, fakeText: KubeText) => {
-    kubeCall = fake;
-    kubeTextCall = fakeText;
-  },
-  resetKube: () => {
-    kubeCall = realKube;
-    kubeTextCall = realKubeText;
-  },
+  handleControl, handleArchive, archiveTokens, reconcile, start, destroy, kube, kubeText,
+  setKube: (fake: Kube, fakeText: KubeText) => useKubeFakes({ request: fake, text: fakeText }),
+  resetKube: () => useKubeFakes(),
 };
 if (import.meta.main) main();
 
@@ -113,7 +103,7 @@ async function start(request: StartRequest) {
   await requireSingleReplica(roleOf(observer));
   const id = sandboxId(sha, observer, tag);
   const expiresAt = Date.now() + config.ttlSeconds * MS_PER_SECOND;
-  await createOrKeep('claim', workClaim(id, sha, observer, expiresAt, base, render));
+  await createOrKeep(KINDS.claim, workClaim(id, sha, observer, expiresAt, base, render));
   log('sandbox requested', { id, sha, observer });
   return describe(id, render);
 }
@@ -181,7 +171,7 @@ const keptDeadlines = new Map<string, Promise<string>>();
 const deadlineDeps = {
   now: Date.now,
   seconds: config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS,
-  readLog: (podName: string) => kubeText(`${KINDS.pod}/${podName}/log?container=build&timestamps=true&tailLines=1000`),
+  readLog: (podName: string) => kubeText(`${KINDS.pod}/${podName}/log?${LOG_TAIL_PATTERN}`),
   deleteJob: async (jobName: string) => void await kube('DELETE', `${KINDS.job}/${jobName}?propagationPolicy=Background`).catch(ignoreMissing),
 };
 
@@ -200,7 +190,7 @@ async function buildDeadlineStop(jobs: KubeObject[], pods: KubeObject[], build: 
   const job = jobs.find((item) => item.metadata.name.endsWith('-build'));
   if (build !== 'failed' || !job || !deadlineExceeded(job)) return undefined;
   const pod = pods.find((candidate) => candidate.metadata.labels?.phase === 'build');
-  const path = pod && `${KINDS.pod}/${pod.metadata.name}/log?container=build&timestamps=true&tailLines=1000`;
+  const path = pod && `${KINDS.pod}/${pod.metadata.name}/log?${LOG_TAIL_PATTERN}`;
   const podLog = path ? await kubeText(path).catch(() => '') : '';
   return deadlineStop(job, podLog, config.buildDeadlineSeconds ?? BUILD_DEADLINE_SECONDS);
 }
@@ -236,9 +226,9 @@ async function createApp(appId: string, sandbox: Sandbox): Promise<void> {
   if (!node) throw httpError(HTTP_NOT_SERVING, notServingMessage(sandbox.id));
   const render = sandbox.render === true;
   const owned = <T extends { metadata: { labels: Record<string, string> } }>(object: T) => ({ ...object, metadata: { ...object.metadata, labels: { ...object.metadata.labels, [OWNER_LABEL]: sandbox.id } } });
-  await createOrKeep('service', owned(appService(appId, render)));
-  await createOrKeep('policy', owned(observerPolicy(appId, sandbox.observer, config.observerNamespace, render)));
-  await createOrKeep('pod', owned(runPod(appId, config, render, { claim: sandbox.id, node })));
+  await createOrKeep(KINDS.service, owned(appService(appId, render)));
+  await createOrKeep(KINDS.policy, owned(observerPolicy(appId, sandbox.observer, config.observerNamespace, render)));
+  await createOrKeep(KINDS.pod, owned(runPod(appId, config, render, { claim: sandbox.id, node })));
 }
 
 async function describeApp(appId: string, sandbox: Sandbox, pod: KubeObject | undefined) {
@@ -294,13 +284,13 @@ async function advance(sandbox: Sandbox, action: Action): Promise<void> {
   const { id } = sandbox;
   if (action) log('sandbox step', { id, action });
   if (action === 'destroy') return removeSandbox(id);
-  if (action === 'fetch') return createOrKeep('job', fetchJob(sandbox, config, (sha) => issueArchiveUrl({ id, sha })));
-  if (action === 'build') return createOrKeep('job', buildJob(id, config));
+  if (action === 'fetch') return createOrKeep(KINDS.job, fetchJob(sandbox, config, (sha) => issueArchiveUrl({ id, sha })));
+  if (action === 'build') return createOrKeep(KINDS.job, buildJob(id, config));
   if (action !== 'run') return;
   const render = sandbox.render === true;
-  await createOrKeep('service', appService(id, render));
-  await createOrKeep('policy', observerPolicy(id, sandbox.observer, config.observerNamespace, render));
-  await createOrKeep('pod', runPod(id, config, render));
+  await createOrKeep(KINDS.service, appService(id, render));
+  await createOrKeep(KINDS.policy, observerPolicy(id, sandbox.observer, config.observerNamespace, render));
+  await createOrKeep(KINDS.pod, runPod(id, config, render));
 }
 
 async function removeSandbox(id: string): Promise<void> {
@@ -347,68 +337,28 @@ function handleArchive(request: IncomingMessage, response: ServerResponse): void
   });
 }
 
-async function createOrKeep(kind: Kind, body: object): Promise<void> {
-  await kube('POST', KINDS[kind], body).catch((error: HttpError) => {
-    if (error.status !== HTTP_CONFLICT) throw error;
-  });
-}
-
-function kubeOptions(method: string, path: string) {
-  return {
-    method,
-    host: process.env.KUBERNETES_SERVICE_HOST,
-    port: process.env.KUBERNETES_SERVICE_PORT,
-    path,
-    ca: readFileSync(`${SERVICE_ACCOUNT_DIR}/ca.crt`),
-    headers: { Authorization: `Bearer ${readFileSync(`${SERVICE_ACCOUNT_DIR}/token`, 'utf8')}`, 'Content-Type': 'application/json' },
-  };
-}
-
-// A pod's log is plain text, not the JSON the other calls read; reading stops at the output cap.
+// A pod's log is plain text, not the JSON the other calls read; reading stops at the output cap, and a failure answers with the start of the body.
 function kubeText(path: string): Promise<string> {
-  return kubeTextCall(path);
-}
-
-function realKubeText(path: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const request = https.request(kubeOptions('GET', path), (response) => {
-      readCapped(response).then((text) => {
-        if ((response.statusCode ?? HTTP_OK) < HTTP_REDIRECT_START) return resolve(text);
-        reject(httpError(response.statusCode ?? HTTP_INTERNAL_ERROR, text.slice(0, ERROR_CHARS)));
-      }, reject);
-    });
-    request.on('error', reject);
-    request.end();
+  return readKubeText(path, { maxBytes: MAX_OUTPUT_BYTES }).catch((error: unknown) => {
+    if (error instanceof KubeStatusError) throw httpError(error.status, error.text.slice(0, ERROR_CHARS));
+    if (error instanceof KubeResponseTooLarge) throw new OutputTooLarge();
+    throw error;
   });
 }
 
-function kube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
-  return kubeCall<T>(method, path, body);
+async function kube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
+  try {
+    return await kubeRequest(method, path, body) as T;
+  } catch (error) {
+    throw launcherError(error);
+  }
 }
 
-function realKube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
-  const options = kubeOptions(method, path);
-  return new Promise((resolve, reject) => {
-    const request = https.request(options, (response) => collectJson(response, resolve, reject));
-    request.on('error', reject);
-    request.end(body ? JSON.stringify(body) : undefined);
-  });
-}
-
-function collectJson<T>(response: IncomingMessage, resolve: (value: T) => void, reject: (error: Error) => void): void {
-  const chunks: Buffer[] = [];
-  response.on('data', (chunk: Buffer) => chunks.push(chunk));
-  response.on('error', reject);
-  response.on('end', () => {
-    const status = response.statusCode ?? HTTP_OK;
-    try {
-      const parsed = JSON.parse(Buffer.concat(chunks).toString() || '{}');
-      if (status < HTTP_REDIRECT_START) return resolve(parsed);
-      reject(httpError(status, parsed?.message ?? `kubernetes answered ${status}`));
-    } catch (error) {
-      reject(error as Error);
-    }
-  });
+// A failed call carries the API's message and its status; a body that is not JSON raises SyntaxError, as it always did.
+function launcherError(error: unknown): unknown {
+  if (!(error instanceof KubeStatusError)) return error;
+  JSON.parse(error.text || '{}');
+  return httpError(error.status, error.message);
 }
 
 function byName(items: KubeObject[]): Map<string, KubeObject> {

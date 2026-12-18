@@ -3,10 +3,10 @@
 // While the task runs and stdin is a terminal, the judge's unsure verdicts and disputed review findings are put to the person, one line of stdin each.
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { connectAgent, isTask, newMessageId, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
-import { sendMessage } from './coder.ts';
+import { connectAgent, newMessageId, textOf } from '@leocavalcante/pi-a2a/client';
 import { answerQuestions } from './operator-questions.ts';
 import { A2A_CONNECTION, required, useFactoryIdentity } from './service.ts';
+import { sendAndWait } from './shared.ts';
 
 const ORCHESTRATOR_URL = required('ORCHESTRATOR_URL');
 
@@ -14,11 +14,12 @@ const specFile = process.argv[2];
 if (!specFile) throw new Error('usage: node agent/operator.ts <spec-file>');
 useFactoryIdentity(required('POD_NAME'));
 const client = await connectAgent(ORCHESTRATOR_URL, A2A_CONNECTION);
-const response = await sendMessage(client, readFileSync(specFile, 'utf8'), newMessageId());
 
 const stop = new AbortController();
 let polling: Promise<void> | undefined;
-if (process.stdin.isTTY === true) {
+// Questions are put to the person once the specification is accepted, while the task runs.
+function startPolling(): void {
+  if (process.stdin.isTTY !== true) return;
   const input = createInterface({ input: process.stdin, output: process.stdout });
   const ask = (prompt: string, signal: AbortSignal) => new Promise<string | undefined>((resolve) => {
     input.question(prompt, { signal }, resolve);
@@ -29,7 +30,7 @@ if (process.stdin.isTTY === true) {
 }
 let result;
 try {
-  result = isTask(response) ? await waitForTask(client, response.id) : response;
+  result = await sendAndWait(client, readFileSync(specFile, 'utf8'), newMessageId(), { onSent: startPolling });
 } finally {
   stop.abort();
   await polling;

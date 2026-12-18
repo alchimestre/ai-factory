@@ -1,9 +1,9 @@
 // Usage, inside the operator pod: node bench/planner.ts <feature>... < spec.md
 // Sends one specification to the planner and prints its run time, its spend and a structural check of its plan as one JSON line.
 import { readFileSync } from 'node:fs';
-import { connectAgent, isTask, newMessageId, textOf, waitForTask } from '@leocavalcante/pi-a2a/client';
-import { sendMessage } from '../agent/coder.ts';
+import { connectAgent, newMessageId, textOf } from '@leocavalcante/pi-a2a/client';
 import { A2A_CONNECTION, required } from '../agent/service.ts';
+import { sendAndWait } from '../agent/shared.ts';
 import { spentBetween, usageOf, usePodIdentity } from './usage.ts';
 
 const PLAN_SECTIONS = new Set(['Assumptions', 'Too large', 'Shared skeleton']);
@@ -18,8 +18,7 @@ const spec = readFileSync(0, 'utf8');
 const before = await usageOf(plannerUrl);
 const started = Date.now();
 const client = await connectAgent(plannerUrl, A2A_CONNECTION);
-const response = await sendMessage(client, spec, newMessageId());
-const plan = textOf(isTask(response) ? await waitForTask(client, response.id) : response);
+const plan = textOf(await sendAndWait(client, spec, newMessageId()));
 const seconds = Math.round((Date.now() - started) / 1000);
 const usage = spentBetween(before, await usageOf(plannerUrl));
 console.log(JSON.stringify({ seconds, usage, ...checkPlan(plan, expected), plan }));

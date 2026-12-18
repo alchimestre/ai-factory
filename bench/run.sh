@@ -10,8 +10,12 @@ cases=${CASES:-$(cd "$(dirname "$0")/cases" && ls)}
 for model in "$@"; do
   kubectl -n "$ns" set env statefulset/coder "MODEL=$model"
   kubectl -n "$ns" rollout status statefulset/coder --timeout=300s
-  for pod in $(kubectl -n "$ns" get pods -l app=coder -o name | cut -d/ -f2); do "$(dirname "$0")/wait-reachable.sh" orchestrator-0 "$pod"; done
   label=$(echo "$model" | tr '/:.' '---' | sed 's/^anthropic-//')
-  # shellcheck disable=SC2086
-  kubectl -n "$ns" exec orchestrator-0 -- node bench/coder.ts "$label" "$reps" $cases | tee -a "$results"
+  # Each rep starts from a cleared cluster, so reps are independent.
+  for rep in $(seq 1 "$reps"); do
+    bash "$(dirname "$0")/reset-cluster.sh" "$ns"
+    for pod in $(kubectl -n "$ns" get pods -l app=coder -o name | cut -d/ -f2); do "$(dirname "$0")/wait-reachable.sh" orchestrator-0 "$pod"; done
+    # shellcheck disable=SC2086
+    kubectl -n "$ns" exec orchestrator-0 -- node bench/coder.ts "$label" 1 $cases | tee -a "$results"
+  done
 done

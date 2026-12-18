@@ -11,13 +11,12 @@ import { REVIEW_NAMES } from './brief.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
 import { type Evidence, parseEvidence, screenshotsOf, violationsText } from './evidence.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serialize, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
+import { AGENT_PORT, SHA_PATTERN } from './shared.ts';
 
 export type ReviewType = typeof REVIEW_NAMES[number];
 
-const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/review`;
 const MAX_DIFF_CHARS = 120_000;
-const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 type ReviewRequest = { feature: string; brief: string; sha: string; types: unknown; evidence?: unknown };
 export type TypeReview = { type: ReviewType; approved: boolean; findings: string[] };
@@ -94,8 +93,8 @@ function main(): void {
   const rules = readFileSync(`${PROMPT_DIR}/reviewer-rules.md`, 'utf8');
   const setup: Setup = { models: factoryModels(), spec: parseModelSpec(defaultSpec), judgeSpec: parseModelSpec(judgeModel), prompts, rules, merge, judgePrompt };
   mkdirSync(WORK_DIR, { recursive: true });
-  serveCallers(PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, setup),
-    () => log('started', { port: PORT, model: defaultSpec, merge, judgeSpec: judgeModel }));
+  serveCallers(AGENT_PORT, required('CALLERS').split(','), (request, response, caller) => handle(request, response, caller, repo, setup),
+    () => log('started', { port: AGENT_PORT, model: defaultSpec, merge, judgeSpec: judgeModel }));
 }
 
 // REVIEW_MERGE: how reviews affect delivery; absent means advisory.

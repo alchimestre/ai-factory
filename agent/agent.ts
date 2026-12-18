@@ -22,8 +22,8 @@ import { contextCapTokens, factoryModels, parseModelSpec } from './model.ts';
 import { CoderPool, codersOf } from './coder-pool.ts';
 import { orchestratorExtension } from './orchestrator.ts';
 import { callerName, createServer, DATA_DIR, HTTP_NOT_FOUND, HTTP_OK, listen, logger, PROMPT_DIR, required, useFactoryIdentity } from './service.ts';
+import { AGENT_PORT } from './shared.ts';
 
-const A2A_PORT = 8443;
 // Must match EXTENSIONS_DIR in deploy/factory.ts.
 const EXTENSIONS_DIR = process.env.EXTENSIONS_DIR ?? '/app/extensions';
 const MAX_TOOL_ROUNDS = 200;
@@ -84,7 +84,7 @@ const a2a = a2aHttpHandler(
   { authenticate: callerOf, maxBodyBytes: A2A_DOCUMENT_MAX_BODY_BYTES },
 );
 const server = createServer(serve);
-listen(server, A2A_PORT, () => log('started', { role, port: A2A_PORT, model: required('MODEL'), contextTokens }));
+listen(server, AGENT_PORT, () => log('started', { role, port: AGENT_PORT, model: required('MODEL'), contextTokens }));
 harness.resume();
 process.on('SIGTERM', () => void shutdown());
 

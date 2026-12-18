@@ -4,8 +4,8 @@ import { askModel } from './advisor.ts';
 import { factoryModels, parseModelSpec } from './model.ts';
 import { PLANNER } from './publish-brief.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, requireCaller, required, serveCallers, PROMPT_DIR } from './service.ts';
+import { AGENT_PORT } from './shared.ts';
 
-const PORT = 8443;
 const HTTP_BAD_GATEWAY = 502;
 
 // One model call: the designer prompt and the specification in, the design system or an error out.
@@ -20,8 +20,8 @@ function main(): void {
   const instructions = readFileSync(`${PROMPT_DIR}/designer.md`, 'utf8');
   const models = factoryModels();
   const design: Design = (specification) => askModel(models, spec, instructions, specification, 'designer');
-  serveCallers(PORT, required('CALLERS').split(','), (request, response) => handle(request, response, design),
-    () => log('started', { port: PORT, model: required('MODEL') }));
+  serveCallers(AGENT_PORT, required('CALLERS').split(','), (request, response) => handle(request, response, design),
+    () => log('started', { port: AGENT_PORT, model: required('MODEL') }));
 }
 
 export const MAX_DESIGN_CHARACTERS = 20_000;

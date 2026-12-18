@@ -9,7 +9,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { connectAgent, isTask, newMessageId } from '@leocavalcante/pi-a2a/client';
 import { createDurableA2A } from '@leocavalcante/pi-a2a/durable';
 import { a2aHttpHandler } from '@leocavalcante/pi-a2a/server';
-import { sendMessage } from '../coder.ts';
+import { sendMessage } from '../shared.ts';
 import { factoryModels } from '../model.ts';
 
 const ADMISSION_DEADLINE_MS = 10_000;

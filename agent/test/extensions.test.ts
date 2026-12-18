@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { extensionTools } from '../extensions.ts';
-import { briefProblem, skeletonFileProblem } from '../gates.ts';
+import { pathToFileURL } from 'node:url';
+import { briefProblem, skeletonFileProblem, type Gates } from '../gates.ts';
 
 test('tools load per extension directory, for their roles only, without the ConfigMap mount\'s shadow copies', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'extensions-'));
@@ -29,10 +30,17 @@ test('a module exporting gates registers them in every role and adds no tool; on
   await assert.rejects(extensionTools(dir, { role: 'coder', podName: 'coder-0' }), /no default export function and no gates/);
 });
 
-test('a language extension copied away from the repository loads and runs the shared gates', async () => {
+test('every language extension copied away from the repository loads and runs the shared gates', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ext-copied-'));
-  mkdirSync(join(dir, 'node'));
-  writeFileSync(join(dir, 'node', 'gates.ts'), readFileSync(new URL('../../extensions/node/tools/gates.ts', import.meta.url), 'utf8'));
+  const languages = ['go', 'node', 'python', 'rust', 'zig'];
+  for (const language of languages) {
+    mkdirSync(join(dir, language));
+    writeFileSync(join(dir, language, 'gates.ts'), readFileSync(new URL(`../../extensions/${language}/tools/gates.ts`, import.meta.url), 'utf8'));
+  }
   await extensionTools(dir, { role: 'coder', podName: 'coder-0' });
+  for (const language of languages) {
+    const { gates } = (await import(pathToFileURL(join(dir, language, 'gates.ts')).href)) as { gates: Gates };
+    assert.equal(gates.brief?.('A brief naming no command.'), undefined, `${language} runs the shared brief check`);
+  }
   assert.match(briefProblem('Run it with npm start.') ?? '', /start command/);
 });

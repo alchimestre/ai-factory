@@ -93,16 +93,18 @@ const STAGED = ['--staged'];
 // Leaks in each gitleaks scope, as `rule file:line`. The values are redacted. A gitleaks error throws, so a scan that did not run never reads as clean.
 async function leaks(root: string, scopes: string[][]): Promise<string[]> {
   const common = ['--config', GITLEAKS_CONFIG, '--redact', '--no-banner', '--no-color', '--report-format', 'json', '--report-path', '-'];
-  const found: Leak[] = [];
-  for (const scope of scopes) {
+  // The scopes are scanned at the same time; their results are joined in scope order.
+  const scanned = await Promise.all(scopes.map(async (scope): Promise<Leak[]> => {
     try {
       await runFile('gitleaks', ['git', ...scope, ...common, root], { maxBuffer: GITLEAKS_MAX_OUTPUT_BYTES });
+      return [];
     } catch (error) {
       const { code, stdout } = error as { code?: unknown; stdout?: string };
       if (code !== GITLEAKS_LEAKS_FOUND) throw new Error(`gitleaks failed: ${String(error)}`);
-      found.push(...(JSON.parse(stdout ?? '[]') as Leak[]));
+      return JSON.parse(stdout ?? '[]') as Leak[];
     }
-  }
+  }));
+  const found = scanned.flat();
   return [...new Set(found.map(({ RuleID, File, StartLine }) => `${File}:${StartLine} contains a secret (${RuleID}); remove it and read it from the environment`))];
 }
 
@@ -133,12 +135,16 @@ export async function pushRefusal(git: Git, source: string, brief?: string): Pro
   const base = await git(['merge-base', 'HEAD', `origin/${source}`]);
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
   const scopes = [STAGED, ['--log-opts', `${base}..HEAD`]];
-  const problems = [...diffProblems(diff, brief), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), scopes))];
   const show = async (spec: string) => git(['show', spec]).catch(() => undefined);
   const filesOf = async (tree: string) => (await Promise.all(GATE_SCRIPTS.map(async (script) => ((await show(`${tree}:${script}`)) === undefined ? '' : script)))).filter(Boolean);
-  problems.push(...gateProblems(await filesOf(base), await filesOf('')));
-  const stack = await pushCheck({ show, base, integration: `origin/${source}` });
-  problems.push(...stack.problems);
+  // The checks do not read each other's output: they run at once, and their problems are listed in this declared order.
+  const [skeleton, secrets, gates, stack] = await Promise.all([
+    skeletonEdits(git, source, base),
+    git(['rev-parse', '--show-toplevel']).then((root) => leaks(root, scopes)),
+    Promise.all([filesOf(base), filesOf('')]).then(([baseFiles, nowFiles]) => gateProblems(baseFiles, nowFiles)),
+    pushCheck({ show, base, integration: `origin/${source}` }),
+  ]);
+  const problems = [...diffProblems(diff, brief), ...skeleton, ...secrets, ...gates, ...stack.problems];
   if (brief !== undefined) {
     const unnamed = unnamedDependencies(stack.added ?? [], brief);
     problems.push(...unnamed.map((name) => `the branch adds the dependency ${name}, which the brief does not name; drop it, or use only the dependencies the brief names`));

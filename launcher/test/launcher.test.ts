@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import type { IncomingMessage } from 'node:http';
+import type { ClientRequest, IncomingMessage } from 'node:http';
 
 // The local binding makes the shared server plain HTTP, with the caller named in headers.
 Object.assign(process.env, {
@@ -24,7 +24,9 @@ Object.assign(process.env, {
   NPM_REGISTRY: 'http://registry.invalid',
 });
 const { createServer } = await import('../../agent/service.ts');
-const { handleControl, handleArchive, collectJson, archiveTokens } = (await import('../launcher.ts')).testing;
+const testing = (await import('../launcher.ts')).testing;
+const { handleControl, handleArchive, archiveTokens } = testing;
+const { kubeRequest, useKubeConnection } = await import('../../viewer/kube.ts');
 
 const identity = { 'x-factory-caller': 'orchestrator', 'x-factory-token': 'secret' };
 
@@ -47,12 +49,69 @@ test('a malformed JSON body on POST /sandboxes answers 400 and the next request 
   }
 });
 
-test('collectJson rejects instead of throwing when the Kubernetes reply is not JSON', async () => {
+test('a Kubernetes call rejects instead of throwing when the reply is not JSON', async () => {
   const response = Object.assign(new EventEmitter(), { statusCode: 200 }) as unknown as IncomingMessage;
-  const outcome = new Promise((resolve, reject) => collectJson(response, resolve, reject));
-  response.emit('data', Buffer.from('<html>bad gateway</html>'));
-  assert.doesNotThrow(() => response.emit('end'));
-  await assert.rejects(outcome, SyntaxError);
+  useKubeConnection((_method, _path, _headers, onResponse) => {
+    const request = Object.assign(new EventEmitter(), { end: () => queueMicrotask(() => {
+      onResponse(response);
+      response.emit('data', Buffer.from('<html>bad gateway</html>'));
+      assert.doesNotThrow(() => response.emit('end'));
+    }) });
+    return request as unknown as ClientRequest;
+  });
+  try {
+    await assert.rejects(kubeRequest('GET', '/api'), SyntaxError);
+  } finally {
+    useKubeConnection();
+  }
+});
+
+function answerWith(statusCode: number, text: string): void {
+  useKubeConnection((_method, _path, _headers, onResponse) => {
+    const response = Object.assign(new EventEmitter(), { statusCode }) as unknown as IncomingMessage;
+    const request = Object.assign(new EventEmitter(), { end: () => queueMicrotask(() => {
+      onResponse(response);
+      response.emit('data', Buffer.from(text));
+      response.emit('end');
+    }) });
+    return request as unknown as ClientRequest;
+  });
+}
+
+test('the launcher answers a failed JSON call with the API message and its status', async () => {
+  answerWith(404, '{"message":"pods \\"x\\" not found"}');
+  try {
+    await assert.rejects(testing.kube('GET', '/api/x'), { message: 'pods "x" not found', status: 404 });
+  } finally {
+    useKubeConnection();
+  }
+});
+
+test('the launcher says kubernetes answered the status when the API gave no message', async () => {
+  answerWith(500, '{}');
+  try {
+    await assert.rejects(testing.kube('GET', '/api/x'), { message: 'kubernetes answered 500', status: 500 });
+  } finally {
+    useKubeConnection();
+  }
+});
+
+test('the launcher still raises SyntaxError for a failed call whose body is not JSON', async () => {
+  answerWith(502, '<html>bad gateway</html>');
+  try {
+    await assert.rejects(testing.kube('GET', '/api/x'), SyntaxError);
+  } finally {
+    useKubeConnection();
+  }
+});
+
+test('the launcher answers a failed log read with the start of the body and its status', async () => {
+  answerWith(500, 'upstream broke');
+  try {
+    await assert.rejects(testing.kubeText('/log'), { message: 'upstream broke', status: 500 });
+  } finally {
+    useKubeConnection();
+  }
 });
 
 test('an archive token works once and a second fetch with it is refused', async () => {
