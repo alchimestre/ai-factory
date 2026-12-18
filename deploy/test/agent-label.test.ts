@@ -36,6 +36,17 @@ test('every StatefulSet rendered from agentSpecs carries the factory.agent label
   }
 });
 
+test('the launcher and operator StatefulSets carry the factory.agent label on set and pod template', () => {
+  for (const name of ['launcher', 'operator']) {
+    const set = setOf(name);
+    assert.ok(set, name);
+    assert.equal(set.spec?.template?.metadata.labels['factory.agent'], 'true', name);
+    assert.equal(set.metadata?.labels?.['factory.agent'], 'true', name);
+    assert.equal(set.spec?.template?.metadata.labels.app, name);
+    assert.deepEqual(set.spec?.selector?.matchLabels, { app: name });
+  }
+});
+
 test('the git host and npm cache StatefulSets lack the factory.agent label', () => {
   for (const name of ['forgejo', 'npm-cache']) {
     const set = setOf(name);

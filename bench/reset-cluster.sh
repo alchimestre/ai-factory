@@ -12,7 +12,7 @@ READY_TIMEOUT=300s
 SELECTOR=factory.agent=true
 
 for pod in $(kubectl -n "$ns" get pods -l "$SELECTOR" -o name); do
-  kubectl -n "$ns" exec "$pod" -- sh -c 'rm -rf /data/* /data/.[!.]* /data/..?*'
+  kubectl -n "$ns" exec "$pod" -- sh -c '[ -d /data ] || exit 0; rm -rf /data/* /data/.[!.]* /data/..?*'
 done
 kubectl -n "$ns" delete pods -l "$SELECTOR" --wait=true
 for sts in $(kubectl -n "$ns" get statefulsets -l "$SELECTOR" -o name); do

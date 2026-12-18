@@ -170,7 +170,7 @@ function launcher(): void {
     volumeMounts: [{ name: 'tls', mountPath: '/tls', readOnly: true }],
   };
   const pod = { serviceAccountName: 'launcher', enableServiceLinks: false, securityContext: { fsGroup: AGENT_USER_GROUP }, containers: [container], volumes: [tlsVolume('launcher')] };
-  add(statefulSet('launcher', 1, pod));
+  add(statefulSet('launcher', 1, pod, undefined, { [FACTORY_AGENT_LABEL]: 'true' }));
 }
 
 function launcherEnv(): PodEnv[] {
@@ -207,7 +207,7 @@ function agents(): void {
     const selfUrl = spec.port === 'a2a' ? [value('AGENT_URL', `https://$(POD_NAME).${spec.role}.${ns}.svc:${AGENT_PORT}`)] : [];
     agent({ ...spec, env: [...selfUrl, ...spec.env], ...(script && { command: ['node', script] }) }, true);
   }
-  agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] });
+  agent({ role: 'operator', command: ['sleep', 'infinity'], env: [value('ORCHESTRATOR_URL', agentUrl('orchestrator', 0)), value('PLANNER_URL', agentUrl('planner', 0))] }, true);
 }
 
 // The factories view reads pod states and the logs of agents and sandboxes; its service account must match viewer/viewer.yaml.
