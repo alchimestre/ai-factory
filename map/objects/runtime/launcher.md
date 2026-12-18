@@ -43,7 +43,7 @@ Known limits:
 ## If you change this
 
 - **Hits:** the control routes, status codes or body shapes break `agent/orchestrator.ts:429` and `:607-632`. `deploy/factory.ts:167` runs `launcher/launcher.ts`. `deploy/local.ts:190` runs `launcher/docker.ts`. Changes to `nextAction` or `observe` in `launcher/sandbox.ts` change every reconcile pass.
-- **Does not hit:** `viewer/server.ts`. It reads pods and logs and never calls `/sandboxes`.
+- **Does not hit:** `viewer/server.ts`. It reads pods and logs and never calls `/sandboxes`. A second app's run pod or container carries its own `<id>-app-<name>` sandbox id, so the viewer draws it as a sandbox with only a run phase.
 
 ## Surfaces
 
