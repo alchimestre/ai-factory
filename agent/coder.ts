@@ -17,7 +17,7 @@ import { firstUserText } from './conversation.ts';
 import { grepChecked } from './grep.ts';
 import type { ConversationAccess } from './planner.ts';
 import { tracked } from './telemetry.ts';
-import { commitMessageProblem, pushRefusal } from './push-gate.ts';
+import { commitMessageProblem, pushRefusal, stagedLeakRefusal } from './push-gate.ts';
 import { briefNamesPath } from './brief-path.ts';
 
 export { briefNamesPath };
@@ -108,14 +108,7 @@ export function coderExtension(podName: string, repoUrl: string, conversationOf?
     description: 'Stage every change in the working directory and commit it with the given message.',
     parameters: obj({ message: str({ description: '<type>: <what and why>' }) }),
     executionMode: 'sequential',
-    execute: async ({ message }) => {
-      const cwd = WORK_DIR;
-      return attempt(async () => {
-        const notReady = await notOnFeatureBranch((args) => git(cwd, args));
-        if (notReady) throw new Error(notReady);
-        return commitAll((args) => git(cwd, args), message);
-      });
-    },
+    execute: async ({ message }) => attempt(() => commitChecked((args) => git(WORK_DIR, args), message)),
   });
   const push = defineTool({
     name: 'git_push',
@@ -214,6 +207,16 @@ export async function pushFacts(git: (args: string[]) => Promise<string>): Promi
 async function notOnFeatureBranch(git: (args: string[]) => Promise<string>): Promise<string | undefined> {
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '');
   return AGENT_BRANCH.test(branch) ? undefined : 'Nothing was committed or pushed: call git_checkout first to switch to your feature branch.';
+}
+
+// git_commit. Every commit is scanned for secrets, so a push without a message carries none: no coder tool can take a
+// secret back out of a branch's history.
+export async function commitChecked(git: (args: string[]) => Promise<string>, message: string): Promise<string> {
+  const notReady = await notOnFeatureBranch(git);
+  if (notReady) throw new Error(notReady);
+  const leak = await stagedLeakRefusal(git);
+  if (leak) throw new Error(leak);
+  return commitAll(git, message);
 }
 
 async function commitAll(git: (args: string[]) => Promise<string>, message: string): Promise<string> {

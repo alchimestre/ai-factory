@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { pushBranch, runGit } from '../coder.ts';
+import { commitChecked, pushBranch, runGit } from '../coder.ts';
 import { diffProblems } from '../push-gate.ts';
 import { skeletonProblem } from '../skeleton.ts';
 
@@ -128,6 +128,16 @@ test('a secret in an earlier commit is refused at the final push', async () => {
   assert.equal(result.isError, true);
   assert.match((result.output?.[0] as { text: string }).text, /config\.js:1 contains a secret/);
   assert.notEqual(await runGit('pod', remote, ['rev-parse', FEATURE]), await git(['rev-parse', 'HEAD']));
+});
+
+test('a commit holding a secret is refused and commits nothing, so a push without a message cannot carry one', async () => {
+  const { work, git } = await project();
+  const head = await git(['rev-parse', 'HEAD']);
+  writeFileSync(join(work, 'config.js'), `export const id = '${'AKIA'}${'ABCDEFGHIJKLMNOP'}';\n`);
+  await assert.rejects(commitChecked(git, 'feat: config'), /Nothing was committed[\s\S]*config\.js:1 contains a secret/);
+  assert.equal(await git(['rev-parse', 'HEAD']), head);
+  writeFileSync(join(work, 'config.js'), 'export const id = process.env.AWS_ACCESS_KEY_ID;\n');
+  assert.match(await commitChecked(git, 'feat: config'), /^Committed /);
 });
 
 test('reading a credential from the environment is not a secret', async () => {

@@ -88,11 +88,13 @@ const GITLEAKS_LEAKS_FOUND = 1;
 const GITLEAKS_MAX_OUTPUT_BYTES = 10_000_000;
 const GITLEAKS_CONFIG = fileURLToPath(new URL('./gitleaks.toml', import.meta.url));
 
-// Leaks in the staged changes and in the commits since `base`, as `rule file:line`. The values are redacted. A gitleaks error throws, so a scan that did not run never reads as clean.
-async function leaks(root: string, base: string): Promise<string[]> {
+const STAGED = ['--staged'];
+
+// Leaks in each gitleaks scope, as `rule file:line`. The values are redacted. A gitleaks error throws, so a scan that did not run never reads as clean.
+async function leaks(root: string, scopes: string[][]): Promise<string[]> {
   const common = ['--config', GITLEAKS_CONFIG, '--redact', '--no-banner', '--no-color', '--report-format', 'json', '--report-path', '-'];
   const found: Leak[] = [];
-  for (const scope of [['--staged'], ['--log-opts', `${base}..HEAD`]]) {
+  for (const scope of scopes) {
     try {
       await runFile('gitleaks', ['git', ...scope, ...common, root], { maxBuffer: GITLEAKS_MAX_OUTPUT_BYTES });
     } catch (error) {
@@ -102,6 +104,13 @@ async function leaks(root: string, base: string): Promise<string[]> {
     }
   }
   return [...new Set(found.map(({ RuleID, File, StartLine }) => `${File}:${StartLine} contains a secret (${RuleID}); remove it and read it from the environment`))];
+}
+
+// The refusal text when the pending changes hold a secret. Stages everything, as the commit will.
+export async function stagedLeakRefusal(git: Git): Promise<string | undefined> {
+  await git(['add', '--all']);
+  const found = await leaks(await git(['rev-parse', '--show-toplevel']), [STAGED]);
+  return found.length ? `Nothing was committed: the changes hold a secret.\n${found.map((leak) => `- ${leak}`).join('\n')}` : undefined;
 }
 
 // The staged paths that the skeleton commit on `source` installed: they are shared, and the merge refuses a branch that changes them.
@@ -123,7 +132,8 @@ export async function pushRefusal(git: Git, source: string, brief?: string): Pro
   await git(['add', '--all']);
   const base = await git(['merge-base', 'HEAD', `origin/${source}`]);
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
-  const problems = [...diffProblems(diff, brief), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), base))];
+  const scopes = [STAGED, ['--log-opts', `${base}..HEAD`]];
+  const problems = [...diffProblems(diff, brief), ...(await skeletonEdits(git, source, base)), ...(await leaks(await git(['rev-parse', '--show-toplevel']), scopes))];
   const show = async (spec: string) => git(['show', spec]).catch(() => undefined);
   const filesOf = async (tree: string) => (await Promise.all(GATE_SCRIPTS.map(async (script) => ((await show(`${tree}:${script}`)) === undefined ? '' : script)))).filter(Boolean);
   problems.push(...gateProblems(await filesOf(base), await filesOf('')));
