@@ -4,9 +4,14 @@ const FACTORY_PORT = '8080';
 const MAIN_FILE = 'src/main.rs';
 const MANIFEST = 'Cargo.toml';
 const START_COMMAND = /\bcargo\s+run\b|\btarget\/release\//i;
-const DEPENDENCY_SECTIONS = ['dependencies', 'dev-dependencies', 'build-dependencies'];
+// [dependencies], [dev-dependencies], [build-dependencies], [workspace.dependencies], [target.<cfg>.dependencies]: one line per crate.
+const DEPENDENCY_TABLE = /(^|\.)(dev-|build-)?dependencies$/;
+// [dependencies.<crate>] and its variants: one crate, its keys one per line.
+const CRATE_TABLE = /(^|\.)(dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$/;
 const SECTION_HEADER = /^\[\[?([^\[\]]*)\]\]?$/;
-const ENTRY = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/;
+// `serde = …`, or a dotted key such as `serde.workspace = true`.
+const ENTRY = /^([A-Za-z0-9_-]+)(?:\.([A-Za-z0-9_-]+))?\s*=\s*(.*)$/;
+const VERSION_KEY = /^version\s*=\s*"([^"]*)"$/;
 const STRING_VERSION = /^"([^"]*)"$/;
 const TABLE_VERSION = /\bversion\s*=\s*"([^"]*)"/;
 
@@ -52,16 +57,29 @@ function skeletonFile(path: string, content: string): string | undefined {
   }
 }
 
-// Reads `name = "1.2"` and `name = { version = "1.2", … }` entries of the dependency sections; entries without a version (path, git) are skipped.
+// Reads `name = "1.2"`, `name = { version = "1.2", … }`, `name.version = "1.2"` and `[dependencies.name]` with `version = "1.2"`;
+// entries without a version (path, git, workspace) are skipped.
 function dependenciesOf(content: string): Record<string, string> {
   const found: Record<string, string> = {};
   for (const { section, text } of linesOf(content)) {
-    if (!DEPENDENCY_SECTIONS.includes(section)) continue;
+    const crate = section.match(CRATE_TABLE);
+    if (crate) {
+      const version = text.match(VERSION_KEY);
+      if (version) found[crate[3]] = version[1];
+      continue;
+    }
+    if (!DEPENDENCY_TABLE.test(section)) continue;
     const entry = text.match(ENTRY);
     if (!entry) throw new ManifestError(`bad dependency line ${text}`);
-    const value = entry[2].trim();
+    const [, name, key, raw] = entry;
+    const value = raw.trim();
+    if (key !== undefined) {
+      const version = key === 'version' ? value.match(STRING_VERSION) : null;
+      if (version) found[name] = version[1];
+      continue;
+    }
     const version = value.startsWith('{') ? value.match(TABLE_VERSION) : value.match(STRING_VERSION);
-    if (version) found[entry[1]] = version[1];
+    if (version) found[name] = version[1];
     else if (!value.startsWith('{')) throw new ManifestError(`bad dependency value ${text}`);
   }
   return found;

@@ -80,6 +80,22 @@ test('a Cargo.toml added on the branch counts every crate as added', async () =>
   assert.match(textOf(result), /Added dependencies: a@1, c@2/);
 });
 
+test('a version changed in a [dependencies.<crate>] table is refused', async () => {
+  const { git } = await project(`${PACKAGE}\n[dependencies.serde]\nversion = "1.0.200"\nfeatures = [\n  "derive",\n]\n`, `${PACKAGE}\n[dependencies.serde]\nversion = "1.0.210"\nfeatures = [\n  "derive",\n]\n`);
+  const result = await pushBranch(git, 'feat: bump');
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /serde \(1\.0\.200 on integration, 1\.0\.210 here\)/);
+});
+
+test('workspace, dotted and target-specific dependencies are read, not refused', async () => {
+  const onMain = `${PACKAGE}\n[workspace.dependencies]\nserde = "1.0.200"\n\n[dependencies]\nserde.workspace = true\nlog.version = "0.4"\n`;
+  const local = `${onMain}\n[target.'cfg(unix)'.dependencies]\nlibc = "0.2"\n`;
+  const { git } = await project(onMain, local);
+  const result = await pushBranch(git, 'feat: libc');
+  assert.notEqual(result.isError, true, textOf(result));
+  assert.match(textOf(result), /Added dependencies: libc@0\.2$/m);
+});
+
 test('a malformed Cargo.toml is refused naming the file', async () => {
   const { git } = await project(PACKAGE, `${PACKAGE}\n[dependencies]\nserde 1.0\n`);
   const result = await pushBranch(git, 'feat: broken');
