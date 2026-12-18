@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment, type Extension } from './extensions.ts';
 import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, sandboxAddressPattern, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
-import { AGENT_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, roleOf } from '../launcher/sandbox.ts';
+import { AGENT_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, RENDER_LABEL, roleOf } from '../launcher/sandbox.ts';
 
 type PodEnv = { name: string; value?: string; valueFrom?: object };
 type PodSpec = Omit<AgentSpec, 'port' | 'script'> & { port?: AgentSpec['port']; command?: string[] };
@@ -118,11 +118,12 @@ function npmCache(): void {
   add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'npm-cache', namespace: ns }, data: { 'config.yaml': readDeployFile('npm-cache.yaml') } });
   add(headlessService('npm-cache', 'npm', NPM_CACHE_PORT));
   const installers = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': sandboxNs } }, podSelector: { matchExpressions: [{ key: 'phase', operator: 'In', values: ['build', 'inspect'] }] } };
+  const renderers = { namespaceSelector: installers.namespaceSelector, podSelector: { matchLabels: { [RENDER_LABEL]: 'true' } } };
   add({
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
     metadata: { name: 'npm-cache', namespace: ns },
-    spec: { podSelector: { matchLabels: NPM_CACHE_POD }, policyTypes: ['Ingress'], ingress: [{ from: [installers], ports: [{ port: NPM_CACHE_PORT }] }] },
+    spec: { podSelector: { matchLabels: NPM_CACHE_POD }, policyTypes: ['Ingress'], ingress: [{ from: [installers, renderers], ports: [{ port: NPM_CACHE_PORT }] }] },
   });
   const container = {
     name: 'verdaccio',

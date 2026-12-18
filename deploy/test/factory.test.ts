@@ -106,3 +106,22 @@ test('the npm cache admits the sandbox pods that install packages: builds and br
   assert.equal(phase?.key, 'phase');
   assert.deepEqual([...phase.values].sort(), ['build', 'inspect']);
 });
+
+test('the npm cache admits render pods and no other run pod', () => {
+  type Peer = { namespaceSelector: { matchLabels: Record<string, string> }; podSelector: { matchLabels?: Record<string, string>; matchExpressions?: { key: string; values: string[] }[] } };
+  const result = render(EXAMPLE);
+  assert.equal(result.status, 0, result.stderr);
+  const documents = result.stdout.split(/^---$/m).map((text) => parse(text) as { kind?: string; metadata?: { name: string }; spec: { ingress: { from: Peer[] }[] } } | null);
+  const cache = documents.find((document) => document?.kind === 'NetworkPolicy' && document.metadata?.name === 'npm-cache');
+  const peers = cache?.spec.ingress.flatMap((rule) => rule.from) ?? [];
+  const matches = (peer: Peer, labels: Record<string, string>): boolean =>
+    (peer.podSelector.matchExpressions ?? []).every((e) => e.key in labels && e.values.includes(labels[e.key])) &&
+    Object.entries(peer.podSelector.matchLabels ?? {}).every(([k, v]) => labels[k] === v);
+  assert.ok(peers.some((peer) => peer.namespaceSelector.matchLabels['kubernetes.io/metadata.name'] && peer.podSelector.matchLabels?.['factory.example/render'] === 'true'));
+  for (const phase of ['build', 'inspect']) assert.ok(peers.some((peer) => matches(peer, { phase })));
+  assert.ok(peers.some((peer) => matches(peer, { phase: 'run', 'factory.example/render': 'true' })));
+  const refused: Record<string, string>[] = [{ phase: 'run' }, { phase: 'run', 'factory.example/render': 'false' }];
+  for (const labels of refused) {
+    assert.equal(peers.some((peer) => matches(peer, labels)), false);
+  }
+});
