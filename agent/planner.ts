@@ -156,7 +156,7 @@ export function plannerExtension(orchestratorUrl: string, designer?: DesignerAcc
     execute: async (args, api, context) => {
       const rendered = renderBrief(args);
       if ('error' in rendered) return reply(rendered.error, true);
-      // renderBrief already confirmed `feature` is a non-empty string matching FEATURE_NAME.
+      // renderBrief already confirmed `feature` is a non-empty string matching FEATURE_PATTERN.
       const feature = args && typeof args === 'object' && 'feature' in args && typeof args.feature === 'string' ? args.feature : '';
       const listedDependsOn = await outlinedDependsOn(api, context, feature);
       if (listedDependsOn && !sameNames(listedDependsOn, args.dependsOn)) {

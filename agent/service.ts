@@ -5,6 +5,9 @@ import https from 'node:https';
 import type { IncomingHttpHeaders, IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import { rootCertificates, type TLSSocket } from 'node:tls';
 import { Agent, type Dispatcher, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
+import type { Usage } from '@earendil-works/pi-ai';
+import { reportSpend, spendOf, waitForQuota } from './quota-client.ts';
+import { recordLlm, usageOf } from './telemetry.ts';
 
 export const TLS_DIR = '/tls';
 export const DATA_DIR = process.env.DATA_DIR ?? '/data';
@@ -166,9 +169,34 @@ export async function readJson<T extends object>(request: IncomingMessage, limit
   return value as Partial<T>;
 }
 
+export function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Runs `work` one task at a time, in submission order; a task starts once the one before it has settled, resolved or rejected.
+export function serialize(): <T>(work: () => Promise<T>) => Promise<T> {
+  let queue: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.then(work);
+    queue = run.catch(() => undefined);
+    return run;
+  };
+}
+
+// The one way to call a model: wait for the provider's quota, make the call, report its spend, log it. `call` rejects when the provider fails.
+export async function meteredCall<A extends { usage?: Usage; stopReason: string }>(who: { provider: string; role: string; feature?: string; model: string | ((answer: A) => string) }, call: () => Promise<A>): Promise<A> {
+  await waitForQuota(who.provider);
+  const started = Date.now();
+  const answer = await call();
+  await reportSpend(who.provider, spendOf(answer.usage));
+  const model = typeof who.model === 'string' ? who.model : who.model(answer);
+  recordLlm({ role: who.role, provider: who.provider, model, stopReason: answer.stopReason, durationMs: Date.now() - started, ...usageOf(answer.usage) }, who.feature);
+  return answer;
+}
+
 function fail(response: ServerResponse, error: unknown): void {
   if (response.headersSent || response.writableEnded) return console.error(error);
-  const message = error instanceof Error ? error.message : String(error);
+  const message = messageOf(error);
   if (error instanceof BodyTooLarge) {
     // Closing after the reply stops the client's remaining bytes from being read.
     response.setHeader('Connection', 'close');

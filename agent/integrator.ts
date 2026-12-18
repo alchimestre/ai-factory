@@ -4,7 +4,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FEATURE_PATTERN, INTEGRATION, isRepository, runGit } from './coder.ts';
 import { SKELETON_COMMIT_SUBJECT, skeletonProblem, type SkeletonFile } from './skeleton.ts';
-import { BadRequest, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR } from './service.ts';
+import { BadRequest, HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serialize, serveCallers, DATA_DIR } from './service.ts';
 
 const PORT = 8443;
 const WORK_DIR = `${DATA_DIR}/integration`;
@@ -37,12 +37,7 @@ function main(): void {
 }
 
 // One working copy: a merge and a promotion must not interleave.
-let queue: Promise<unknown> = Promise.resolve();
-function serialized(work: () => Promise<void>): Promise<void> {
-  const run = queue.then(work);
-  queue = run.catch(() => undefined);
-  return run;
-}
+const serialized = serialize();
 
 function route(request: IncomingMessage, response: ServerResponse, caller: string, repo: Repo): Promise<void> {
   if (!ORCHESTRATOR.test(caller)) return Promise.resolve(reply(response, HTTP_FORBIDDEN, { error: 'only the orchestrator merges and promotes' }));

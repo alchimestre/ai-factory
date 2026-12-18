@@ -1,10 +1,9 @@
 // Usage: node deploy/factory.ts <factory.yaml>   prints the factory's manifests; pipe them to `kubectl apply -f -`.
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { ApiObject, App, Chart } from 'cdk8s';
-import { parse } from 'yaml';
-import { extensionManifests, loadExtension, mergeSandbox, promptsWith, sandboxEnvironment, type Extension } from './extensions.ts';
-import { agentSpecs, type AgentSpec, type Env, type FactoryConfig, LAUNCHER_CALLER, providersEnv, sandboxAddressPattern, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
+import { extensionManifests, mergeSandbox, sandboxEnvironment, type Extension } from './extensions.ts';
+import { loadFactory } from './factory-file.ts';
+import { agentSpecs, type AgentSpec, type Env, LAUNCHER_CALLER, providersEnv, sandboxAddressPattern, quotaEnv, SANDBOX_OBSERVER, value } from './roles.ts';
 import { NPM_CACHE_PORT, npmCacheHost, sandboxPolicies } from './sandbox-policies.ts';
 import { AGENT_PORT, ARCHIVE_PORT, BUILD_CACHE_CLAIM, NPM_CACHE_POD, RENDER_LABEL, roleOf } from '../launcher/sandbox.ts';
 
@@ -21,7 +20,6 @@ const AGENT_RESOURCES = { requests: { cpu: '100m', memory: '256Mi' }, limits: { 
 const NPM_CACHE_IMAGE = 'verdaccio/verdaccio:7.2.0';
 const AGENT_USER_GROUP = 1000;
 const CA_VALIDITY = '87600h';
-const PROMPT_DIR = new URL('../agent/prompts/', import.meta.url);
 // Must match EXTENSIONS_DIR in agent/agent.ts.
 const EXTENSIONS_DIR = '/app/extensions';
 const AGENTS_LABEL = 'factory.example/agents';
@@ -30,10 +28,10 @@ const OWNER_LABEL = 'factory.example/agents-namespace';
 const RUNTIME_LABEL = 'factory.example/runtime-class';
 
 const configFile = required(process.argv[2], 'usage: node deploy/factory.ts <factory.yaml>');
-const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
+const factory = loadFactory(configFile);
+const { config } = factory;
 quotaEnv(config);
-if (Object.hasOwn(config, 'git')) throw new Error('factory key `git` was removed: the bare git host is the only git host');
-const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(dirname(realpathSync(configFile)), dir)));
+const extensions = factory.loadExtensions();
 // Kubernetes renders the sandbox network policy from egress, so it must be set here or by an extension.
 const egress = config.sandbox?.egress ?? extensions.map((extension) => extension.sandbox.egress).findLast((setting) => setting !== undefined);
 if (!egress) throw new Error('sandbox.egress is required for Kubernetes: set it to cilium or open in the factory file or an extension');
@@ -188,9 +186,7 @@ function launcherEnv(): PodEnv[] {
 }
 
 function prompts(): void {
-  const files = readdirSync(PROMPT_DIR).filter((file) => file.endsWith('.md'));
-  const base = Object.fromEntries(files.map((file) => [file, readFileSync(new URL(file, PROMPT_DIR), 'utf8')]));
-  add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'prompts', namespace: ns }, data: promptsWith(base, extensions) });
+  add({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'prompts', namespace: ns }, data: factory.prompts(extensions) });
 }
 
 function extensionTools(): void {

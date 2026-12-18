@@ -3,23 +3,23 @@
 // Runs a factory on this machine: one process per agent on loopback, bare git repositories, sandboxes in Docker.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
-import { parse } from 'yaml';
 import { LOCAL_PORTS_ENV } from '../agent/service.ts';
 import { destroyFactory, type Exit, removeContainers } from './destroy.ts';
 import { CODE_HOOK, installHook, SCENARIOS_HOOK } from './hooks.ts';
-import { loadExtension, mergeSandbox, promptsWith } from './extensions.ts';
+import { mergeSandbox } from './extensions.ts';
+import { loadFactory } from './factory-file.ts';
 import { pushScenariosTo } from './journeys.ts';
 import { localLauncherEnvironment } from './launcher-env.ts';
 import { withProjectSandbox } from './project-sandbox.ts';
 import { clearConversationStores, resetAgentState } from './reset.ts';
-import { type AgentSpec, agentSpecs, type Env, type FactoryConfig, providersEnv, quotaEnv } from './roles.ts';
+import { type AgentSpec, agentSpecs, type Env, providersEnv, quotaEnv } from './roles.ts';
 import type { Totals } from '../bench/usage.ts';
 
 type State = { token: string; ports: Record<string, number>; pids: Record<string, number> };
@@ -41,11 +41,13 @@ const DATA_IGNORE = '.factory/';
 const [command, configFile = 'factory.yaml', project] = process.argv.slice(2);
 if (!command) throw new Error(USAGE);
 if (command === 'setup') setup(configFile);
-const config = parse(readFileSync(configFile, 'utf8')) as FactoryConfig;
-quotaEnv(config);
-const configDir = dirname(realpathSync(configFile));
-const extensions = (config.extensions ?? []).map((dir) => loadExtension(resolve(configDir, dir)));
-const home = join(configDir, '.factory', config.name);
+const factory = loadFactory(configFile);
+const { config } = factory;
+// down and destroy must work on a file whose quota block or extensions are broken.
+const deploying = command === 'up' || command === 'run';
+if (deploying) quotaEnv(config);
+const extensions = deploying ? factory.loadExtensions() : [];
+const home = join(factory.dir, '.factory', config.name);
 const statePath = join(home, 'state.json');
 
 if (command === 'up') await up();
@@ -288,10 +290,8 @@ function initRepository(dir: string, hook: string): void {
 }
 
 function writePrompts(): void {
-  const promptDir = join(REPO_ROOT, 'agent', 'prompts');
-  const base = Object.fromEntries(readdirSync(promptDir).filter((file) => file.endsWith('.md')).map((file) => [file, readFileSync(join(promptDir, file), 'utf8')]));
   mkdirSync(join(home, 'prompts'), { recursive: true });
-  for (const [file, text] of Object.entries(promptsWith(base, extensions))) writeFileSync(join(home, 'prompts', file), text);
+  for (const [file, text] of Object.entries(factory.prompts(extensions))) writeFileSync(join(home, 'prompts', file), text);
 }
 
 // Under the repository, so a tool module resolves its node_modules.

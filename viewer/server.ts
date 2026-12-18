@@ -1,6 +1,6 @@
 // Usage: node viewer/server.ts   serves the factories view. Runs in the cluster as the `viewer` service account of viewer/viewer.yaml.
 //        FACTORY_REPO=. PORT=8091 node viewer/server.ts   serves the local factories of deploy/local.ts declared in a repository instead.
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readSync, openSync, closeSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -64,6 +64,8 @@ const logOffsets = new Map<string, number>();
 const recentLines = new Map<string, string[]>();
 const factoryFiles = new Map<string, string>();
 const execFileAsync = promisify(execFile);
+// Tests replace exec to fake Docker.
+export const testing = { exec: execFileAsync as (file: string, args: string[], options?: object) => Promise<{ stdout: string | Buffer }>, factories, recentLines };
 
 // Importing this file for its parser must not start the server.
 if (import.meta.main) {
@@ -279,7 +281,7 @@ async function observeRepo(repo: string): Promise<void> {
   const projects = runnableProjects(repo);
   for (const [name, { home, file }] of declared) {
     factoryFiles.set(name, file);
-    observeLocal(name, home, projects);
+    await observeLocal(name, home, projects);
   }
 }
 
@@ -300,7 +302,7 @@ async function declaredFactories(repo: string): Promise<Map<string, { home: stri
 }
 
 // A local factory's pods are its processes, their logs its log files, its sandboxes the Docker containers of launcher/docker.ts.
-function observeLocal(name: string, home: string, projects: string[]): void {
+export async function observeLocal(name: string, home: string, projects: string[]): Promise<void> {
   const factory = factories.get(name) ?? factoryNamed(name);
   factories.set(name, factory);
   factory.projects = projects;
@@ -313,9 +315,13 @@ function observeLocal(name: string, home: string, projects: string[]): void {
   try {
     const { pids, ports } = JSON.parse(readFileSync(statePath, 'utf8')) as { pids: Record<string, number>; ports: Record<string, number> };
     factory.pods = Object.entries(pids).map(([pod, pid]) => ({ name: pod, role: roleOf(pod), ready: isAlive(pid), pid, url: `http://localhost:${ports[pod]}` }));
-    factory.sandboxes = localSandboxes(name);
-    factory.error = undefined;
     for (const pod of Object.keys(pids)) readNewLines(factory, pod, join(home, 'logs', `${pod}.log`));
+    factory.error = undefined;
+    try {
+      factory.sandboxes = await localSandboxes(name);
+    } catch {
+      // docker ps failed: keep the previous sandboxes.
+    }
   } catch (error) {
     factory.error = String(error);
   }
@@ -331,8 +337,9 @@ function isAlive(pid: number): boolean {
 }
 
 // Containers are named <factory>-<sandbox id>-<phase>; build and fetch containers are removed when they end.
-function localSandboxes(name: string): SandboxView[] {
-  const listed = execFileSync('docker', ['ps', '--all', '--filter', `label=factory.local=${name}`, '--format', '{{.Names}} {{.State}}'], { encoding: 'utf8' });
+async function localSandboxes(name: string): Promise<SandboxView[]> {
+  const { stdout } = await testing.exec('docker', ['ps', '--all', '--filter', `label=factory.local=${name}`, '--format', '{{.Names}} {{.State}}'], { encoding: 'utf8' });
+  const listed = String(stdout);
   const sandboxes = new Map<string, SandboxView>();
   for (const [container, state] of listed.split('\n').filter(Boolean).map((line) => line.split(' '))) {
     const parsed = parseContainerName(container.slice(name.length + 1));

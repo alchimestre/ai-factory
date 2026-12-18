@@ -180,6 +180,7 @@ export async function quotaRoute(quota: Quota, request: IncomingMessage, respons
 
 // The routes of an orchestrator whose QUOTA variable holds `env`; the ledger lives in `dataDir`.
 export function quotaRoutes(env: string | undefined, report: Report, dataDir: string = DATA_DIR, now: () => number = Date.now): (request: IncomingMessage, response: ServerResponse) => Promise<boolean> {
-  const quota = new Quota(env ? parseQuota(JSON.parse(env)) : undefined, join(dataDir, 'quota.json'), report, now);
+  const path = env ? join(dataDir, 'quota.json') : undefined;
+  const quota = new Quota(env ? parseQuota(JSON.parse(env)) : undefined, path, report, now);
   return (request, response) => quotaRoute(quota, request, response);
 }

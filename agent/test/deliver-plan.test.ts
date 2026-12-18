@@ -44,11 +44,16 @@ test('no feature of the reply starts before the reply arrives, and then all do',
 function publishing() {
   let accept: (heading: string, text: string) => void = () => {};
   let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
+  let failReply: (error: unknown) => void = () => {};
+  const held = new Promise<void>((resolve, reject) => {
+    release = resolve;
+    failReply = reject;
+  });
   let replyEnded = false;
   return {
     publish: (heading: string, text: string) => accept(heading, text),
     release,
+    fail: (error: unknown) => failReply(error),
     ended: () => replyEnded,
     subscribe: (callback: typeof accept) => {
       accept = callback;
@@ -255,6 +260,35 @@ test('the reply rejects: the failure is reported and nothing is delivered or sto
   );
   assert.deepEqual(delivered, []);
   assert.deepEqual(stored, []);
+});
+
+test('a reply that fails after a feature started reports its late result and names the planner error once', async () => {
+  const planner = publishing();
+  let finish = () => {};
+  const late = new Promise<void>((resolve) => (finish = resolve));
+  let returned = false;
+  const done = deliverPlan({
+    designRequested: () => false,
+    reply: planner.reply,
+    subscribe: planner.subscribe,
+    deliver: async (feature) => {
+      await late;
+      return ok(feature);
+    },
+    store: async () => {},
+  }).then((text) => {
+    returned = true;
+    return text;
+  });
+  planner.publish('alpha', 'Objective A.\nDepends on: none\n');
+  planner.fail(new Error('planner broke'));
+  await sleep(20);
+  assert.equal(returned, false);
+  finish();
+  const text = await done;
+  assert.match(text, /^alpha: Delivered alpha$/m);
+  assert.equal(text.split('planner broke').length, 2);
+  assert.match(text, /^planner failed: planner broke$/m);
 });
 
 test('the result lists branches, assumptions and too-large entries, and the finished plan is stored', async () => {

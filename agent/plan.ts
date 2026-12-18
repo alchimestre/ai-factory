@@ -38,11 +38,6 @@ export function parsePlan(plan: string): Map<string, string> {
   return new Map(completeSections(plan).filter(([name]) => !NOT_FEATURES.has(name.toLowerCase())));
 }
 
-// The body of the `## Shared skeleton` section, or undefined when the plan has none.
-export function planSkeleton(plan: string): string | undefined {
-  return completeSections(plan).find(([name]) => name.toLowerCase() === 'shared skeleton')?.[1];
-}
-
 // The body of the `## Design system` section, or undefined when the plan has none.
 export function planDesign(plan: string): string | undefined {
   return completeSections(plan).find(([name]) => name.toLowerCase() === 'design system')?.[1];

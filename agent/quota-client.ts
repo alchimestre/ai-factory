@@ -18,10 +18,6 @@ function failed(what: string, error: unknown): void {
   process.stdout.write(`${JSON.stringify({ time: new Date(now).toISOString(), component: 'quota-client', event: 'unavailable', what, error: String(error) })}\n`);
 }
 
-export function resetQuotaLog(): void {
-  lastLogged = 0;
-}
-
 export async function waitForQuota(provider: string): Promise<void> {
   const url = base();
   if (!url) return;

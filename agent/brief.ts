@@ -1,4 +1,5 @@
-import { briefProblem } from './gates.ts';
+import { FEATURE_PATTERN } from './coder.ts';
+import { briefProblem, FACTORY_PORT } from './gates.ts';
 import { parsePlan, planDesign } from './plan.ts';
 import type { SkeletonFile } from './skeleton.ts';
 
@@ -45,10 +46,8 @@ export function parsePages(brief: string): string[] {
 }
 
 export const SCOPES = ['XS', 'S', 'M', 'L'] as const;
-const FEATURE_NAME = /^[a-z0-9-]+$/;
 const MAX_ACCEPTANCE = 5;
 const MAX_PAGES = 5;
-const FACTORY_PORT = '8080';
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
@@ -57,12 +56,12 @@ const isTexts = (value: unknown): value is string[] => Array.isArray(value) && v
 export function renderBrief(args: unknown): { brief: string } | { error: string } {
   const fields = (args ?? {}) as Record<string, unknown>;
   for (const name of ['objective', 'interface', 'boundaries']) if (!isText(fields[name])) return { error: `${name} must be a non-empty string` };
-  if (!isText(fields.feature) || !FEATURE_NAME.test(fields.feature)) return { error: `feature must match ${FEATURE_NAME.source}` };
+  if (!isText(fields.feature) || !FEATURE_PATTERN.test(fields.feature)) return { error: `feature must match ${FEATURE_PATTERN.source}` };
   if (!isTexts(fields.acceptance) || fields.acceptance.length < 1 || fields.acceptance.length > MAX_ACCEPTANCE) {
     return { error: `acceptance must hold 1 to ${MAX_ACCEPTANCE} non-empty criteria: merge or drop criteria, or list the feature as too large` };
   }
   for (const name of ['projectFacts', 'dependsOn']) if (!isTexts(fields[name])) return { error: `${name} must be a list of non-empty strings` };
-  if ((fields.dependsOn as string[]).some((name) => !FEATURE_NAME.test(name))) return { error: `dependsOn names must match ${FEATURE_NAME.source}` };
+  if ((fields.dependsOn as string[]).some((name) => !FEATURE_PATTERN.test(name))) return { error: `dependsOn names must match ${FEATURE_PATTERN.source}` };
   if (!(SCOPES as readonly unknown[]).includes(fields.scope)) return { error: `scope must be one of ${SCOPES.join(', ')}` };
   const reviews = fields.reviews;
   const known: readonly unknown[] = REVIEW_NAMES;
@@ -89,7 +88,7 @@ export function renderBrief(args: unknown): { brief: string } | { error: string 
   ];
   const brief = lines.join('\n');
   for (const match of brief.matchAll(/\bport (\d+)|:(\d+)\/|PORT=(\d+)/gi)) {
-    if ((match[1] ?? match[2] ?? match[3]) !== FACTORY_PORT) return { error: `The brief names "${match[0]}", but apps listen on port ${FACTORY_PORT} only: remove it or use ${FACTORY_PORT}.` };
+    if ((match[1] ?? match[2] ?? match[3]) !== String(FACTORY_PORT)) return { error: `The brief names "${match[0]}", but apps listen on port ${FACTORY_PORT} only: remove it or use ${FACTORY_PORT}.` };
   }
   const problem = briefProblem(brief);
   return problem ? { error: problem } : { brief };

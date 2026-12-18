@@ -1,8 +1,8 @@
 import { randomInt } from 'node:crypto';
 import { crc32 } from 'node:zlib';
-import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
+import { runGates } from '../../../agent/gates.ts';
+import type { Gates, LanguageGates, PushCheck, PushContext, Wording } from '../../../agent/gates.ts';
 
-const FACTORY_PORT = '8080';
 const MAIN_FILE = 'src/main.zig';
 const BUILD_FILE = 'build.zig';
 const MANIFEST = 'build.zig.zon';
@@ -19,17 +19,34 @@ const RANDOM_ID_LIMIT = 0x7fffffff;
 // Dependency name to its `.hash` (undefined for a path dependency).
 type Dependencies = Record<string, string | undefined>;
 
+// A dependency's version is its `.hash`; a path dependency has none and reads as the empty string.
+const language: LanguageGates = {
+  startPattern: START_COMMAND,
+  entryFile: MAIN_FILE,
+  manifest: MANIFEST,
+  parseManifest: (text) => {
+    try {
+      return new Map(Object.entries(parseDependencies(text)).map(([name, hash]): [string, string] => [name, hash ?? '']));
+    } catch (error) {
+      throw new Error(`${MANIFEST} cannot be parsed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  },
+};
+
+const wording: Wording = {
+  changed: (name) => `the .hash of the dependency ${name} changed; restore it in ${MANIFEST}`,
+  added: (name) => name,
+};
+
 export const gates: Gates = {
   skeletonFile,
-  brief: (brief) => {
-    const startCommand = brief.match(START_COMMAND);
-    return startCommand ? `The brief names the start command "${startCommand[0]}": the factory starts the app; remove it.` : undefined;
-  },
+  brief: (brief) => runGates(language, { brief }, wording).problems[0],
   push,
 };
 
 function skeletonFile(path: string, content: string): string | undefined {
-  if (path === MAIN_FILE && !content.includes(FACTORY_PORT)) return `${MAIN_FILE} must listen on port ${FACTORY_PORT}`;
+  const shared = runGates(language, { file: { path, content } }, wording).problems[0];
+  if (shared) return shared;
   if (path === MANIFEST) return fingerprintProblem(content);
   if (path !== BUILD_FILE) return undefined;
   const missing = BUILD_MARKERS.find((marker) => !content.includes(marker));
@@ -51,26 +68,8 @@ function fingerprintProblem(content: string): string | undefined {
   return `${MANIFEST} needs \`.fingerprint = ${fingerprint}\` for the package name .${name}; Zig refuses any other value`;
 }
 
-// Refuses a changed hash of an existing dependency; notes the dependencies the branch adds.
 async function push({ show, integration }: PushContext): Promise<PushCheck> {
-  const problems: string[] = [];
-  const read = async (spec: string): Promise<Dependencies> => {
-    const text = await show(spec);
-    return text === undefined ? {} : parseDependencies(text);
-  };
-  let mine: Dependencies;
-  let theirs: Dependencies;
-  try {
-    mine = await read(`:${MANIFEST}`);
-    theirs = await read(`${integration}:${MANIFEST}`);
-  } catch {
-    return { problems: [`${MANIFEST} cannot be parsed; fix its .dependencies entries`], notes: [] };
-  }
-  for (const name of Object.keys(mine)) {
-    if (name in theirs && theirs[name] !== mine[name]) problems.push(`the .hash of the dependency ${name} changed in ${MANIFEST}; restore the integration hash`);
-  }
-  const added = Object.keys(mine).filter((name) => !(name in theirs));
-  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added };
+  return runGates(language, { manifests: { head: await show(`:${MANIFEST}`), base: await show(`${integration}:${MANIFEST}`) } }, wording);
 }
 
 function stripComments(text: string): string {

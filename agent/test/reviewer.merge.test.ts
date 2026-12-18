@@ -38,10 +38,16 @@ test('a judge that fails does not approve and reports the error', async () => {
 });
 
 test('an answer with no submit_judgement call is not approved and the reason is a finding', async () => {
-  const judged = await judgeReviews(async () => ({ error: 'no submit_judgement call' }), 'x', REVIEWS);
+  const judged = await judgeReviews(async () => ({ error: 'no submit_judgement call', noCall: true as const }), 'x', REVIEWS);
   assert.equal(judged.approved, false);
   assert.match(judged.findings, /no submit_judgement call/);
   assert.equal(judged.error, undefined);
+});
+
+test('a judge error text starting with "no " is a failed call reported as error', async () => {
+  const judged = await judgeReviews(async () => ({ error: 'no capacity' }), 'x', REVIEWS);
+  assert.equal(judged.approved, false);
+  assert.equal(judged.error, 'no capacity');
 });
 
 test('a new OPTIONAL finding with a null source is dropped and a new CRITICAL one is kept', async () => {

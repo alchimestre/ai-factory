@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -194,6 +194,25 @@ test('the quota routes refuse an unauthenticated caller and leave other routes a
   assert.equal((await call('GET', '/quota/wait?provider=a', undefined, null)).status, 401);
   assert.equal((await call('GET', '/elsewhere')).status, 404);
   assert.equal((await call('GET', '/quota/spend')).status, 404);
+});
+
+test('quotaRoutes without QUOTA writes no ledger file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quota-'));
+  const handle = quotaRoutes(undefined, () => undefined, dir, () => T0);
+  const own = createServer(async (request, response) => {
+    if (!(await handle(request, response))) response.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => own.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(own.address() as AddressInfo).port}`;
+  const headers = { 'x-factory-caller': 'coder-0', 'x-factory-token': TOKEN };
+  try {
+    const spend = await fetch(`${base}/quota/spend`, { method: 'POST', headers, body: JSON.stringify({ provider: 'p', usd: 1, tokens: 0 }) });
+    assert.equal(spend.status, 204);
+    assert.equal(existsSync(join(dir, 'quota.json')), false);
+  } finally {
+    own.closeAllConnections();
+    own.close();
+  }
 });
 
 test('quotaRoutes builds the ledger from the QUOTA variable and keeps it in the data directory', async () => {

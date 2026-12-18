@@ -36,10 +36,16 @@ test('an answer with only text, even APPROVE, is not approved', async () => {
 });
 
 test('no submit_review call gives a rejection that names the reason', async () => {
-  const review = await reviewAll(['code'], async () => ({ error: 'no submit_review call' }), CONTENT);
+  const review = await reviewAll(['code'], async () => ({ error: 'no submit_review call', noCall: true as const }), CONTENT);
   assert.ok('reviews' in review);
   assert.equal(review.approved, false);
   assert.match(review.findings.join('\n'), /reviewer returned no submit_review call/);
+});
+
+test('a provider error text starting with "no " is a failed call, not a rejection', async () => {
+  const review = await reviewAll(['code'], async () => ({ error: 'no capacity' }), CONTENT);
+  assert.ok('error' in review);
+  assert.match(review.error, /did not answer: no capacity/);
 });
 
 test('a CRITICAL finding outside the diff new side becomes OPTIONAL and the review is approved', async () => {
@@ -120,7 +126,13 @@ test('askForCall returns the arguments of the first call to the tool and sends o
 test('askForCall returns an error when the answer has no such call or the model throws', async () => {
   const spec = { provider: 'p', modelId: 'm', thinkingLevel: 'off' } as never;
   const texting = { getModel: () => ({}), completeSimple: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: 'APPROVE' }] }) } as never;
-  assert.ok('error' in await askForCall(texting, spec, 's', 'x', REVIEW_TOOL, 'reviewer'));
+  const noCall = await askForCall(texting, spec, 's', 'x', REVIEW_TOOL, 'reviewer');
+  assert.ok('error' in noCall);
+  assert.equal('noCall' in noCall && noCall.noCall, true);
+  const failing = { getModel: () => ({}), completeSimple: async () => ({ stopReason: 'error', errorMessage: 'no capacity', content: [] }) } as never;
+  const failed = await askForCall(failing, spec, 's', 'x', REVIEW_TOOL, 'reviewer');
+  assert.deepEqual(failed, { error: 'no capacity' });
+  assert.equal('noCall' in failed, false);
   const throwing = { getModel: () => ({}), completeSimple: async () => { throw new Error('boom'); } } as never;
   assert.match((await askForCall(throwing, spec, 's', 'x', REVIEW_TOOL, 'reviewer') as { error: string }).error, /boom/);
 });

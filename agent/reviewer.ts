@@ -10,7 +10,7 @@ import type { Models } from '@earendil-works/pi-ai';
 import { REVIEW_NAMES } from './brief.ts';
 import { factoryModels, type ModelSpec, parseModelSpec } from './model.ts';
 import { type Evidence, parseEvidence, screenshotsOf, violationsText } from './evidence.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
+import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_OK, logger, readJson, reply, required, serialize, serveCallers, DATA_DIR, PROMPT_DIR } from './service.ts';
 
 export type ReviewType = typeof REVIEW_NAMES[number];
 
@@ -25,7 +25,7 @@ export const REVIEW_MERGES = ['advisory', 'judge'] as const;
 export type ReviewMerge = typeof REVIEW_MERGES[number];
 export type Judged = { approved: boolean; findings: string; unsure?: true; disputed?: string[] };
 export type Review = { approved: boolean; findings: string[]; reviews: TypeReview[]; judged?: Judged } | { error: string; judged?: Judged };
-type Answer = { args: Record<string, unknown> } | { error: string };
+type Answer = { args: Record<string, unknown> } | { error: string; noCall?: true };
 type AskJudge = (content: string) => Promise<Answer>;
 // One model call: the types it answers together and the content to review; evidence only for ui and ux.
 type Ask = (types: ReviewType[], content: string, evidence?: Evidence) => Promise<Answer>;
@@ -240,9 +240,9 @@ function reviewOf(type: ReviewType, entry: Record<string, unknown>, brief: strin
 export async function judgeReviews(askJudge: AskJudge, content: string, reviews: TypeReview[]): Promise<Judged & { error?: string }> {
   let count = 0;
   const findings = reviews.map((review) => `## ${review.type}\n${fenced(review.type, review.findings.map((finding) => `${++count}. ${finding}`).join('\n') || 'no findings')}`).join('\n\n');
-  const answer = await askJudge(`${content}\n\nFINDINGS:\n${findings}`).catch((error: unknown) => ({ error: String(error) }));
+  const answer = await askJudge(`${content}\n\nFINDINGS:\n${findings}`).catch((error: unknown): Answer => ({ error: String(error) }));
   if ('error' in answer) {
-    if (answer.error.startsWith('no ')) return { approved: false, findings: REJECTED_BY(`the review judge returned ${answer.error}`) };
+    if (answer.noCall === true) return { approved: false, findings: REJECTED_BY(`the review judge returned ${answer.error}`) };
     return { approved: false, findings: REJECTED_BY(`the review judge failed: ${answer.error}`), error: answer.error };
   }
   const submitted = answer.args.findings;
@@ -343,14 +343,14 @@ export async function reviewAll(types: ReviewType[], ask: Ask, content: string, 
   }
   const answers = await Promise.all([...groups.values()].map(async ({ shown, group }) => ({
     group,
-    answer: await (shown ? ask(group, content, shown) : ask(group, content)).catch((error: unknown) => ({ error: String(error) })),
+    answer: await (shown ? ask(group, content, shown) : ask(group, content)).catch((error: unknown): Answer => ({ error: String(error) })),
   })));
   const { brief, diff } = splitContent(content);
   const added = addedLines(diff);
   const byType = new Map<ReviewType, TypeReview>();
   for (const { group, answer } of answers) {
     // A model that answered without the call is a rejection; a model that did not answer at all is a review that did not run.
-    if ('error' in answer && !answer.error.startsWith('no ')) return { error: `the review model did not answer: ${answer.error}` };
+    if ('error' in answer && answer.noCall !== true) return { error: `the review model did not answer: ${answer.error}` };
     const reviews = 'args' in answer ? answer.args.reviews : undefined;
     for (const type of group) {
       if ('error' in answer) byType.set(type, { type, approved: false, findings: [REJECTED_BY(`reviewer returned ${answer.error}`)] });
@@ -378,9 +378,4 @@ async function diffOf(repo: Repo, sha: string): Promise<string> {
 }
 
 // One working copy: concurrent fetches would fight over its lock files.
-let queue: Promise<unknown> = Promise.resolve();
-function serialized<T>(work: () => Promise<T>): Promise<T> {
-  const run = queue.then(work);
-  queue = run.catch(() => undefined);
-  return run;
-}
+const serialized = serialize();

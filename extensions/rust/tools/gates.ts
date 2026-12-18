@@ -1,6 +1,6 @@
-import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
+import { runGates } from '../../../agent/gates.ts';
+import type { Gates, LanguageGates, PushCheck, PushContext, Wording } from '../../../agent/gates.ts';
 
-const FACTORY_PORT = '8080';
 const MAIN_FILE = 'src/main.rs';
 const MANIFEST = 'Cargo.toml';
 const START_COMMAND = /\bcargo\s+run\b|\btarget\/release\//i;
@@ -17,12 +17,20 @@ const TABLE_VERSION = /\bversion\s*=\s*"([^"]*)"/;
 
 type Line = { section: string; text: string };
 
+const language: LanguageGates = {
+  startPattern: START_COMMAND,
+  entryFile: MAIN_FILE,
+  manifest: MANIFEST,
+  parseManifest: (text) => new Map(Object.entries(dependenciesOf(text))),
+};
+
+const wording: Wording = {
+  changed: (name, before, after) => `the version of an existing dependency changed in ${MANIFEST}: ${name} (${before} on integration, ${after} here); restore it`,
+};
+
 export const gates: Gates = {
   skeletonFile,
-  brief: (brief) => {
-    const startCommand = brief.match(START_COMMAND);
-    return startCommand ? `The brief names the start command "${startCommand[0]}": the factory starts the app; remove it.` : undefined;
-  },
+  brief: (brief) => runGates(language, { brief }, wording).problems[0],
   push,
 };
 
@@ -47,8 +55,8 @@ function linesOf(content: string): Line[] {
 }
 
 function skeletonFile(path: string, content: string): string | undefined {
-  if (path === MAIN_FILE && !content.includes(FACTORY_PORT)) return `${MAIN_FILE} must listen on port ${FACTORY_PORT}`;
-  if (path !== MANIFEST) return undefined;
+  const shared = runGates(language, { file: { path, content } }, wording).problems[0];
+  if (shared || path !== MANIFEST) return shared;
   try {
     const named = linesOf(content).some((line) => line.section === 'package' && /^name\s*=/.test(line.text));
     return named ? undefined : `${MANIFEST} needs a [package] section with a name key`;
@@ -85,23 +93,6 @@ function dependenciesOf(content: string): Record<string, string> {
   return found;
 }
 
-// Refuses a changed version of an existing dependency; notes the crates the branch adds.
 async function push({ show, integration }: PushContext): Promise<PushCheck> {
-  try {
-    const staged = await show(`:${MANIFEST}`);
-    const mine = staged === undefined ? {} : dependenciesOf(staged);
-    const base = await show(`${integration}:${MANIFEST}`);
-    const theirs = base === undefined ? {} : dependenciesOf(base);
-    const problems: string[] = [];
-    const changed = Object.keys(mine).filter((name) => name in theirs && theirs[name] !== mine[name]);
-    if (changed.length) {
-      const list = changed.map((name) => `${name} (${theirs[name]} on integration, ${mine[name]} here)`).join(', ');
-      problems.push(`the version of an existing dependency changed: ${list}; restore the integration version in ${MANIFEST}`);
-    }
-    const names = Object.keys(mine).filter((name) => !(name in theirs));
-    const added = names.map((name) => `${name}@${mine[name]}`);
-    return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added: names };
-  } catch {
-    return { problems: [`${MANIFEST} could not be read as TOML; fix its dependency sections`], notes: [] };
-  }
+  return runGates(language, { manifests: { head: await show(`:${MANIFEST}`), base: await show(`${integration}:${MANIFEST}`) } }, wording);
 }

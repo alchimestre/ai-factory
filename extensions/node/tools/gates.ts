@@ -1,25 +1,37 @@
-import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
+import { runGates } from '../../../agent/gates.ts';
+import type { Gates, LanguageGates, PushCheck, PushContext, Wording } from '../../../agent/gates.ts';
 
-const FACTORY_PORT = '8080';
+const ENTRY_FILE = 'server.js';
 const MANIFEST = 'package.json';
 const START_COMMAND = /\b(?:npm|yarn|pnpm|bun)\s+start\b|\bnode\s+\S+\.(?:m?js|ts)\b/i;
 const GUTTED_TEST_SCRIPT = /^\s*(exit\s+0|true|echo\b|:)/;
 
 type Manifest = { scripts?: Record<string, unknown>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
 
+const language: LanguageGates = {
+  startPattern: START_COMMAND,
+  entryFile: ENTRY_FILE,
+  manifest: MANIFEST,
+  parseManifest: (text) => {
+    const manifest = JSON.parse(text) as Manifest | null;
+    return new Map(Object.entries({ ...manifest?.dependencies, ...manifest?.devDependencies }));
+  },
+};
+
+const wording: Wording = {
+  changed: (name, before, after) => `the version of an existing dependency changed: ${name} (${before} on integration, ${after} here); restore it in ${MANIFEST}`,
+};
+
 export const gates: Gates = {
   skeletonFile,
-  brief: (brief) => {
-    const startCommand = brief.match(START_COMMAND);
-    return startCommand ? `The brief names the start command "${startCommand[0]}": the factory starts the app; remove it.` : undefined;
-  },
+  brief: (brief) => runGates(language, { brief }, wording).problems[0],
   push,
 };
 
 // The shared files the planner prompt describes: server.js listens on the factory port, package.json has a test script and no start script.
 function skeletonFile(path: string, content: string): string | undefined {
-  if (path === 'server.js' && !content.includes(FACTORY_PORT)) return `server.js must listen on port ${FACTORY_PORT}`;
-  if (path !== MANIFEST) return undefined;
+  const shared = runGates(language, { file: { path, content } }, wording).problems[0];
+  if (shared || path !== MANIFEST) return shared;
   let manifest: Manifest;
   try {
     manifest = JSON.parse(content) as Manifest;
@@ -32,30 +44,26 @@ function skeletonFile(path: string, content: string): string | undefined {
   return undefined;
 }
 
-// Refuses a changed or gutted test script and a changed version of an existing dependency; notes the packages the branch adds.
+// The shared dependency rule, plus a refused changed or gutted test script.
 async function push({ show, base, integration }: PushContext): Promise<PushCheck> {
-  const read = async (spec: string) => {
-    const text = await show(spec);
-    return text === undefined ? undefined : (JSON.parse(text) as Manifest);
-  };
-  const staged = await read(`:${MANIFEST}`);
-  const problems: string[] = [];
-  const baseScript = (await read(`${base}:${MANIFEST}`))?.scripts?.test;
-  const script = staged?.scripts?.test;
-  if (typeof baseScript === 'string' && script !== baseScript) problems.push('scripts.test in package.json changed; restore it and add tests instead');
-  if (typeof script === 'string' && GUTTED_TEST_SCRIPT.test(script)) problems.push('scripts.test in package.json runs no tests');
-  const mine = dependenciesOf(staged);
-  const theirs = dependenciesOf(await read(`${integration}:${MANIFEST}`));
-  const changed = Object.keys(mine).filter((name) => name in theirs && theirs[name] !== mine[name]);
-  if (changed.length) {
-    const list = changed.map((name) => `${name} (${theirs[name]} on integration, ${mine[name]} here)`).join(', ');
-    problems.push(`the version of an existing dependency changed: ${list}; restore the integration version in package.json`);
-  }
-  const names = Object.keys(mine).filter((name) => !(name in theirs));
-  const added = names.map((name) => `${name}@${mine[name]}`);
-  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added: names };
+  const staged = await show(`:${MANIFEST}`);
+  const outcome = runGates(language, { manifests: { head: staged, base: await show(`${integration}:${MANIFEST}`) } }, wording);
+  return { ...outcome, problems: [...scriptProblems(staged, await show(`${base}:${MANIFEST}`)), ...outcome.problems] };
 }
 
-function dependenciesOf(manifest: Manifest | undefined): Record<string, string> {
-  return { ...manifest?.dependencies, ...manifest?.devDependencies };
+// A manifest that does not parse is reported by the shared rule; it has no test script to check here.
+function scriptProblems(staged: string | undefined, baseText: string | undefined): string[] {
+  const scriptOf = (text: string | undefined): unknown => {
+    try {
+      return text === undefined ? undefined : (JSON.parse(text) as Manifest | null)?.scripts?.test;
+    } catch {
+      return undefined;
+    }
+  };
+  const problems: string[] = [];
+  const baseScript = scriptOf(baseText);
+  const script = scriptOf(staged);
+  if (typeof baseScript === 'string' && script !== baseScript) problems.push('scripts.test in package.json changed; restore it and add tests instead');
+  if (typeof script === 'string' && GUTTED_TEST_SCRIPT.test(script)) problems.push('scripts.test in package.json runs no tests');
+  return problems;
 }

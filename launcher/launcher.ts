@@ -59,7 +59,22 @@ const KINDS: Record<Kind, string> = kubePaths(config.namespace);
 
 const log = logger('launcher');
 let reconciling = false;
-export const testing = { handleControl, handleArchive, collectJson, archiveTokens };
+type Kube = <T = unknown>(method: string, path: string, body?: object) => Promise<T>;
+type KubeText = (path: string) => Promise<string>;
+// Every Kubernetes call goes through these; tests replace them and reset them afterwards.
+let kubeCall: Kube = realKube;
+let kubeTextCall: KubeText = realKubeText;
+export const testing = {
+  handleControl, handleArchive, collectJson, archiveTokens, reconcile, start, destroy,
+  setKube: (fake: Kube, fakeText: KubeText) => {
+    kubeCall = fake;
+    kubeTextCall = fakeText;
+  },
+  resetKube: () => {
+    kubeCall = realKube;
+    kubeTextCall = realKubeText;
+  },
+};
 if (import.meta.main) main();
 
 function main(): void {
@@ -351,6 +366,10 @@ function kubeOptions(method: string, path: string) {
 
 // A pod's log is plain text, not the JSON the other calls read; reading stops at the output cap.
 function kubeText(path: string): Promise<string> {
+  return kubeTextCall(path);
+}
+
+function realKubeText(path: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const request = https.request(kubeOptions('GET', path), (response) => {
       readCapped(response).then((text) => {
@@ -364,6 +383,10 @@ function kubeText(path: string): Promise<string> {
 }
 
 function kube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
+  return kubeCall<T>(method, path, body);
+}
+
+function realKube<T = unknown>(method: string, path: string, body?: object): Promise<T> {
   const options = kubeOptions(method, path);
   return new Promise((resolve, reject) => {
     const request = https.request(options, (response) => collectJson(response, resolve, reject));

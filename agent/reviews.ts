@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { messageOf } from './service.ts';
 
 export type Finding = { text: string; blocking: boolean };
 // Set on every delivered outcome; only in judge mode did it decide delivery.
@@ -7,7 +8,7 @@ export const MAX_REVIEW_ERROR_CHARS = 500;
 export const REVIEW_WAIT_MS = 600_000;
 
 export function failedReview(error: unknown): { ran: false; error: string } {
-  return { ran: false, error: (error instanceof Error ? error.message : String(error)).slice(0, MAX_REVIEW_ERROR_CHARS) };
+  return { ran: false, error: messageOf(error).slice(0, MAX_REVIEW_ERROR_CHARS) };
 }
 
 // Waits, within one bound, for every pending review. One still unsettled at the bound did not run.

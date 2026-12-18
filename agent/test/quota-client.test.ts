@@ -3,13 +3,12 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, test } from 'node:test';
 import { askModel } from '../advisor.ts';
-import { reportSpend, resetQuotaLog, spendOf, waitForQuota } from '../quota-client.ts';
+import { reportSpend, spendOf, waitForQuota } from '../quota-client.ts';
 
 const saved = process.env.ORCHESTRATOR_URL;
 afterEach(() => {
   if (saved === undefined) delete process.env.ORCHESTRATOR_URL;
   else process.env.ORCHESTRATOR_URL = saved;
-  resetQuotaLog();
 });
 
 async function stub(waits: Array<number | undefined>) {

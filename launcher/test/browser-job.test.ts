@@ -14,7 +14,7 @@ const JOB = '/apis/batch/v1/namespaces/sandboxes/jobs/sb-1-inspect-x';
 const POLICY = '/apis/networking.k8s.io/v1/namespaces/sandboxes/networkpolicies/sb-1-inspect-x';
 
 type Call = { method: string; path: string; body?: any };
-type Handlers = { claim?: unknown; job?: unknown; logs?: () => Promise<string>; createJob?: unknown };
+type Handlers = { claim?: unknown; job?: unknown; logs?: () => Promise<string>; createJob?: unknown; pod?: object };
 function stub(handlers: Handlers = {}) {
   const calls: Call[] = [];
   let clock = 0;
@@ -25,7 +25,7 @@ function stub(handlers: Handlers = {}) {
         if (handlers.claim === 'missing') throw Object.assign(new Error('not found'), { status: 404 });
         return {} as T;
       }
-      if (method === 'GET' && path.endsWith('/pods/sb-1-run')) return { metadata: { name: 'sb-1-run' }, status: { podIP: '10.1.2.3' } } as T;
+      if (method === 'GET' && path.endsWith('/pods/sb-1-run')) return { metadata: { name: 'sb-1-run' }, status: handlers.pod ?? { podIP: '10.1.2.3', phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] } } as T;
       if (method === 'GET' && path === JOB) return (handlers.job ?? { metadata: { name: 'j' }, status: { conditions: [{ type: 'Complete', status: 'True' }] } }) as T;
       if (method === 'GET' && path.includes('/pods?')) return { items: [{ metadata: { name: 'pod-1' } }] } as T;
       if (method === 'POST' && path.endsWith('/jobs') && handlers.createJob === 'fail') throw new Error('quota');
@@ -72,6 +72,22 @@ test('an app with no pod address answers 409 with the shared not-serving text', 
   const { k } = stub();
   const noPod: BrowserKube = { ...k, kube: async (method, path, body) => (path.endsWith('/pods/sb-1-run') ? ({} as never) : k.kube(method, path, body)) };
   await assert.rejects(inspectSandbox('sb-1', {}, noPod, CONFIG, 'x'), (error: InspectionError) => error.status === HTTP_NOT_SERVING && error.message === notServingMessage('sb-1'));
+});
+
+test('a failed run pod that still has an address answers 409 and creates no job', async () => {
+  const { calls, k } = stub({ pod: { podIP: '10.1.2.3', phase: 'Failed' } });
+  await assert.rejects(inspectSandbox('sb-1', {}, k, CONFIG, 'x'), (error: InspectionError) => error.status === HTTP_NOT_SERVING && error.message === notServingMessage('sb-1'));
+  assert.deepEqual(calls.filter((call) => call.method === 'POST'), []);
+});
+
+test('a pending run pod answers 409', async () => {
+  const { k } = stub({ pod: { phase: 'Pending' } });
+  await assert.rejects(inspectSandbox('sb-1', {}, k, CONFIG, 'x'), (error: InspectionError) => error.status === HTTP_NOT_SERVING && error.message === notServingMessage('sb-1'));
+});
+
+test('a running pod that is not ready answers 409', async () => {
+  const { k } = stub({ pod: { podIP: '10.1.2.3', phase: 'Running' } });
+  await assert.rejects(inspectSandbox('sb-1', {}, k, CONFIG, 'x'), statusIs(HTTP_NOT_SERVING));
 });
 
 test('an unknown sandbox id answers 404 and creates nothing', async () => {

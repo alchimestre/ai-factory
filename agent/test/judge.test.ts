@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { ClassifierError, MAX_LOGGED_BODY_LENGTH, captureCookies, decide, decideOutcome, errorReply, fillRequest, fittedResponse, judgeScenarios, keysInExpectedOrder, outcomeOf, parseConfidenceFloor, parseScenario, requestBody, retryClassifier, send, summarise } from '../judge.ts';
+import { ClassifierError, MAX_LOGGED_BODY_LENGTH, captureCookies, decideOutcome, errorReply, fillRequest, fittedResponse, judgeScenarios, keysInExpectedOrder, outcomeOf, parseConfidenceFloor, parseScenario, requestBody, retryClassifier, send, summarise } from '../judge.ts';
 
 const HTTP_FOUND = 302;
 
@@ -22,7 +22,7 @@ test('a failed verdict entry holds the first 600 characters of the answer and no
   const scenario = { behaviour: 'secret behaviour', request: { method: 'POST', path: '/secret-path-xyz', body: 'secret-body-xyz' }, expect: 'secret-expect-xyz' };
   const stub: typeof decideOutcome = async () => ({ outcome: 'fail' });
   try {
-    const verdict = await judgeScenarios('f', [scenario], address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub);
+    const verdict = await judgeScenarios('f', [scenario], address, {} as Parameters<typeof decideOutcome>[2], (() => {}) as never, stub);
     assert.equal(verdict.failed.length, 1);
     assert.equal(verdict.failed[0].observed.status, 500);
     assert.equal(verdict.failed[0].observed.body.length, 600);
@@ -39,7 +39,7 @@ test('a request that gets no response is a failed entry with status null and an 
   const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   server.close();
   const stub: typeof decideOutcome = async () => ({ outcome: 'fail' });
-  const verdict = await judgeScenarios('f', [{ behaviour: 'b', request: { path: '/' }, expect: 'e' }], address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub);
+  const verdict = await judgeScenarios('f', [{ behaviour: 'b', request: { path: '/' }, expect: 'e' }], address, {} as Parameters<typeof decideOutcome>[2], (() => {}) as never, stub);
   assert.deepEqual(verdict.failed, [{ behaviour: 'b', observed: { status: null, body: '' } }]);
 });
 
@@ -56,7 +56,7 @@ test('requests go out in order while earlier answers are still being classified,
   };
   const scenarios = ['first', 'second'].map((behaviour) => ({ behaviour, request: { path: `/${behaviour}` }, expect: 'e' }));
   try {
-    const verdict = await judgeScenarios('f', scenarios, address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub);
+    const verdict = await judgeScenarios('f', scenarios, address, {} as Parameters<typeof decideOutcome>[2], (() => {}) as never, stub);
     assert.deepEqual(paths, ['/first', '/second']);
     assert.deepEqual(verdict.failed.map(({ behaviour }) => behaviour), ['first']);
     assert.equal(verdict.passed, 1);
@@ -80,7 +80,7 @@ test('a classification that fails while a later request is in flight rejects the
   };
   const scenarios = ['first', 'second'].map((behaviour) => ({ behaviour, request: { path: `/${behaviour}` }, expect: 'e' }));
   try {
-    await assert.rejects(judgeScenarios('f', scenarios, address, {} as Parameters<typeof decide>[2], (() => {}) as never, stub), /overloaded/);
+    await assert.rejects(judgeScenarios('f', scenarios, address, {} as Parameters<typeof decideOutcome>[2], (() => {}) as never, stub), /overloaded/);
   } finally {
     server.close();
   }
@@ -190,12 +190,12 @@ test('a classifier that fails three times throws its error after exactly 3 calls
 
 const SCENARIO = { behaviour: 'greets', request: { path: '/' }, expect: 'Hello' };
 // A chat model whose API has no provider: every classifier call fails, whatever the library's message.
-const BROKEN_CLASSIFIER = { chat: { api: 'no-such-api', provider: 'none', id: 'none' } } as unknown as Parameters<typeof decide>[2];
+const BROKEN_CLASSIFIER = { chat: { api: 'no-such-api', provider: 'none', id: 'none' } } as unknown as Parameters<typeof decideOutcome>[2];
 
-test('a classifier that keeps failing makes decide throw after waits of 1000 then 2000 ms and none after the third failure', async () => {
+test('a classifier that keeps failing makes decideOutcome throw after waits of 1000 then 2000 ms and none after the third failure', async () => {
   const waits: number[] = [];
   const observed = { status: 200, contentType: 'text/plain', location: '', setCookie: [], body: 'Hello' };
-  await assert.rejects(decide(SCENARIO, observed, BROKEN_CLASSIFIER, async (ms) => { waits.push(ms); }));
+  await assert.rejects(decideOutcome(SCENARIO, observed, BROKEN_CLASSIFIER, async (ms) => { waits.push(ms); }));
   assert.deepEqual(waits, [1000, 2000]);
 });
 
@@ -211,8 +211,8 @@ test('an error reply for any other error has no kind, even when its text says cl
 
 test('a failed request is a fail without any classifier call or wait', async () => {
   const waits: number[] = [];
-  const untouchable = new Proxy({}, { has: () => { throw new Error('classifier touched'); } }) as Parameters<typeof decide>[2];
-  assert.equal(await decide(SCENARIO, { error: 'ECONNREFUSED' }, untouchable, async (ms) => { waits.push(ms); }), 'fail');
+  const untouchable = new Proxy({}, { has: () => { throw new Error('classifier touched'); } }) as Parameters<typeof decideOutcome>[2];
+  assert.equal((await decideOutcome(SCENARIO, { error: 'ECONNREFUSED' }, untouchable, async (ms) => { waits.push(ms); })).outcome, 'fail');
   assert.deepEqual(waits, []);
 });
 
@@ -224,7 +224,7 @@ test('a scenario that fails logs the status and the first MAX_LOGGED_BODY_LENGTH
   const entries: [string, object][] = [];
   const stub: typeof decideOutcome = async () => ({ outcome: 'fail', probability: 0.42 });
   try {
-    const verdict = await judgeScenarios('f', [SCENARIO], address, {} as Parameters<typeof decide>[2],
+    const verdict = await judgeScenarios('f', [SCENARIO], address, {} as Parameters<typeof decideOutcome>[2],
       ((message: string, fields: object) => { entries.push([message, fields]); }) as never,
       stub);
     assert.equal(verdict.verdict, 'fail');

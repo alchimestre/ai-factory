@@ -7,12 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { decideOutcome, handle, judgeScenarios, readScenarios } from '../judge.ts';
+import { BadRequest, messageOf, reply } from '../service.ts';
 
 process.env.SANDBOX_ADDRESS_PATTERN = '^127\\.0\\.0\\.1:\\d+$';
 
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_UNPROCESSABLE = 422;
+const HTTP_INTERNAL_ERROR = 500;
 
 async function listen(server: Server): Promise<number> {
   const listening = Promise.withResolvers<void>();
@@ -44,10 +46,11 @@ async function withJudge(root: string, run: (post: (body: string) => Promise<{ s
     return Promise.resolve({ outcome: 'pass' as const });
   };
   const judge = createServer((request, response) => {
-    void handle(request, response, 'test', 'unused-url', { chat: {} as never }, {
+    // The server wrapper turns a thrown BadRequest into 400; this stands in for it.
+    handle(request, response, 'test', 'unused-url', { chat: {} as never }, {
       load: (url, feature) => readScenarios(url, feature, async () => {}, root),
       judge: (feature, scenarios, address, classifier) => judgeScenarios(feature, scenarios, address, classifier, () => {}, judgePass),
-    });
+    }).catch((error) => reply(response, error instanceof BadRequest ? HTTP_BAD_REQUEST : HTTP_INTERNAL_ERROR, { error: messageOf(error) }));
   });
   const port = await listen(judge);
   const post = async (body: string) => {

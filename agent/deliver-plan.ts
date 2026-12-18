@@ -1,6 +1,7 @@
 import { briefFor, usesDesign } from './brief.ts';
 import { DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { completeSections, dependenciesOf, parseOutline, parsePlan, planDesign, planSection } from './plan.ts';
+import { messageOf } from './service.ts';
 import type { SkeletonFile } from './skeleton.ts';
 
 // The outcome of delivering and integrating one feature, as `deliver_plan` words it.
@@ -47,6 +48,72 @@ function notStarted(blocker: string | undefined): FeatureResult {
   return { text, isError: false, delivered: false, integrated: false };
 }
 
+// Depth of `name`: 0 when it is in a cycle or needs one, else 1 + the deepest of its dependencies (1 for none). Dependencies outside `deps` are ignored.
+function depthOf(name: string, deps: Map<string, string[]>, depths: Map<string, number>, visiting: Set<string>): number {
+  const known = depths.get(name);
+  if (known !== undefined) return known;
+  if (visiting.has(name)) return 0;
+  visiting.add(name);
+  let deepest = 0;
+  for (const need of deps.get(name) ?? []) {
+    if (!deps.has(need)) continue;
+    const d = depthOf(need, deps, depths, visiting);
+    if (d === 0) {
+      deepest = -1;
+      break;
+    }
+    if (deepest >= 0) deepest = Math.max(deepest, d);
+  }
+  visiting.delete(name);
+  const result = deepest < 0 ? 0 : deepest + 1;
+  depths.set(name, result);
+  return result;
+}
+
+// The wave depth of each feature: 0 for one with no dependency, 1 for one needing only those, and so on.
+// Features in a cycle, or depending on one, are left out.
+export function waveDepths(features: { feature: string; dependsOn: string[] }[]): Map<string, number> {
+  const deps = new Map<string, string[]>(features.map(({ feature, dependsOn }): [string, string[]] => [feature, dependsOn]));
+  const depths = new Map<string, number>();
+  const visiting = new Set<string>();
+  const result = new Map<string, number>();
+  for (const { feature } of features) {
+    const d = depthOf(feature, deps, depths, visiting);
+    if (d > 0) result.set(feature, d - 1);
+  }
+  return result;
+}
+
+export type OutcomeParts = {
+  // Set when the shared skeleton could not be put on integration.
+  skeletonFailure?: string;
+  outcomes: string[];
+  delivered: string[];
+  blocked: string[];
+  endToEnd: string[];
+  finalIntegration: string;
+  // Already worded; 'none' when the plan has no such section.
+  assumptions: string;
+  tooLarge: string;
+  report: string[];
+};
+
+// The text `deliverPlan` returns; a planner error adds one closing line naming it.
+export function outcomeReport(parts: OutcomeParts, plannerError?: string): string {
+  return [
+    ...(parts.skeletonFailure === undefined ? [] : [`Shared skeleton: not put on integration, no feature started: ${parts.skeletonFailure}`]),
+    `Outcomes:\n${parts.outcomes.join('\n\n') || 'The plan names no feature.'}`,
+    `Delivered (branch and commit):\n${parts.delivered.join('\n') || 'none'}`,
+    `Blocked:\n${parts.blocked.join('\n') || 'none'}`,
+    `End-to-end:\n${parts.endToEnd.join('\n\n') || 'none'}`,
+    `Final integration:\n${parts.finalIntegration}`,
+    `Assumptions:\n${parts.assumptions}`,
+    `Too large:\n${parts.tooLarge}`,
+    `Report:\n${parts.report.join('\n') || 'none'}`,
+    ...(plannerError === undefined ? [] : [`planner failed: ${plannerError}`]),
+  ].join('\n\n');
+}
+
 export async function deliverPlan(io: PlanDeps): Promise<string> {
   // The reply, once it has arrived.
   let text = '';
@@ -71,33 +138,9 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   const reportWaves = () => {
     if (!io.waveSettled || !listFinal) return;
     const names = [...new Set([...outlineNames, ...started])];
-    const depths = new Map<string, number>();
-    const visiting = new Set<string>();
-    const depth = (name: string): number => {
-      const known = depths.get(name);
-      if (known !== undefined) return known;
-      if (visiting.has(name)) return 0;
-      visiting.add(name);
-      let deepest = 0;
-      for (const need of outlineDeps.get(name) ?? dependencies.get(name) ?? []) {
-        if (!names.includes(need)) continue;
-        const d = depth(need);
-        if (d === 0) {
-          deepest = -1;
-          break;
-        }
-        if (deepest >= 0) deepest = Math.max(deepest, d);
-      }
-      visiting.delete(name);
-      const result = deepest < 0 ? 0 : deepest + 1;
-      depths.set(name, result);
-      return result;
-    };
+    const depths = waveDepths(names.map((feature) => ({ feature, dependsOn: outlineDeps.get(feature) ?? dependencies.get(feature) ?? [] })));
     const waves = new Map<number, string[]>();
-    for (const name of names) {
-      const d = depth(name);
-      if (d > 0) waves.set(d, [...(waves.get(d) ?? []), name]);
-    }
+    for (const [name, d] of depths) waves.set(d + 1, [...(waves.get(d + 1) ?? []), name]);
     const highest = Math.max(0, ...waves.keys());
     while (waveTexts.length < highest) {
       const wave = waveTexts.length + 1;
@@ -248,7 +291,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     if (started.has(feature)) return;
     started.add(feature);
     dependencies.set(feature, outlineDeps.get(feature) ?? []);
-    const message = failure instanceof Error ? failure.message : String(failure);
+    const message = messageOf(failure);
     results.set(feature, { text: `Not delivered: the planner could not write the brief: ${message}`, isError: true, delivered: false, integrated: false });
     slot(feature).settle('bad');
   };
@@ -282,6 +325,8 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     if (key === 'design system') designArrived();
     launch();
   });
+  // Set when the reply failed after features started: the report then names it.
+  let plannerFailure: { message: string } | undefined;
   try {
     text = await io.reply;
     gate ??= check([...parsePlan(assemble()).keys()]);
@@ -299,27 +344,32 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     settleRest();
     if (started.size) await io.store(assemble(), skeleton);
     await Promise.all(runs);
-    throw error;
+    if (!started.size) throw error;
+    plannerFailure = { message: messageOf(error) };
   }
-  await Promise.all(briefRequests);
+  if (!plannerFailure) await Promise.all(briefRequests);
   // Kept until the briefs are in, and the design system they rely on, so a design the designer answers late still counts.
   const waitingPlan = assemble();
-  if (io.designRequested() && planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some(usesDesign)) {
+  if (!plannerFailure && io.designRequested() && planDesign(waitingPlan) === undefined && [...parsePlan(waitingPlan).values()].some(usesDesign)) {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([designPublished, new Promise<void>((resolve) => (timer = setTimeout(resolve, io.designWaitMs ?? DESIGNER_TIMEOUT_MS)))]);
     clearTimeout(timer);
   }
-  unsubscribe?.();
-  unsubscribeSkeleton?.();
-  await gate;
-  ended = true;
-  listFinal = true;
-  launch();
-  settleRest();
-  reportWaves();
+  if (!plannerFailure) {
+    unsubscribe?.();
+    unsubscribeSkeleton?.();
+    await gate;
+    ended = true;
+    listFinal = true;
+    launch();
+    settleRest();
+    reportWaves();
+  }
   const plan = assemble();
-  await io.store(plan, skeleton);
-  await Promise.all(runs);
+  if (!plannerFailure) {
+    await io.store(plan, skeleton);
+    await Promise.all(runs);
+  }
   const endToEnd = (await Promise.all(waveTexts)).filter((value) => value.trim() !== '');
 
   const order = [...new Set([...outlineNames, ...parsePlan(plan).keys()])];
@@ -348,15 +398,8 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     return `${feature}: ${state}; on integration: ${result?.integrated ? 'yes' : 'no'}`;
   });
   const skeletonFailure = await skeletonInstall;
-  return [
-    ...(skeletonFailure === undefined ? [] : [`Shared skeleton: not put on integration, no feature started: ${skeletonFailure}`]),
-    `Outcomes:\n${outcomes.join('\n\n') || 'The plan names no feature.'}`,
-    `Delivered (branch and commit):\n${delivered.join('\n') || 'none'}`,
-    `Blocked:\n${blockedLines.join('\n') || 'none'}`,
-    `End-to-end:\n${endToEnd.join('\n\n') || 'none'}`,
-    `Final integration:\n${finalIntegration}`,
-    `Assumptions:\n${planSection(plan, 'assumptions') ?? 'none'}`,
-    `Too large:\n${planSection(plan, 'too large') ?? 'none'}`,
-    `Report:\n${reportLines.join('\n') || 'none'}`,
-  ].join('\n\n');
+  return outcomeReport(
+    { skeletonFailure, outcomes, delivered, blocked: blockedLines, endToEnd, finalIntegration, assumptions: planSection(plan, 'assumptions') ?? 'none', tooLarge: planSection(plan, 'too large') ?? 'none', report: reportLines },
+    plannerFailure?.message,
+  );
 }

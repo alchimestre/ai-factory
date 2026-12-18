@@ -1,6 +1,6 @@
-import type { Gates, PushCheck, PushContext } from '../../../agent/gates.ts';
+import { runGates } from '../../../agent/gates.ts';
+import type { Gates, LanguageGates, PushCheck, PushContext, Wording } from '../../../agent/gates.ts';
 
-const FACTORY_PORT = '8080';
 const ENTRY_FILE = 'main.go';
 const MANIFEST = 'go.mod';
 const START_COMMAND = /\bgo\s+run\b|\.\/\.factory-app\b|\bgo\s+build\s+-o\b/i;
@@ -12,28 +12,41 @@ const REQUIRE_FIELDS = 2;
 
 type Manifest = { requires: Map<string, string>; replaces: Set<string> };
 
+const language: LanguageGates = {
+  startPattern: START_COMMAND,
+  entryFile: ENTRY_FILE,
+  manifest: MANIFEST,
+  parseManifest: (text) => {
+    try {
+      return parseText(text).requires;
+    } catch (error) {
+      throw new Error(`${MANIFEST} cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  },
+};
+
+const wording: Wording = {
+  startAction: 'builds and starts',
+  changed: (name, before, after) => `${name} changed (${before} on integration, ${after} here); restore the integration version in ${MANIFEST}`,
+};
+
 export const gates: Gates = {
   skeletonFile,
-  brief: (brief) => {
-    const startCommand = brief.match(START_COMMAND);
-    return startCommand ? `The brief names the start command "${startCommand[0]}": the factory builds and starts the app; remove it.` : undefined;
-  },
+  brief: (brief) => runGates(language, { brief }, wording).problems[0],
   push,
 };
 
 function skeletonFile(path: string, content: string): string | undefined {
-  if (path === ENTRY_FILE) {
-    if (!PACKAGE_MAIN.test(content)) return `${ENTRY_FILE} must declare package main`;
-    if (!content.includes(FACTORY_PORT)) return `${ENTRY_FILE} must listen on port ${FACTORY_PORT}`;
-  }
-  if (path !== MANIFEST) return undefined;
+  if (path === ENTRY_FILE && !PACKAGE_MAIN.test(content)) return `${ENTRY_FILE} must declare package main`;
+  const shared = runGates(language, { file: { path, content } }, wording).problems[0];
+  if (shared || path !== MANIFEST) return shared;
   if (!MODULE_LINE.test(content)) return `${MANIFEST} needs a "module <path>" line`;
   if (!GO_LINE.test(content)) return `${MANIFEST} needs a "go <version>" line`;
   return undefined;
 }
 
 // Reads require and replace directives, single-line or in blocks; throws on text it cannot make sense of.
-function parseManifest(text: string): Manifest {
+function parseText(text: string): Manifest {
   const requires = new Map<string, string>();
   const replaces = new Set<string>();
   let block: string | undefined;
@@ -65,30 +78,13 @@ function record(kind: string, entry: string, requires: Map<string, string>, repl
   requires.set(fields[0], fields[1]);
 }
 
-async function read(show: PushContext['show'], spec: string): Promise<Manifest> {
-  const text = await show(spec);
-  return text === undefined ? { requires: new Map(), replaces: new Set() } : parseManifest(text);
-}
-
-// Refuses a changed version of an existing module and a new replace directive; notes the modules the branch adds.
+// The shared dependency rule, plus a refused new replace directive. A manifest that does not parse is reported by the shared rule.
 async function push({ show, integration }: PushContext): Promise<PushCheck> {
-  let mine: Manifest;
-  let theirs: Manifest;
-  try {
-    mine = await read(show, `:${MANIFEST}`);
-    theirs = await read(show, `${integration}:${MANIFEST}`);
-  } catch (error) {
-    return { problems: [`${MANIFEST} cannot be read: ${error instanceof Error ? error.message : String(error)}; fix it`], notes: [] };
-  }
-  const problems: string[] = [];
-  for (const [path, version] of mine.requires) {
-    const before = theirs.requires.get(path);
-    if (before !== undefined && before !== version) problems.push(`the version of ${path} changed (${before} on integration, ${version} here); restore the integration version in ${MANIFEST}`);
-  }
-  for (const replace of mine.replaces) {
-    if (!theirs.replaces.has(replace)) problems.push(`${MANIFEST} adds a replace directive "${replace}"; remove it`);
-  }
-  const addedRequires = [...mine.requires].filter(([path]) => !theirs.requires.has(path));
-  const added = addedRequires.map(([path, version]) => `${path}@${version}`);
-  return { problems, notes: added.length ? [`Added dependencies: ${added.join(', ')}`] : [], added: addedRequires.map(([path]) => path) };
+  const head = await show(`:${MANIFEST}`);
+  const base = await show(`${integration}:${MANIFEST}`);
+  const outcome = runGates(language, { manifests: { head, base } }, wording);
+  if (outcome.problems.some((problem) => problem.startsWith(`${MANIFEST} does not parse`))) return outcome;
+  const known = base === undefined ? new Set<string>() : parseText(base).replaces;
+  const replaces = head === undefined ? [] : [...parseText(head).replaces].filter((replace) => !known.has(replace));
+  return { ...outcome, problems: [...outcome.problems, ...replaces.map((replace) => `${MANIFEST} adds a replace directive "${replace}"; remove it`)] };
 }

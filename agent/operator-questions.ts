@@ -1,5 +1,6 @@
 // How the operator answers the judge's unsure verdicts: it polls the orchestrator's open questions and reads one line of stdin for each.
 import { setTimeout as sleep } from 'node:timers/promises';
+import { messageOf } from './service.ts';
 import { MAX_NOTE_CHARS, type PersonAnswer as Answer, type Question } from './questions.ts';
 
 export const MAX_ATTEMPTS = 3;
@@ -66,7 +67,7 @@ export async function answerQuestions(options: PollOptions): Promise<void> {
       const { questions } = (await response.json()) as { questions?: Question[] };
       return Array.isArray(questions) ? questions : [];
     } catch (error) {
-      if (!signal.aborted) log(`questions: poll failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (!signal.aborted) log(`questions: poll failed: ${messageOf(error)}`);
       return [];
     }
   }
@@ -95,7 +96,7 @@ export async function answerQuestions(options: PollOptions): Promise<void> {
       if (response.status === 404) log(`questions: ${id} timed out or was already answered`);
       else if (!response.ok) log(`questions: answering ${id} gave ${response.status}`);
     } catch (error) {
-      log(`questions: answering ${id} failed: ${error instanceof Error ? error.message : String(error)}`);
+      log(`questions: answering ${id} failed: ${messageOf(error)}`);
     }
   }
 }

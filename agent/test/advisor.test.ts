@@ -55,7 +55,7 @@ test('ten issues are accepted', async () => {
   assert.equal(out.output[0].text.split('\n').length, 10);
 });
 
-test('no tool call is an error', async () => {
+test('no tool call is an error carrying noCall', async () => {
   const out = await consult([{ type: 'text', text: 'No issues found.' }]);
   assert.equal(out.isError, true);
   assert.match(out.output[0].text, /^The advisor did not answer:/);
