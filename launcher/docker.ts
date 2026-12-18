@@ -10,7 +10,7 @@ import {
   callerName, createServer, HTTP_ACCEPTED, HTTP_BAD_REQUEST, HTTP_CREATED, HTTP_FORBIDDEN, HTTP_INTERNAL_ERROR, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, listen, logger, readJson, reply, required,
 } from '../agent/service.ts';
 import {
-  AGENT_PORT, APP_PORT, RENDER_PORT, RENDERER_GRACE_MS, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, deadlineReport, type TimedLine, type Sandbox, sandboxId, sandboxStatus, startError,
+  AGENT_PORT, APP_PORT, appError, appIdOf, RENDER_PORT, RENDERER_GRACE_MS, BASE_DIR, BUILD_DEADLINE_SECONDS, CACHE_DIR, BUILD_LOG_TAIL_BYTES, buildScript, DEFAULT_TTL_SECONDS, dockerLimits, expandEnv, FETCH_DEADLINE_SECONDS, HTTP_NOT_SERVING, MS_PER_SECOND, notServingMessage, runScript, SANDBOX_UID, deadlineReport, type TimedLine, type Sandbox, sandboxId, sandboxStatus, startError,
 } from './sandbox.ts';
 import { loadOverrides, mergeOverrides } from '../deploy/project-sandbox.ts';
 import { type Exit, LABEL_KEY } from '../deploy/destroy.ts';
@@ -28,7 +28,8 @@ const WORK_DIR = '/work';
 const LOOPBACK = '127.0.0.1';
 export const PIDS_LIMIT = 512;
 
-type LocalSandbox = Sandbox & { failureLog?: string; port?: number; renderPort?: number; renderFailed?: boolean; teardown?: Promise<void> };
+// `owner`: the sandbox whose build a second app runs on, read-only from that sandbox's volume.
+type LocalSandbox = Sandbox & { failureLog?: string; port?: number; renderPort?: number; renderFailed?: boolean; teardown?: Promise<void>; owner?: LocalSandbox };
 const DEFAULT_DOCKER_TIMEOUT_MS = 60_000;
 type DockerOptions = { deadlineSeconds?: number; container?: string; input?: Readable; timeoutMs?: number };
 const MAX_TIMED_LINES = 1_000;
@@ -61,7 +62,7 @@ const cacheVolume = `${factory}-build-cache`;
 const sandboxes = new Map<string, LocalSandbox>();
 const log = logger('launcher');
 
-export const testing = { sandboxes, start, destroy, runDocker, inspect: inspectReply, runBrowser, browserArgs, sandboxArgs };
+export const testing = { sandboxes, start, startAppOn, destroy, runDocker, inspect: inspectReply, runBrowser, browserArgs, sandboxArgs };
 if (import.meta.main) {
   await removeLeftovers();
   const server = createServer((request, response) => handle(request, response));
@@ -86,6 +87,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     return reply(response, status, body);
   }
   if (id && !sandbox) return reply(response, HTTP_NOT_FOUND, { error: `no sandbox ${id}` });
+  if (request.method === 'POST' && sandbox && action === 'apps') {
+    const [status, body] = startAppOn(sandbox, (await readJson<{ name?: unknown }>(request)).name);
+    return reply(response, status, body);
+  }
   if (request.method === 'GET' && sandbox) return reply(response, HTTP_OK, describe(sandbox));
   if (request.method === 'DELETE' && sandbox) {
     try {
@@ -183,6 +188,25 @@ function start(sha: string | undefined, observer: string | undefined, deps: Deps
   return [HTTP_CREATED, describe(sandbox)];
 }
 
+// A second app on a ready sandbox's build; asking again answers its state.
+function startAppOn(owner: LocalSandbox, name: unknown, deps: Deps = realDeps): [number, object] {
+  if (typeof name !== 'string') return [HTTP_BAD_REQUEST, { error: 'name must be a string' }];
+  const refused = appError(owner.id, name);
+  if (refused) return [HTTP_BAD_REQUEST, { error: refused }];
+  const id = appIdOf(owner.id, name);
+  const existing = sandboxes.get(id);
+  if (existing) return [HTTP_OK, describe(existing)];
+  if (owner.run !== 'ready' || owner.deleting) return [HTTP_NOT_SERVING, { error: notServingMessage(owner.id) }];
+  const app: LocalSandbox = { id, sha: owner.sha, observer: owner.observer, expiresAt: owner.expiresAt, owner, fetch: 'succeeded', build: 'succeeded', ...(owner.render && { render: true }) };
+  sandboxes.set(id, app);
+  log('app requested', { id });
+  void startApp(app, deps, runSettings()).catch((error: Error) => {
+    log('sandbox step failed', { id, error: error.message });
+    Object.assign(app, { run: 'failed', failureLog: error.message });
+  });
+  return [HTTP_OK, describe(app)];
+}
+
 function describe(sandbox: LocalSandbox) {
   const { id, sha, observer, fetch, build, run, failureLog, port, renderPort, renderFailed, expiresAt } = sandbox;
   const body = { id, sha, observer, status: sandboxStatus(sandbox), phases: { fetch, build, run }, failureLog, address: port ? `${LOOPBACK}:${port}` : '', expiresAt };
@@ -216,10 +240,15 @@ async function cancelled(sandbox: LocalSandbox, deps: Deps): Promise<boolean> {
   return true;
 }
 
-async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
-  // Read fresh for each sandbox: the project of the current run may differ from the last one.
+// Read fresh for each sandbox: the project of the current run may differ from the last one.
+function runSettings(): typeof config {
   const settings = mergeOverrides(config, loadOverrides(join(dirname(config.codeRepo), 'project-sandbox.json')));
   if (!process.env.RUN_IMAGE) settings.runImage = settings.buildImage;
+  return settings;
+}
+
+async function prepare(sandbox: LocalSandbox, deps: Deps): Promise<void> {
+  const settings = runSettings();
   sandbox.fetch = 'running';
   const fetched = await fetchSource(sandbox, deps, settings);
   if ((await cancelled(sandbox, deps)) || !record(sandbox, 'fetch', fetched)) return;
@@ -378,7 +407,10 @@ async function destroy(id: string, deps: Deps = realDeps): Promise<void> {
 // A call while a teardown runs joins it; the sandbox leaves the map only once every removal has succeeded.
 function teardown(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   sandbox.deleting = true;
-  sandbox.teardown ??= removeAll(sandbox, deps)
+  // A second app holds the sandbox's volume, so it goes first.
+  const apps = [...sandboxes.values()].filter((app) => app.owner === sandbox);
+  sandbox.teardown ??= Promise.all(apps.map((app) => teardown(app, deps)))
+    .then(() => removeAll(sandbox, deps))
     .then(() => {
       if (sandboxes.get(sandbox.id) === sandbox) sandboxes.delete(sandbox.id);
       log('sandbox removed', { id: sandbox.id });
@@ -393,7 +425,7 @@ async function removeAll(sandbox: LocalSandbox, deps: Deps): Promise<void> {
   const name = containerOf(sandbox);
   const removals: [string[], RegExp][] = [
     ...['fetch', 'build', 'run', ...(sandbox.render ? ['render'] : [])].map((phase): [string[], RegExp] => [['rm', '--force', `${name}-${phase}`], /No such container/i]),
-    [['volume', 'rm', '--force', volumeOf(sandbox)], /No such volume/i],
+    ...(sandbox.owner ? [] : [[['volume', 'rm', '--force', volumeOf(sandbox)], /No such volume/i] satisfies [string[], RegExp]]),
   ];
   const errors: Error[] = [];
   for (const [args, gone] of removals) {
@@ -484,5 +516,5 @@ function containerOf(sandbox: LocalSandbox): string {
 }
 
 function volumeOf(sandbox: LocalSandbox): string {
-  return `${containerOf(sandbox)}-work`;
+  return `${containerOf(sandbox.owner ?? sandbox)}-work`;
 }

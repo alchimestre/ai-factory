@@ -18,14 +18,15 @@ The orchestrator asks for a sandbox per commit and never touches the cluster. Th
 
 ## Shape
 
-- Control API, orchestrator only: `handleControl` (`launcher/launcher.ts:71-88`) refuses any caller but `config.orchestrator` (`:73`). Routes: `POST /sandboxes` starts (`:78`), `GET /sandboxes/<id>` describes (`:79`), `DELETE /sandboxes/<id>` destroys and answers 202 (`:80`), `POST /sandboxes/<id>/inspections` inspects (`:77`). Other methods get 405 (`:81`).
+- Control API, orchestrator only: `handleControl` (`launcher/launcher.ts:72-90`) refuses any caller but `config.orchestrator`. Routes: `POST /sandboxes` starts, `GET /sandboxes/<id>` describes, `DELETE /sandboxes/<id>` destroys and answers 202, `POST /sandboxes/<id>/inspections` inspects, `POST /sandboxes/<id>/apps` with `{ name }` starts a second app on the sandbox's build (`:79`). Other methods get 405.
+- Second apps: `startApp` (`launcher/launcher.ts:206-236`) answers 409 unless the sandbox's run pod is ready, then creates a service, observer policy and run pod named `<id>-app-<name>` on the build's claim, pinned to the run pod's node (the claim is ReadWriteOnce). Asking again answers the app's state. Its objects carry `OWNER_LABEL`, and `removeSandbox` deletes them before the sandbox's own.
 - Start checks the observer role runs one replica: `requireSingleReplica` is called at `launcher/launcher.ts:94` and defined at `:103-105`.
 - Reconcile pass lists claims, jobs and pods by `SANDBOX_LABEL` (`:151-153`), observes each claim, and advances it with `nextAction` (`:156-160`). A pass that overlaps the previous one is skipped (`:138-141`). One failing sandbox does not stop the others (`:158-159`).
 - Advance: fetch job, then build job, then service, observer policy and run pod (`:163-173`).
-- Destroy: `removeSandbox` (`:175-183`) deletes jobs, pods, services, policies and the claim with the sandbox label, then drops its archive tokens (`:182`).
+- Destroy: `removeSandbox` (`:291-300`) deletes the second apps' objects, then jobs, pods, services, policies and the claim with the sandbox label, then drops its archive tokens.
 - Archive: a fetch job receives a one-use URL from `issueArchiveUrl` (`:185-189`). `handleArchive` (`:191-207`) deletes the token on first use and streams the git host's archive for that commit.
 - Launcher pod reads the cluster API through its service account: `kubeOptions` (`:215-224`); log reads are capped by `readCapped` (`:226-230`).
-- Docker binding: `launcher/docker.ts:69-95` serves the same control routes; its inspect route is at `:80-83`. It loads `project-sandbox.json` overrides at `:15` and `:216`. The cluster launcher reads no overrides.
+- Docker binding: `launcher/docker.ts:73-104` serves the same control routes; its inspect route is at `:85-88`. A second app (`startAppOn`) is a container on the sandbox's volume, kept in the sandbox map under its own id; a sandbox's teardown removes its apps before the volume. It loads `project-sandbox.json` overrides at `:15` and `:216`. The cluster launcher reads no overrides.
 - Docker keeps the stderr of browser runs and the exit output of child processes as bounded tails via `createTail` (`launcher/docker.ts:143`, `:398`; `launcher/tail.ts`).
 
 Known limits:
@@ -48,7 +49,7 @@ Known limits:
 
 | Surface | Role |
 |---|---|
-| orchestrator (`agent/orchestrator.ts`) | writes: POST, GET, DELETE `/sandboxes`; inspections |
+| orchestrator (`agent/orchestrator.ts`) | writes: POST, GET, DELETE `/sandboxes`; inspections; apps |
 | agent (`agent/agent.ts`) | reads `LAUNCHER_URL` |
 | deploy (`deploy/factory.ts`, `deploy/local.ts`) | runs the launcher script |
 | Git host | reads: the archive, through the launcher's archive endpoint |

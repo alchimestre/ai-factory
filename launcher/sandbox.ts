@@ -7,6 +7,8 @@ export const APP_PORT = 8080;
 export const RENDER_PORT = 8090;
 // Marks the run pod of a sandbox that has a renderer, so the renderer's egress policy finds it.
 export const RENDER_LABEL = 'factory.example/render';
+// Marks the objects of a second app on a sandbox's build with that sandbox, so they are removed with it.
+export const OWNER_LABEL = 'factory.example/owner';
 // The launcher's archive port (sandbox fetch jobs read from it) and its control port.
 export const ARCHIVE_PORT = 8080;
 export const AGENT_PORT = 8443;
@@ -193,6 +195,22 @@ export function npmCachePeer(namespace: string) {
 export const HTTP_NOT_SERVING = 409;
 export const notServingMessage = (id: string): string => `sandbox ${id} is not serving`;
 
+// A Kubernetes service name is a DNS label.
+const MAX_DNS_LABEL_LENGTH = 63;
+
+// A second app on sandbox `id`'s build: it gets fresh app state, with no second build.
+export const appIdOf = (id: string, name: string): string => `${id}-app-${name}`;
+
+export function appError(id: string, name: string): string | undefined {
+  try {
+    validateTag(name);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  const appId = appIdOf(id, name);
+  return appId.length > MAX_DNS_LABEL_LENGTH ? `app id ${appId} is longer than ${MAX_DNS_LABEL_LENGTH} characters` : undefined;
+}
+
 export function sandboxId(sha: string, observer: string, tag?: string): string {
   const base = `sb-${sha.slice(0, SHA_PREFIX_LENGTH)}-${observer}`;
   return tag === undefined ? base : `${base}-${tag}`;
@@ -342,7 +360,8 @@ export function buildJob(id: string, config: SandboxConfig) {
 }
 
 // With `render`, the renderer runs as a second container of the pod: it loads the app at the pod's loopback, and the pod is ready only when both listen.
-export function runPod(id: string, config: SandboxConfig, render = false) {
+// With `onBuild`, the pod runs another sandbox's build: it mounts that sandbox's claim, on that claim's node since the claim is ReadWriteOnce.
+export function runPod(id: string, config: SandboxConfig, render = false, onBuild?: { claim: string; node: string }) {
   const container = {
     name: 'app',
     image: config.runImage ?? config.buildImage,
@@ -357,13 +376,19 @@ export function runPod(id: string, config: SandboxConfig, render = false) {
       { name: 'tmp', mountPath: '/tmp' },
     ],
   };
-  const volumes = [workVolume(id, true), { name: 'tmp', emptyDir: {} }, ...(render ? [{ name: 'render-tmp', emptyDir: {} }, { name: 'render-shm', emptyDir: { medium: 'Memory' } }] : [])];
+  const volumes = [workVolume(onBuild?.claim ?? id, true), { name: 'tmp', emptyDir: {} }, ...(render ? [{ name: 'render-tmp', emptyDir: {} }, { name: 'render-shm', emptyDir: { medium: 'Memory' } }] : [])];
+  const spec = sandboxPodSpec(container, volumes, config, render ? [renderContainer(config)] : []);
   return {
     apiVersion: 'v1',
     kind: 'Pod',
     metadata: { name: `${id}-run`, labels: { ...labels(id, 'run'), ...(render && { [RENDER_LABEL]: 'true' }) } },
-    spec: sandboxPodSpec(container, volumes, config, render ? [renderContainer(config)] : []),
+    spec: onBuild ? { ...spec, affinity: onNode(onBuild.node) } : spec,
   };
+}
+
+function onNode(node: string) {
+  const term = { matchFields: [{ key: 'metadata.name', operator: 'In', values: [node] }] };
+  return { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [term] } } };
 }
 
 function renderContainer(config: SandboxConfig) {

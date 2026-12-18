@@ -17,10 +17,10 @@ function harness(listing: () => Promise<JourneyListing> = async () => LISTING) {
   let listed = 0;
   const deps = {
     list: () => (listed++, listing()),
-    judge: async (journey: string) => {
-      judged.push(journey);
-      return `- ${journey}: pass, 1 passed`;
-    },
+    judge: async (journeys: { name: string }[]) => journeys.map(({ name }) => {
+      judged.push(name);
+      return `- ${name}: pass, 1 passed`;
+    }),
   };
   const wave = (n: number, features: string[], integrated: string[], last = false) => e2eAfterWave(state, deps, n, features, integrated, last);
   return { wave, judged, listed: () => listed };
@@ -65,7 +65,7 @@ test('a failed journey list becomes one judge-error line and later waves stay qu
 
 test('a journey whose judging rejects becomes an error line', async () => {
   const state: E2eState = { judged: new Set() };
-  const deps = { list: async () => LISTING, judge: async (): Promise<string> => { throw new Error('boom'); } };
+  const deps = { list: async () => LISTING, judge: async (): Promise<string[]> => { throw new Error('boom'); } };
   const text = await e2eAfterWave(state, deps, 2, ['b'], ['a', 'b'], false);
   assert.equal(text, 'Wave 2:\n- signup: boom');
 });
@@ -75,24 +75,30 @@ function journeyFactory(answer: () => unknown, status = 'ready') {
   const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', (event, fields) => events.push({ event, fields: fields as Record<string, unknown> }));
   const calls: { path: string; body: unknown }[] = [];
   const destroyed: string[] = [];
+  const tags: (string | undefined)[] = [];
   Object.assign(factory, {
     tip: async (branch: string) => (branch === 'integration' ? HEAD : null),
-    runSandbox: async () => ({ id: 'sb', status, phases: {}, address: 'sb:8080', expiresAt: Infinity }),
+    runSandbox: async (_sha: string, tag?: string) => {
+      tags.push(tag);
+      return { id: 'sb', status, phases: {}, address: 'sb:8080', expiresAt: Infinity };
+    },
+    freshApp: async (sandbox: { id: string }, name: string) => ({ ...sandbox, id: `${sandbox.id}-app-${name}`, address: `sb-app-${name}:8080` }),
     destroy: async (sandbox: { id: string }) => void destroyed.push(sandbox.id),
     call: async (_base: string, path: string, init: RequestInit) => {
       calls.push({ path, body: JSON.parse(String(init.body)) });
       return answer();
     },
   });
-  return { factory, events, calls, destroyed };
+  const judge = (names: string[]) => factory.judgeJourneys('run', 1, names.map((name) => ({ name, render: false })));
+  return { factory, judge, events, calls, destroyed, tags };
 }
 
 test('a journey is judged on a fresh sandbox of the integration tip and reported', async () => {
-  const { factory, events, calls, destroyed } = journeyFactory(() => ({ verdict: 'fail', passed: 1, failed: [{ behaviour: 'cart empties', observed: { status: 200, body: '' } }], unsure: [] }));
-  const line = await factory.judgeJourney('run', 'signup', 0);
-  assert.equal(line, '- signup: fail; failing: cart empties');
+  const { judge, events, calls, destroyed, tags } = journeyFactory(() => ({ verdict: 'fail', passed: 1, failed: [{ behaviour: 'cart empties', observed: { status: 200, body: '' } }], unsure: [] }));
+  assert.deepEqual(await judge(['signup']), ['- signup: fail; failing: cart empties']);
   assert.deepEqual(calls, [{ path: '/verdicts', body: { journey: 'signup', address: 'sb:8080' } }]);
   assert.deepEqual(destroyed, ['sb']);
+  assert.deepEqual(tags, ['e2e-1']);
   const judged = events.find((entry) => entry.event === 'journey judged');
   assert.equal(judged?.fields.journey, 'signup');
   assert.equal(judged?.fields.sha, HEAD);
@@ -101,8 +107,8 @@ test('a journey is judged on a fresh sandbox of the integration tip and reported
 });
 
 test('a verdict carrying run, journey and sha fields cannot overwrite the orchestrator values in the event', async () => {
-  const { factory, events } = journeyFactory(() => ({ verdict: 'pass', passed: 1, failed: [], unsure: [], run: 'x', journey: 'y', sha: 'z' }));
-  await factory.judgeJourney('run', 'signup', 0);
+  const { judge, events } = journeyFactory(() => ({ verdict: 'pass', passed: 1, failed: [], unsure: [], run: 'x', journey: 'y', sha: 'z' }));
+  await judge(['signup']);
   const judged = events.find((entry) => entry.event === 'journey judged');
   assert.equal(judged?.fields.run, 'run');
   assert.equal(judged?.fields.journey, 'signup');
@@ -110,18 +116,26 @@ test('a verdict carrying run, journey and sha fields cannot overwrite the orches
 });
 
 test('a passing verdict reads pass with its count', async () => {
-  const { factory } = journeyFactory(() => ({ verdict: 'pass', passed: 3, failed: [], unsure: [] }));
-  assert.equal(await factory.judgeJourney('run', 'signup', 0), '- signup: pass, 3 passed');
+  const { judge } = journeyFactory(() => ({ verdict: 'pass', passed: 3, failed: [], unsure: [] }));
+  assert.deepEqual(await judge(['signup']), ['- signup: pass, 3 passed']);
+});
+
+test('the journeys of a wave share one build, each judged on its own app, in order', async () => {
+  const { judge, calls, destroyed } = journeyFactory(() => ({ verdict: 'pass', passed: 1, failed: [], unsure: [] }));
+  assert.deepEqual(await judge(['signup', 'browse', 'late']), ['- signup: pass, 1 passed', '- browse: pass, 1 passed', '- late: pass, 1 passed']);
+  const bodies = calls.map(({ body }) => body as { journey: string; address: string });
+  assert.deepEqual(Object.fromEntries(bodies.map(({ journey, address }) => [journey, address])), { signup: 'sb:8080', browse: 'sb-app-a1:8080', late: 'sb-app-a2:8080' });
+  assert.deepEqual(destroyed, ['sb']);
 });
 
 test('a judge error, a failing call and a failed build each become a line without throwing', async () => {
   const verdictError = journeyFactory(() => ({ verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'scenarios unreadable' }));
-  assert.equal(await verdictError.factory.judgeJourney('run', 'signup', 0), '- signup: scenarios unreadable');
+  assert.deepEqual(await verdictError.judge(['signup']), ['- signup: scenarios unreadable']);
   const thrown = journeyFactory(() => { throw new Error('replied 422: unknown journey'); });
-  assert.equal(await thrown.factory.judgeJourney('run', 'signup', 0), '- signup: replied 422: unknown journey');
+  assert.deepEqual(await thrown.judge(['signup']), ['- signup: replied 422: unknown journey']);
   assert.deepEqual(thrown.destroyed, ['sb']);
   const built = journeyFactory(() => ({}), 'built');
-  assert.match(await built.factory.judgeJourney('run', 'signup', 0), /^- signup: the app serves nothing/);
+  assert.match((await built.judge(['signup']))[0], /^- signup: the app serves nothing/);
 });
 
 test('listing journeys posts the plan features and rejects a malformed answer', async () => {

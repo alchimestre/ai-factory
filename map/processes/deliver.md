@@ -29,7 +29,7 @@ A feature that fails its scenarios must not reach integration, so the judge runs
 6. `agent/orchestrator.ts:537-555` (`integrate`, `merge`) posts to `/merges` through `integrateOne` (`:558-583`, `POST /merges` at `:563`), one integration at a time (`oneIntegrationAtATime`, `:731`).
 7. `agent/integrator.ts:51-62` routes `/merges`. `agent/integrator.ts:83-109` (`mergeFeature`) checks ancestry (`:86`), merges with `--no-ff` (`:90`), aborts on conflict (`:91-96`), and checks the skeleton (`:101-104`).
 8. `agent/orchestrator.ts:572-583` returns rework on a conflict (`:572`) or a build failure of the merged candidate (`:575`). It posts `/promotions` (`:577`, `agent/integrator.ts:73-78`) and retries the merge when a promotion is refused, up to `MERGE_ATTEMPTS` (`:560`).
-9. `agent/orchestrator.ts:603-620` (`judgeIntegration`, `judgeOne`) judges every merged feature on the built tip.
+9. `agent/orchestrator.ts:685-718` (`judgeIntegration`, `onFreshApps`) builds the tip once and judges every merged feature at once, each on its own fresh app of that build; end-to-end journeys do the same per wave (`judgeJourneys`, `:733-746`).
 10. `agent/orchestrator.ts:225-262` (`deliverOne`, `integrateDelivery`) runs the feature and merges it, with one conflict rework at `:240-250`.
 
 ## If you change this

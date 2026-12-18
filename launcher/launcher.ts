@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   SANDBOX_LABEL, address, sandboxId, nextAction, sandboxStatus, observe, failureLog, deadlineExceeded, deadlineStop, enforceBuildDeadline, BUILD_DEADLINE_SECONDS,
   workClaim, fetchJob, buildJob, runPod, appService, observerPolicy, roleOf, startError, kubePaths, renderAddress, rendererState,
+  appError, appIdOf, podState, HTTP_NOT_SERVING, notServingMessage, OWNER_LABEL,
   ARCHIVE_PORT, AGENT_PORT, BUILD_LOG_TAIL_BYTES, DEFAULT_TTL_SECONDS, MS_PER_SECOND, RENDERER_GRACE_MS,
 } from './sandbox.ts';
 import { DEFAULT_BROWSER_IMAGE, readCapped } from './inspection.ts';
@@ -75,6 +76,7 @@ async function handleControl(request: IncomingMessage, response: ServerResponse)
     const [, collection, id, action] = new URL(request.url ?? '/', 'https://launcher').pathname.split('/');
     if (collection !== 'sandboxes') return reply(response, HTTP_NOT_FOUND, { error: 'unknown path' });
     if (request.method === 'POST' && id && action === 'inspections') return reply(response, HTTP_OK, await inspect(id, await readJson<{ paths?: unknown }>(request)));
+    if (request.method === 'POST' && id && action === 'apps') return reply(response, HTTP_OK, await startApp(id, await readJson<{ name?: unknown }>(request)));
     if (request.method === 'POST' && !id) return reply(response, HTTP_CREATED, await start(await readJson<StartRequest>(request)));
     if (request.method === 'GET' && id) return reply(response, HTTP_OK, await describe(id));
     if (request.method === 'DELETE' && id) return reply(response, HTTP_ACCEPTED, await destroy(id));
@@ -200,6 +202,48 @@ function inspect(id: string, body: { paths?: unknown }) {
   return inspectSandbox(id, body, browserKube, config);
 }
 
+// A second app on a ready sandbox's build; asking again answers its state.
+async function startApp(id: string, { name }: { name?: unknown }) {
+  if (typeof name !== 'string') throw httpError(HTTP_BAD_REQUEST, 'name must be a string');
+  const refused = appError(id, name);
+  if (refused) throw httpError(HTTP_BAD_REQUEST, refused);
+  const appId = appIdOf(id, name);
+  const sandbox = observe(await kube<KubeObject>('GET', `${KINDS.claim}/${id}`), new Map(), new Map());
+  const pod = await podNamed(`${appId}-run`);
+  if (!pod) await createApp(appId, sandbox);
+  return describeApp(appId, sandbox, pod);
+}
+
+// Its objects carry the sandbox as owner, so removing the sandbox removes them.
+async function createApp(appId: string, sandbox: Sandbox): Promise<void> {
+  const base = await podNamed(`${sandbox.id}-run`);
+  const node = podState(base) === 'ready' ? base?.spec?.nodeName : undefined;
+  if (!node) throw httpError(HTTP_NOT_SERVING, notServingMessage(sandbox.id));
+  const render = sandbox.render === true;
+  const owned = <T extends { metadata: { labels: Record<string, string> } }>(object: T) => ({ ...object, metadata: { ...object.metadata, labels: { ...object.metadata.labels, [OWNER_LABEL]: sandbox.id } } });
+  await createOrKeep('service', owned(appService(appId, render)));
+  await createOrKeep('policy', owned(observerPolicy(appId, sandbox.observer, config.observerNamespace, render)));
+  await createOrKeep('pod', owned(runPod(appId, config, render, { claim: sandbox.id, node })));
+}
+
+async function describeApp(appId: string, sandbox: Sandbox, pod: KubeObject | undefined) {
+  const app: Sandbox = { ...sandbox, id: appId, fetch: 'succeeded', build: 'succeeded', run: podState(pod) ?? 'starting' };
+  const pods = pod ? [pod] : [];
+  const rendererFailed = app.render === true && (await settleRenderer(app, pods));
+  const phases = { run: app.run };
+  const body = { id: appId, sha: app.sha, observer: app.observer, status: sandboxStatus(app), phases, failureLog: failureLog(pods, phases), address: address(appId, config.namespace), expiresAt: app.expiresAt };
+  return app.render && !rendererFailed ? { ...body, renderAddress: renderAddress(appId, config.namespace) } : body;
+}
+
+type ScheduledPod = KubeObject & { spec?: { nodeName?: string } };
+
+function podNamed(name: string): Promise<ScheduledPod | undefined> {
+  return kube<ScheduledPod>('GET', `${KINDS.pod}/${name}`).catch((error: HttpError) => {
+    ignoreMissing(error);
+    return undefined;
+  });
+}
+
 async function destroy(id: string) {
   await removeSandbox(id);
   return { id, status: 'destroying' };
@@ -245,16 +289,23 @@ async function advance(sandbox: Sandbox, action: Action): Promise<void> {
 }
 
 async function removeSandbox(id: string): Promise<void> {
-  const selector = `?labelSelector=${encodeURIComponent(`${SANDBOX_LABEL}=${id}`)}`;
-  for (const kind of ['job', 'pod', 'service', 'policy', 'claim'] as const) {
+  // The sandbox's second apps run on its claim, so they go first.
+  await removeLabelled(`${OWNER_LABEL}=${id}`, ['pod', 'service', 'policy']);
+  await removeLabelled(`${SANDBOX_LABEL}=${id}`, ['job', 'pod', 'service', 'policy', 'claim']);
+  keptDeadlines.delete(id);
+  for (const kept of [appReadyAt, rendererLogged]) {
+    for (const key of kept.keys()) if (key === id || key.startsWith(appIdOf(id, ''))) kept.delete(key);
+  }
+  for (const [token, entry] of archiveTokens) if (entry.id === id) archiveTokens.delete(token);
+}
+
+async function removeLabelled(label: string, kinds: Kind[]): Promise<void> {
+  const selector = `?labelSelector=${encodeURIComponent(label)}`;
+  for (const kind of kinds) {
     const { items } = await kube<KubeList>('GET', KINDS[kind] + selector);
     const deletions = items.map((item) => kube('DELETE', `${KINDS[kind]}/${item.metadata.name}?propagationPolicy=Background`).catch(ignoreMissing));
     await Promise.all(deletions);
   }
-  keptDeadlines.delete(id);
-  appReadyAt.delete(id);
-  rendererLogged.delete(id);
-  for (const [token, entry] of archiveTokens) if (entry.id === id) archiveTokens.delete(token);
 }
 
 function issueArchiveUrl({ id, sha }: { id: string; sha: string }): string {

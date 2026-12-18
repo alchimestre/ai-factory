@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, test } from 'node:test';
 import { CoderPool, codersOf } from '../coder-pool.ts';
-import { buildFeedback, coderRequest, Factory, integrationTag } from '../orchestrator.ts';
+import { buildFeedback, coderRequest, Factory } from '../orchestrator.ts';
 
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
@@ -152,6 +152,7 @@ const PASS = { verdict: 'pass', passed: 1, failed: [], unsure: [] };
 function integratingFactory({ conflicts = [] as string[], sameTree = false, stalePromotions = 0 } = {}) {
   const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
   const built: string[] = [];
+  const apps: string[] = [];
   const destroyed: string[] = [];
   const integrated = new Set<string>();
   let head = 0;
@@ -173,12 +174,16 @@ function integratingFactory({ conflicts = [] as string[], sameTree = false, stal
       built.push(sha);
       return { id: `sb-${sha.slice(0, 1)}`, status: 'ready', phases: {}, address: 'app' };
     },
+    freshApp: async (sandbox: { id: string }, name: string) => {
+      apps.push(name);
+      return { ...sandbox, id: `${sandbox.id}-app-${name}` };
+    },
     destroy: async (sandbox: { id: string }) => {
       destroyed.push(sandbox.id);
     },
     askJudge: async () => PASS,
   });
-  return { factory, built, destroyed };
+  return { factory, built, apps, destroyed };
 }
 
 const GREET = { feature: 'greet', branch: 'agents/coder-0/greet', sha: OLD_SHA };
@@ -208,20 +213,13 @@ test('a candidate that integration moved past is merged again', async () => {
   assert.equal(stuck.head, undefined);
 });
 
-test('each integrated feature is judged on its own fresh sandbox of the final head', async () => {
-  const { factory, built, destroyed } = integratingFactory({ sameTree: true });
+test('the final head is built once and each integrated feature is judged on its own fresh app of it', async () => {
+  const { factory, built, apps, destroyed } = integratingFactory({ sameTree: true });
   const integration = await factory.integrate([GREET, TODOS]);
   assert.match(integration.text, /greet: pass[\s\S]*todos: pass/);
-  assert.deepEqual(built, ['2'.repeat(40), '2'.repeat(40)]);
-  assert.deepEqual(destroyed, ['sb-2', 'sb-2']);
-});
-
-test('integration tags are the index and a trimmed slug of at most 20 characters', () => {
-  assert.equal(integrationTag(0, 'Login Page'), 'f0-login-page');
-  assert.equal(integrationTag(3, '--!!--'), 'f3');
-  const long = integrationTag(12, 'a-very-long-feature-name-indeed');
-  assert.ok(long.length <= 20 && !long.endsWith('-'), long);
-  assert.match(long, /^f12-a-very/);
+  assert.deepEqual(built, ['2'.repeat(40)]);
+  assert.deepEqual(apps, ['a1']);
+  assert.deepEqual(destroyed, ['sb-2']);
 });
 
 const DELAY_MS = 300;
@@ -231,6 +229,7 @@ function concurrentFactory(status = 'ready') {
   const { factory } = integratingFactory({ sameTree: true });
   const created: string[] = [];
   const tags: (string | undefined)[] = [];
+  const apps: string[] = [];
   const destroyed: string[] = [];
   Object.assign(factory, {
     runSandbox: async (_sha: string, tag?: string) => {
@@ -238,7 +237,11 @@ function concurrentFactory(status = 'ready') {
       await wait(DELAY_MS);
       const id = `sb-${tag}`;
       created.push(id);
-      return { id, status, phases: { fetch: 'succeeded', build: 'failed' }, address: tag, failureLog: 'boom' };
+      return { id, status, phases: { fetch: 'succeeded', build: 'failed' }, address: 'x0', failureLog: 'boom' };
+    },
+    freshApp: async (sandbox: { id: string }, name: string) => {
+      apps.push(name);
+      return { ...sandbox, id: `${sandbox.id}-app-${name}`, address: `x${name.slice(1)}` };
     },
     destroy: async (sandbox: { id: string }) => {
       destroyed.push(sandbox.id);
@@ -249,17 +252,18 @@ function concurrentFactory(status = 'ready') {
       return PASS;
     },
   });
-  return { factory, created, tags, destroyed };
+  return { factory, created, tags, apps, destroyed };
 }
 
 const MORE = { feature: 'more', branch: 'agents/coder-2/more', sha: 'd'.repeat(40) };
 
-test('integration judging runs every feature at once, keeps feature order and destroys every sandbox', async () => {
-  const { factory, tags, created, destroyed } = concurrentFactory();
+test('integration judging builds once, judges every feature at once on its own app, keeps feature order and destroys the sandbox', async () => {
+  const { factory, tags, apps, created, destroyed } = concurrentFactory();
   const started = Date.now();
   const integration = await factory.integrate([GREET, TODOS, MORE]);
   assert.ok(Date.now() - started < DELAY_MS * 2);
-  assert.deepEqual(tags, ['f0-greet', 'f1-todos', 'f2-more']);
+  assert.deepEqual(tags, ['final']);
+  assert.deepEqual(apps, ['a1', 'a2']);
   assert.match(integration.text, /greet: pass[\s\S]*todos: pass[\s\S]*more: pass/);
   assert.deepEqual(destroyed.sort(), created.sort());
 });
@@ -269,7 +273,7 @@ test('a build failure or an app that serves nothing is reported once and every s
     const { factory, created, destroyed } = concurrentFactory(status);
     const integration = await factory.integrate([GREET, TODOS, MORE]);
     assert.equal(integration.text.match(pattern)?.length, 1);
-    assert.equal(created.length, 3);
+    assert.equal(created.length, 1);
     assert.deepEqual(destroyed.sort(), created.sort());
   }
 });
@@ -347,8 +351,8 @@ function rebuildingFactory(judgements: (() => unknown)[]) {
   const built: string[] = [];
   Object.assign(factory, {
     tip: async () => INTEGRATION_HEAD,
-    runSandbox: async (sha: string) => {
-      built.push(sha);
+    runSandbox: async (sha: string, tag?: string) => {
+      built.push(tag === undefined ? sha : `${sha} ${tag}`);
       return READY;
     },
     destroy: async () => {},
@@ -374,13 +378,13 @@ test('the same message text without kind is not a classifier error, thrown or in
 test('a classifier error rebuilds the same commit once and the re-judged pass delivers', async () => {
   const { built, check } = rebuildingFactory([CLASSIFIER_FAILURE, () => PASS]);
   assert.match(((await check()) as { passed: string }).passed, /1 acceptance scenarios pass/);
-  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+  assert.deepEqual(built, [NEW_SHA, `${NEW_SHA} rejudge`]);
 });
 
 test('a second classifier error stops as the first would have, after one rebuild', async () => {
   const { built, check } = rebuildingFactory([CLASSIFIER_FAILURE, CLASSIFIER_FAILURE]);
   await assert.rejects(check(), /classifier: overloaded/);
-  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+  assert.deepEqual(built, [NEW_SHA, `${NEW_SHA} rejudge`]);
 });
 
 test('a failing verdict and a non-classifier error are not rebuilt', async () => {
@@ -413,7 +417,7 @@ test('a classifier error in a verdict is rebuilt like a thrown one', async () =>
   const error = { verdict: 'fail', passed: 0, failed: [], unsure: [], error: 'classifier: overloaded', kind: 'classifier' };
   const { built, check } = rebuildingFactory([() => error, () => PASS]);
   assert.ok('passed' in ((await check()) as object));
-  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+  assert.deepEqual(built, [NEW_SHA, `${NEW_SHA} rejudge`]);
 });
 
 test('a rebuild that fails to build returns the build feedback', async () => {
@@ -435,8 +439,8 @@ test('a classifier error costs no coder message and no round, and the rebuild is
       return 'Pushed.';
     },
     tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : NEW_SHA),
-    runSandbox: async (sha: string) => {
-      built.push(sha);
+    runSandbox: async (sha: string, tag?: string) => {
+      built.push(tag === undefined ? sha : `${sha} ${tag}`);
       return READY;
     },
     destroy: async () => {},
@@ -447,7 +451,7 @@ test('a classifier error costs no coder message and no round, and the rebuild is
   assert.equal(delivery.delivered, true);
   assert.equal(delivery.rounds, 1);
   assert.equal(asked.length, 1);
-  assert.deepEqual(built, [NEW_SHA, NEW_SHA]);
+  assert.deepEqual(built, [NEW_SHA, `${NEW_SHA} rejudge`]);
 });
 
 test('a destroy that rejects is logged with the sandbox id and the successful round still returns its verdict', async () => {

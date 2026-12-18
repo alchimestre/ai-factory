@@ -72,7 +72,7 @@ test('a journey of a ui feature asks for a renderer and gives its address to the
     const peers = { coders: new CoderPool(codersOf(['coder'])), plannerUrl: '', reviewerUrl: '', integratorUrl: url, judgeUrl: url, launcherUrl: url, codeRepo: repo, observer: '', reviewMerge: 'advisory' as const };
     const journeys = new Factory(peers, 'run', () => {});
     Object.assign(journeys, { tip: async () => 'f'.repeat(40) });
-    await journeys.judgeJourney('run', 'signup', 0, render);
+    await journeys.judgeJourneys('run', 1, [{ name: 'signup', render }]);
     assert.equal(sandboxBodies[0].render, expected);
     assert.equal(judgeBodies[0].renderAddress, render ? 'sb-s.sandboxes.svc:8090' : undefined);
   }
