@@ -1,5 +1,10 @@
-import { runGates } from '../../../agent/gates.ts';
-import type { Gates, LanguageGates, PushCheck, PushContext, Wording } from '../../../agent/gates.ts';
+import type { Gates, SharedGates, LanguageGates, PushCheck, PushContext, Wording } from '../../../agent/gates.ts';
+
+// Injected by the extension loader: deploys copy this file away from agent/, so importing the runner by relative path breaks.
+let runGates: SharedGates['runGates'];
+export function useShared(shared: SharedGates): void {
+  runGates = shared.runGates;
+}
 
 const ENTRY_FILE = 'server.js';
 const MANIFEST = 'package.json';

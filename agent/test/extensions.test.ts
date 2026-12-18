@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { extensionTools } from '../extensions.ts';
-import { skeletonFileProblem } from '../gates.ts';
+import { briefProblem, skeletonFileProblem } from '../gates.ts';
 
 test('tools load per extension directory, for their roles only, without the ConfigMap mount\'s shadow copies', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'extensions-'));
@@ -27,4 +27,12 @@ test('a module exporting gates registers them in every role and adds no tool; on
   assert.equal(skeletonFileProblem('go.mod', ''), 'go.mod needs a module line');
   writeFileSync(join(dir, 'go', 'empty.ts'), 'export const roles = [];\n');
   await assert.rejects(extensionTools(dir, { role: 'coder', podName: 'coder-0' }), /no default export function and no gates/);
+});
+
+test('a language extension copied away from the repository loads and runs the shared gates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ext-copied-'));
+  mkdirSync(join(dir, 'node'));
+  writeFileSync(join(dir, 'node', 'gates.ts'), readFileSync(new URL('../../extensions/node/tools/gates.ts', import.meta.url), 'utf8'));
+  await extensionTools(dir, { role: 'coder', podName: 'coder-0' });
+  assert.match(briefProblem('Run it with npm start.') ?? '', /start command/);
 });

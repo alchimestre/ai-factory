@@ -7,7 +7,10 @@ import { renderBrief } from '../../../agent/brief.ts';
 import { pushBranch, runGit } from '../../../agent/coder.ts';
 import { registerGates } from '../../../agent/gates.ts';
 import { skeletonProblem } from '../../../agent/skeleton.ts';
-import { gates } from '../tools/gates.ts';
+import { runGates } from '../../../agent/gates.ts';
+import { useShared, gates } from '../tools/gates.ts';
+
+useShared({ runGates });
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
 process.env.GIT_CONFIG_NOSYSTEM = '1';

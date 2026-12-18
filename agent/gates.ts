@@ -36,6 +36,8 @@ export type GateInput = {
   manifests?: { head: string | undefined; base: string | undefined };
 };
 export type GateOutcome = { problems: string[]; notes: string[]; added: string[] };
+// What the extension loader hands each tool module's `useShared`.
+export type SharedGates = { runGates: typeof runGates };
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
