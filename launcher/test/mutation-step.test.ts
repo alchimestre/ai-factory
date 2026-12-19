@@ -28,7 +28,7 @@ function sandbox({ mutationStatus = 0, edits = {}, withBase = true, repoBuild }:
     mkdirSync(join(work, file, '..'), { recursive: true });
     writeFileSync(join(work, file), text);
   }
-  writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "$@" > ${root}/npx-args\nfor last; do :; done\ncp "$last" ${root}/config.json\nexit ${mutationStatus}\n`);
+  writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "$@" > ${root}/npx-args\necho "$NODE_OPTIONS" > ${root}/npx-node-options\nfor last; do :; done\ncp "$last" ${root}/config.json\nexit ${mutationStatus}\n`);
   chmodSync(join(bin, 'npx'), 0o755);
   // macOS ships no setsid; the step needs one that really starts a new session
   if (spawnSync('sh', ['-c', 'command -v setsid']).status !== 0) {
@@ -121,6 +121,33 @@ test('the test command Stryker runs ends a hung test instead of leaving it behin
   build('true', sandbox({ edits: changedA }));
   const { commandRunner } = JSON.parse(readFileSync('/tmp/stryker.config.json', 'utf8'));
   assert.match(commandRunner.command, /--test-timeout=\d+ --test-force-exit/);
+});
+
+// What the test command of the generated config sees as NODE_OPTIONS, given the environment the step started with.
+function testCommandNodeOptions(nodeOptions?: string) {
+  const run = sandbox({ edits: changedA });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${run.bin}:${process.env.PATH}` };
+  delete env.NODE_OPTIONS;
+  if (nodeOptions !== undefined) env.NODE_OPTIONS = nodeOptions;
+  spawnSync('sh', ['-c', buildScript({ buildCommand: 'true', mutationCommand: shipped })], { cwd: run.work, env });
+  const { commandRunner } = JSON.parse(readFileSync('/tmp/stryker.config.json', 'utf8'));
+  const probe = (commandRunner.command as string).replace(/ npm test.*/, ' printenv NODE_OPTIONS');
+  const seen = spawnSync('sh', ['-c', probe], { env: { ...env, MUTANT_HEAP_MIB: '256' }, encoding: 'utf8' }).stdout.trim();
+  return { seen, stryker: readFileSync(join(run.root, 'npx-node-options'), 'utf8').trim(), command: commandRunner.command as string };
+}
+
+test('the test command carries the heap cap from one named variable, after any NODE_OPTIONS already set', () => {
+  assert.match(shipped, /^\s*(export )?MUTANT_HEAP_MIB=256$/m);
+  assert.equal(shipped.match(/max-old-space-size/g)?.length, 1);
+  const { command } = testCommandNodeOptions();
+  assert.match(command, /NODE_OPTIONS="\$\{NODE_OPTIONS:\+\$NODE_OPTIONS \}--max-old-space-size=\$MUTANT_HEAP_MIB" npm test -- --test-timeout=\d+ --test-force-exit$/);
+  assert.equal(testCommandNodeOptions('--enable-source-maps').seen, '--enable-source-maps --max-old-space-size=256');
+  assert.equal(testCommandNodeOptions().seen, '--max-old-space-size=256');
+});
+
+test('Stryker itself runs without the heap cap', () => {
+  assert.equal(testCommandNodeOptions('--enable-source-maps').stryker, '--enable-source-maps');
+  assert.equal(testCommandNodeOptions().stryker, '');
 });
 
 test('a new file counts as changed', () => {

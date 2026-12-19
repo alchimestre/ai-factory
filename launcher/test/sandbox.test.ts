@@ -76,6 +76,12 @@ test('a failed phase is reported with its log', () => {
   assert.equal(failureLog([build, run], { build: 'succeeded', run: 'ready' }), undefined);
 });
 
+test('a killed build without a termination message is reported with its reason and exit code', () => {
+  const build: KubeObject = { metadata: { name: 'b', labels: { phase: 'build' } }, status: { containerStatuses: [{ state: { terminated: { reason: 'OOMKilled', exitCode: 137 } } }] } };
+  assert.equal(failureLog([build], { build: 'failed' }), 'build container ended: OOMKilled, exit code 137 (no output was kept)');
+  assert.equal(failureLog([build], { build: 'succeeded' }), undefined);
+});
+
 const SANDBOX_CONFIG: SandboxConfig = {
   fetchImage: 'alpine:3.22',
   buildImage: 'example.invalid/build:1',

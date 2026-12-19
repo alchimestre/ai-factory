@@ -77,7 +77,7 @@ export interface SandboxConfig {
 }
 
 interface Condition { type: string; status: string; reason?: string; lastTransitionTime?: string }
-interface ContainerStatus { name?: string; ready?: boolean; state?: { terminated?: { message?: string } } }
+interface ContainerStatus { name?: string; ready?: boolean; state?: { terminated?: { message?: string; reason?: string; exitCode?: number } } }
 export interface KubeObject {
   metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string>; deletionTimestamp?: string };
   status?: { phase?: string; active?: number; podIP?: string; startTime?: string; conditions?: Condition[]; containerStatuses?: ContainerStatus[] };
@@ -302,7 +302,9 @@ export function failureLog(pods: KubeObject[], phases: Record<string, string | u
   const failed = Object.entries(phases).find(([, state]) => state === 'failed')?.[0];
   if (deadline && failed === 'build') return deadlineReport(deadline);
   const pod = pods.find((candidate) => candidate.metadata.labels?.phase === failed);
-  return pod?.status?.containerStatuses?.[0]?.state?.terminated?.message;
+  const terminated = pod?.status?.containerStatuses?.[0]?.state?.terminated;
+  if (terminated && !terminated.message) return `${failed} container ended: ${terminated.reason}, exit code ${terminated.exitCode} (no output was kept)`;
+  return terminated?.message;
 }
 
 export function workClaim(id: string, sha: string, observer: string, expiresAt: number, base?: string, render?: boolean) {
