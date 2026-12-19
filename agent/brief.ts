@@ -3,6 +3,9 @@ import { briefProblem, FACTORY_PORT } from './gates.ts';
 import { parsePlan, planDesign } from './plan.ts';
 import type { SkeletonFile } from './skeleton.ts';
 
+// The line a brief carries when its feature relies on the plan's shared skeleton.
+export const SHARED_SKELETON_LINE = 'Shared skeleton: yes';
+
 // Where a run's plan lives, in memory, keyed by run.
 export type PlanStore = { briefs: Map<string, Map<string, string>>; skeletons: Map<string, SkeletonFile[]>; designs?: Map<string, string> };
 
@@ -79,7 +82,7 @@ export function renderBrief(args: unknown): { brief: string } | { error: string 
     `**Boundaries:** ${fields.boundaries}`,
     '**Project facts:**',
     ...(fields.projectFacts as string[]).map((fact) => `- ${fact}`),
-    ...(fields.sharedSkeleton === true ? ['Shared skeleton: yes'] : []),
+    ...(fields.sharedSkeleton === true ? [SHARED_SKELETON_LINE] : []),
     ...(fields.designSystem === true ? ['Design system: yes'] : []),
     `Depends on: ${(fields.dependsOn as string[]).join(', ') || 'none'}`,
     `Scope: ${fields.scope}`,
@@ -101,7 +104,7 @@ export function briefFor(briefs: Map<string, string> | undefined, feature: strin
   const brief = briefs?.get(feature);
   if (brief !== undefined) {
     const lines = brief.split('\n');
-    const skeletonAt = lines.findIndex((line) => isLine(line, 'Shared skeleton: yes'));
+    const skeletonAt = lines.findIndex((line) => isLine(line, SHARED_SKELETON_LINE));
     const designAt = usesDesign(brief) ? lines.findIndex(isDesignLine) : -1;
     if (skeletonAt >= 0 && !skeleton?.length) return { error: `The brief of ${feature} relies on the shared skeleton, but the plan published no skeleton files; nothing was delivered.` };
     if (designAt >= 0 && design === undefined) return { error: `The brief of ${feature} relies on the design system, but the plan has no Design system section; nothing was delivered.` };

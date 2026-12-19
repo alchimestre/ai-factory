@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseOutline, parseOutlineLine } from './plan.ts';
+import { SHARED_SKELETON_LINE } from './brief.ts';
 import { skeletonProblem, type SkeletonFile } from './skeleton.ts';
 import { BadRequest, HTTP_NOT_FOUND, readJson, reply, requireCaller } from './service.ts';
 
@@ -18,6 +19,8 @@ export const waitingSkeletons = new Map<string, AcceptSkeleton>();
 const skeletonsPublished = new WeakSet<AcceptSkeleton>();
 const SKELETON_ALREADY_PUBLISHED = 'the shared files are already published for this plan';
 export const SKELETON_HEADING_REFUSAL = 'publish the shared skeleton with publish_skeleton';
+export const SKELETON_MISSING = 'This brief relies on the shared skeleton, but no skeleton was published for this plan: publish the shared files with publish_skeleton first, or set sharedSkeleton to false.';
+const SHARED_SKELETON_LINE_PATTERN = new RegExp(`^${SHARED_SKELETON_LINE}$`, 'm');
 export const SKELETON_DOES_NOT_BUILD = 'The shared files do not build and start on integration, so nothing was published. Fix them and call publish_skeleton again.';
 
 // The plans, by plan id, whose planner requested a design system; the orchestrator drops an id when that plan's delivery ends.
@@ -102,6 +105,11 @@ export async function publishBrief(request: IncomingMessage, response: ServerRes
   const name = (heading as string).trim().toLowerCase();
   if (AFTER_OUTLINE_HEADINGS.has(name) && !outlinedPlans.has(planId as string)) throw new BadRequest(OUTLINE_FIRST);
   if (name === 'outline') refuseUnreadableOutline(text as string);
+  if (SHARED_SKELETON_LINE_PATTERN.test((text as string).replace(/\r/g, ''))) {
+    // A per-feature brief request is keyed by a brief id with no skeleton waiter: its plan's skeleton is checked when the brief is delivered.
+    const skeletonAccept = waitingSkeletons.get(planId as string);
+    if (skeletonAccept && !skeletonsPublished.has(skeletonAccept)) throw new BadRequest(SKELETON_MISSING);
+  }
   accept((heading as string).trim(), text as string);
   if (name === 'outline') outlinedPlans.add(planId as string);
   response.writeHead(HTTP_NO_CONTENT).end();
