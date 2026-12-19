@@ -32,7 +32,8 @@ sandbox:
     setsid sh -c 'npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --mutate "$1" /tmp/stryker.config.json; echo $? > /tmp/stryker.status' sh "${mutate#,}" > "$FIFO" 2>&1 &
     PGID=$!
     while [ ! -s "$STATUS" ]; do
-      grep -q 'MutationTestExecutor Done in' "$LOG" && break
+      # Stryker colours its log: an escape sequence sits between the category and "Done in"
+      grep -q 'MutationTestExecutor.*Done in' "$LOG" && break
       # without this, a wrapper that died before writing its status keeps the step polling until the build deadline
       kill -0 "$PGID" 2>/dev/null || break
       sleep "$POLL_SECONDS"

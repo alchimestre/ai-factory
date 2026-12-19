@@ -55,7 +55,7 @@ const failLine = 'Final mutation score of 40.00 under breaking threshold 60';
 // Replaces the fake npx: it prints the final report, leaves a long `sleep` behind (its pid goes to `sleep-pid`), and either hangs or exits with `exitStatus`.
 function reportingFake(run: { root: string; bin: string }, scoreLine: string, exitStatus?: number) {
   const ending = exitStatus === undefined ? 'wait' : `exit ${exitStatus}`;
-  const body = `#!/bin/sh\nsleep ${LEFTOVER_SLEEP_SECONDS} &\necho $! > ${run.root}/sleep-pid\necho "MutationTestExecutor Done in 16 seconds"\necho "${scoreLine}"\n${ending}\n`;
+  const body = `#!/bin/sh\nsleep ${LEFTOVER_SLEEP_SECONDS} &\necho $! > ${run.root}/sleep-pid\nprintf '\\033[32m10:00:00 (1) INFO MutationTestExecutor\\033[39m Done in 16 seconds\\n'\necho "${scoreLine}"\n${ending}\n`;
   writeFileSync(join(run.bin, 'npx'), body);
 }
 
