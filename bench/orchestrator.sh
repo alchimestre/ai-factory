@@ -19,10 +19,29 @@ reset_code_repository() {
   local pod=(kubectl -n "$ns" exec forgejo-0 -c forgejo -- git -C "$repo")
   local podin=(kubectl -n "$ns" exec -i forgejo-0 -c forgejo -- git -C "$repo")
   "${pod[@]}" for-each-ref --format='delete %(refname)' | "${podin[@]}" update-ref --stdin
+  if [ -d "$spec_dir/seed" ]; then
+    seed_main "$repo"
+    return
+  fi
   tree=$("${pod[@]}" hash-object -t tree -w /dev/null)
   commit=$("${pod[@]}" -c user.name=factory -c user.email=factory@factory.invalid commit-tree "$tree" -m 'chore: initial commit')
   "${pod[@]}" update-ref refs/heads/main "$commit"
 }
+# Makes main one parentless commit of the spec's seed/ files, delivered as a bundle fetch like bench/project.sh does.
+# Runs in a subshell so that its trap removes the temporary directory and a failing step fails the function.
+seed_main() (
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  mkdir "$work/tree"
+  cp -R "$spec_dir/seed/." "$work/tree"
+  git -C "$work/tree" init -q -b main
+  git -C "$work/tree" add --all
+  git -C "$work/tree" -c user.name=factory -c user.email=factory@factory.invalid -c commit.gpgsign=false commit -q -m "chore: seed $(basename "$spec_dir")"
+  git -C "$work/tree" bundle create -q "$work/seed.bundle" main
+  # Written straight into the bare repository: the update hook closes main to every account.
+  kubectl -n "$ns" exec -i forgejo-0 -c forgejo -- sh -c "cat > /tmp/seed.bundle && git -C $1 fetch -q --force /tmp/seed.bundle main:main && rm /tmp/seed.bundle" < "$work/seed.bundle"
+)
 for rep in $(seq "$reps"); do
   reset_code_repository
   run=$(date +%s | tail -c 7)

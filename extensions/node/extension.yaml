@@ -16,7 +16,39 @@ sandbox:
     printf '%s' '{"testRunner":"command","commandRunner":{"command":"npm test -- --test-timeout=3000 --test-force-exit"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
     # A mutant that hangs a test leaves orphans that keep Stryker from ever exiting; the node:test flags in the command above end the run instead; a project on another test runner sets its own
     # --before freezes Stryker's transitive dependencies at that date; move it forward only together with the Stryker version
-    npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --mutate "${mutate#,}" /tmp/stryker.config.json
+    # Stryker runs in its own process group; the step ends when it exits or when its final report is out, whichever comes first, and then no process of the group is left
+    POLL_SECONDS=1
+    GRACE_SECONDS=2
+    LOG=/tmp/stryker.log
+    STATUS=/tmp/stryker.status
+    FIFO=/tmp/stryker.fifo
+    rm -f "$LOG" "$STATUS" "$FIFO"
+    : > "$LOG"
+    mkfifo "$FIFO"
+    tee "$LOG" < "$FIFO" &
+    TEE=$!
+    setsid sh -c 'npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --mutate "$1" /tmp/stryker.config.json; echo $? > /tmp/stryker.status' sh "${mutate#,}" > "$FIFO" 2>&1 &
+    PGID=$!
+    while [ ! -s "$STATUS" ]; do
+      grep -q 'MutationTestExecutor Done in' "$LOG" && break
+      # without this, a wrapper that died before writing its status keeps the step polling until the build deadline
+      kill -0 "$PGID" 2>/dev/null || break
+      sleep "$POLL_SECONDS"
+    done
+    # the report line may be printed just before Stryker exits: look once more for its own status
+    [ -s "$STATUS" ] || sleep "$POLL_SECONDS"
+    if [ -s "$STATUS" ]; then
+      RESULT=$(cat "$STATUS")
+    else
+      kill -TERM -- "-$PGID" 2>/dev/null || true
+      sleep "$GRACE_SECONDS"
+      RESULT=1
+      grep -q 'is greater than or equal to break threshold' "$LOG" && RESULT=0
+    fi
+    kill -KILL -- "-$PGID" 2>/dev/null || true
+    wait "$PGID" 2>/dev/null || true
+    wait "$TEE" 2>/dev/null || true
+    exit "$RESULT"
   runCommand: if [ -f server.js ]; then exec node server.js; fi
   allowedHosts: [registry.npmjs.org]
   env:

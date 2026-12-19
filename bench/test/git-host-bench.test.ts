@@ -14,6 +14,7 @@ echo "$*" >> "$STUB_LOG"
 case "$*" in
   *"get statefulsets -o json"*) echo '{"items":[]}'; exit 0 ;;
   *"bundle create -"*) exit 1 ;;
+  *"seed.bundle"*) cat > "$STUB_DIR/seed.bundle"; [ -z "$STUB_FAIL_FETCH" ]; exit ;;
   *"scenarios.bundle"*) cat > "$STUB_DIR/delivered.bundle"; exit 0 ;;
   *"exec -i operator-0"*) cat > /dev/null; echo '{"seconds":1,"usage":{},"plannerUsage":{},"state":"done","report":"r"}'; exit 0 ;;
   *"logs orchestrator-0"*) echo '{"event":"delivered","feature":"f-234567","delivered":true,"rounds":1}'; exit 0 ;;
@@ -64,6 +65,7 @@ function baseEnv(dir: string): Record<string, string> {
     FACTORY: NS,
     STUB_LOG: join(dir, 'kubectl.log'),
     STUB_DIR: dir,
+    STUB_FAIL_FETCH: '',
   };
 }
 
@@ -127,6 +129,35 @@ describe('bench scripts with the git host', { skip: !available }, () => {
     assert.ok(!out.log.includes('--password'));
     assert.ok(!out.log.includes('DELETE'));
     assert.ok(!out.log.includes('/api/'));
+  });
+
+  test('orchestrator leaves main as the seed of a spec that has one, as a parentless commit', { timeout: 25000 }, async () => {
+    const results = join(root, `results-${counter++}.jsonl`);
+    const out = await runScript('orchestrator.sh', ['hard', results, '1'], {});
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(out.log.includes(`${POD} sh -c cat > /tmp/seed.bundle && git -C /data/git/factory/code.git fetch -q --force /tmp/seed.bundle main:main && rm /tmp/seed.bundle`), out.log);
+    const clone = join(out.dir, 'clone');
+    const cloned = await exec('git', ['clone', '-q', '-b', 'main', join(out.dir, 'seed.bundle'), clone], { PATH: process.env.PATH ?? '' });
+    assert.equal(cloned.code, 0, cloned.stderr);
+    const git = (...args: string[]) => spawnSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).stdout;
+    assert.equal(git('rev-list', '--count', 'main'), '1\n');
+    assert.equal(git('ls-tree', '-r', '--name-only', 'main'), 'package.json\nserver.js\n');
+    assert.equal(readFileSync(join(clone, 'server.js'), 'utf8'), readFileSync(join(BENCH, 'specs', 'hard', 'seed', 'server.js'), 'utf8'));
+    assert.match(out.log, /for-each-ref --format=delete %\(refname\)/);
+  });
+
+  test('orchestrator fails when the seed fetch fails', { timeout: 25000 }, async () => {
+    const results = join(root, `results-${counter++}.jsonl`);
+    const out = await runScript('orchestrator.sh', ['hard', results, '1'], { STUB_FAIL_FETCH: '1' });
+    assert.notEqual(out.code, 0);
+    assert.ok(!out.log.includes('exec -i operator-0'), out.log);
+  });
+
+  test('orchestrator without a seed does not fetch a bundle into the code repository', { timeout: 25000 }, async () => {
+    const results = join(root, `results-${counter++}.jsonl`);
+    const out = await runScript('orchestrator.sh', ['toolbox', results, '1'], {});
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(!out.log.includes('seed.bundle'));
   });
 
   test('project seeds the bare code repository through kubectl exec', { timeout: 25000 }, async () => {

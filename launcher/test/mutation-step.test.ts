@@ -30,6 +30,11 @@ function sandbox({ mutationStatus = 0, edits = {}, withBase = true, repoBuild }:
   }
   writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "$@" > ${root}/npx-args\nfor last; do :; done\ncp "$last" ${root}/config.json\nexit ${mutationStatus}\n`);
   chmodSync(join(bin, 'npx'), 0o755);
+  // macOS ships no setsid; the step needs one that really starts a new session
+  if (spawnSync('sh', ['-c', 'command -v setsid']).status !== 0) {
+    writeFileSync(join(bin, 'setsid'), `#!/bin/sh\nexec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' -- "$@"\n`);
+    chmodSync(join(bin, 'setsid'), 0o755);
+  }
   if (repoBuild !== undefined) writeFileSync(join(work, 'factory', 'build'), repoBuild);
   return { root, work, bin, args: () => (existsSync(join(root, 'npx-args')) ? readFileSync(join(root, 'npx-args'), 'utf8').trim() : undefined) };
 }
@@ -39,6 +44,70 @@ function build(buildCommand: string, run: { work: string; bin: string }, mutatio
 }
 
 const changedA = { 'a.js': 'export const a = 2;\n' };
+
+const LEFTOVER_SLEEP_SECONDS = 300;
+const STEP_BOUND_SECONDS = 15;
+const MS_PER_SECOND = 1000;
+const FAKE_EXIT_FAILURE = 3;
+const passLine = 'Final mutation score of 70.00 is greater than or equal to break threshold 60';
+const failLine = 'Final mutation score of 40.00 under breaking threshold 60';
+
+// Replaces the fake npx: it prints the final report, leaves a long `sleep` behind (its pid goes to `sleep-pid`), and either hangs or exits with `exitStatus`.
+function reportingFake(run: { root: string; bin: string }, scoreLine: string, exitStatus?: number) {
+  const ending = exitStatus === undefined ? 'wait' : `exit ${exitStatus}`;
+  const body = `#!/bin/sh\nsleep ${LEFTOVER_SLEEP_SECONDS} &\necho $! > ${run.root}/sleep-pid\necho "MutationTestExecutor Done in 16 seconds"\necho "${scoreLine}"\n${ending}\n`;
+  writeFileSync(join(run.bin, 'npx'), body);
+}
+
+function running(pid: number) {
+  if (!existsSync('/proc')) {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return false;
+  }
+}
+
+function timedStep(scoreLine: string, exitStatus?: number) {
+  const run = sandbox({ edits: changedA });
+  reportingFake(run, scoreLine, exitStatus);
+  const started = Date.now();
+  const result = spawnSync('sh', ['-c', buildScript({ buildCommand: 'true', mutationCommand: shipped })], {
+    cwd: run.work,
+    env: { ...process.env, PATH: `${run.bin}:${process.env.PATH}` },
+    timeout: STEP_BOUND_SECONDS * MS_PER_SECOND,
+  });
+  const seconds = (Date.now() - started) / MS_PER_SECOND;
+  const sleeper = Number(readFileSync(join(run.root, 'sleep-pid'), 'utf8'));
+  return { status: result.status, seconds, sleeper };
+}
+
+test('a hanging Stryker that reached its final report ends the step with 0 when the score passes', () => {
+  const step = timedStep(passLine);
+  assert.equal(step.status, 0);
+  assert.ok(step.seconds < STEP_BOUND_SECONDS);
+  assert.equal(running(step.sleeper), false);
+});
+
+test('a hanging Stryker that reached its final report ends the step with 1 when the score breaks the threshold', () => {
+  const step = timedStep(failLine);
+  assert.equal(step.status, 1);
+  assert.ok(step.seconds < STEP_BOUND_SECONDS);
+  assert.equal(running(step.sleeper), false);
+});
+
+test('a Stryker that exits by itself decides the step status, whatever its score line says', () => {
+  assert.equal(timedStep(failLine, 0).status, 0);
+  assert.equal(timedStep(passLine, FAKE_EXIT_FAILURE).status, FAKE_EXIT_FAILURE);
+});
 
 test('only the files that differ from the base are mutated, and a failing mutation run fails the build', () => {
   const changed = sandbox({ mutationStatus: 1, edits: { 'src/b.js': 'export const b = 2;\n', 'README.md': 'y' } });
