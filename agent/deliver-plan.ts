@@ -1,4 +1,4 @@
-import { briefFor, usesDesign } from './brief.ts';
+import { briefFor, SHARED_SKELETON_LINE, usesDesign } from './brief.ts';
 import { DESIGNER_TIMEOUT_MS } from './designer.ts';
 import { completeSections, dependenciesOf, parseOutline, parsePlan, planDesign, planSection } from './plan.ts';
 import { messageOf } from './service.ts';
@@ -40,6 +40,10 @@ export type PlanDeps = {
   // `planFeatures`: every feature of the plan, including those whose brief never arrived.
   waveSettled?: (wave: number, features: string[], integrated: string[], last: boolean, planFeatures: string[]) => Promise<string>;
 };
+// Attempts `requestBrief` makes per feature (0 and 1); the re-ask for a missing skeleton uses the next one.
+const BRIEF_ATTEMPTS = 2;
+const NO_SKELETON_NOTE = 'This plan has no shared skeleton: set sharedSkeleton to false.';
+const usesSkeleton = (brief: string): boolean => brief.split('\n').some((line) => line.trim().replace(/^- /, '').trim() === SHARED_SKELETON_LINE);
 type Verdict = 'ok' | 'bad' | 'absent';
 type Slot = { promise: Promise<Verdict>; settle: (verdict: Verdict) => void };
 
@@ -276,7 +280,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
   // Asks for one feature's brief, twice at most; a brief that never comes is reported as that feature's outcome.
   const requestBrief = async (feature: string, outline: string) => {
     let failure: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < BRIEF_ATTEMPTS; attempt++) {
       try {
         const reply = await (io.brief as NonNullable<PlanDeps['brief']>)(feature, outline, attempt);
         const brief = reply.replace(/^\s*## .*\n/, '').trim();
@@ -294,6 +298,23 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     const message = messageOf(failure);
     results.set(feature, { text: `Not delivered: the planner could not write the brief: ${message}`, isError: true, delivered: false, integrated: false });
     slot(feature).settle('bad');
+  };
+  // The skeleton section follows the features, so only now is it known that none came: each brief relying on one is asked for once more.
+  const rebriefWithoutSkeleton = async () => {
+    const ask = io.brief;
+    if (!ask || skeleton.length) return;
+    const plan = assemble();
+    const outline = `${planSection(plan, 'outline') ?? ''}\n${NO_SKELETON_NOTE}`;
+    const reliant = [...parsePlan(plan)].filter(([feature, brief]) => !started.has(feature) && usesSkeleton(brief));
+    await Promise.all(reliant.map(async ([feature]) => {
+      try {
+        const reply = await ask(feature, outline, BRIEF_ATTEMPTS);
+        const brief = reply.replace(/^\s*## .*\n/, '').trim();
+        if (brief) published.set(feature, brief);
+      } catch {
+        // The brief stays as it was and the feature fails as without a re-ask.
+      }
+    }));
   };
   const startBriefs = (outline: string) => {
     const features = parseOutline(outline);
@@ -359,6 +380,7 @@ export async function deliverPlan(io: PlanDeps): Promise<string> {
     unsubscribe?.();
     unsubscribeSkeleton?.();
     await gate;
+    await rebriefWithoutSkeleton();
     ended = true;
     listFinal = true;
     launch();

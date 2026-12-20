@@ -167,6 +167,77 @@ test('when the skeleton cannot be installed no feature starts and the error is r
   assert.match(text, /integrator down/);
 });
 
+const NO_FILES = 'the plan published no skeleton files; nothing was delivered';
+const reliant = '## Outline\n- alpha\n\n## alpha\nObjective A.\nShared skeleton: yes\n\n' + tail;
+
+function rebrief(answer: (attempt: number) => Promise<string>, withBrief = true) {
+  const asks: { feature: string; outline: string; attempt: number }[] = [];
+  const delivered: string[] = [];
+  const run = () => deliverPlan({
+    designRequested: () => false,
+    reply: Promise.resolve(reliant),
+    ...(withBrief && { brief: async (feature: string, outline: string, attempt: number) => {
+      asks.push({ feature, outline, attempt });
+      return answer(attempt);
+    } }),
+    deliver: async (feature, brief) => {
+      delivered.push(brief);
+      return ok(feature);
+    },
+    store: async () => {},
+  });
+  return { asks, delivered, run };
+}
+
+test('without a skeleton a brief relying on one is asked again once, and a corrected brief is delivered', async () => {
+  const { asks, delivered, run } = rebrief(async () => '## alpha\nFixed A.');
+  const text = await run();
+  assert.equal(asks.length, 1);
+  assert.equal(asks[0].feature, 'alpha');
+  assert.ok(asks[0].outline.endsWith('\nThis plan has no shared skeleton: set sharedSkeleton to false.'));
+  assert.ok(asks[0].attempt > 1);
+  assert.deepEqual(delivered, ['Fixed A.']);
+  assert.match(text, /^alpha: Delivered alpha/m);
+});
+
+test('a re-asked brief that still relies on the skeleton fails the feature', async () => {
+  const { asks, delivered, run } = rebrief(async () => 'Again.\nShared skeleton: yes');
+  const text = await run();
+  assert.equal(asks.length, 1);
+  assert.deepEqual(delivered, []);
+  assert.ok(text.includes(NO_FILES));
+});
+
+test('a re-ask that rejects fails the feature', async () => {
+  const { asks, delivered, run } = rebrief(() => Promise.reject(new Error('down')));
+  const text = await run();
+  assert.equal(asks.length, 1);
+  assert.deepEqual(delivered, []);
+  assert.ok(text.includes(NO_FILES));
+});
+
+test('without io.brief a brief relying on the skeleton fails as before', async () => {
+  const { delivered, run } = rebrief(async () => 'x', false);
+  const text = await run();
+  assert.deepEqual(delivered, []);
+  assert.ok(text.includes(NO_FILES));
+});
+
+test('a brief without the skeleton line is not asked again', async () => {
+  const asks: number[] = [];
+  await deliverPlan({
+    designRequested: () => false,
+    reply: Promise.resolve(alpha + tail),
+    brief: async () => {
+      asks.push(1);
+      return 'x';
+    },
+    deliver: async (feature) => ok(feature),
+    store: async () => {},
+  });
+  assert.deepEqual(asks, []);
+});
+
 test('the stored plan is the union: published sections win, unpublished reply sections are added', async () => {
   const stored: string[] = [];
   let accept: (heading: string, text: string) => void = () => {};
