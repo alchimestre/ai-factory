@@ -1,7 +1,7 @@
 name: node
 sandbox:
   buildImage: node:26-alpine
-  buildCommand: npm install --no-audit --no-fund && npm test --if-present
+  buildCommand: export NODE_TEST_TIMEOUT_MS="${NODE_TEST_TIMEOUT_MS:-60000}" && npm install --no-audit --no-fund && npm test --if-present -- --test-timeout="$NODE_TEST_TIMEOUT_MS" --test-force-exit
   # Runs after the build of a feature, with the files it changed listed in $CHANGED_FILES; a non-zero exit fails the build. A factory turns it off with `mutationCommand: ""`.
   mutationCommand: |
     set -e
