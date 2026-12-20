@@ -1,4 +1,4 @@
-import { test, afterEach } from 'node:test';
+import { test, afterEach, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 Object.assign(process.env, {
@@ -27,7 +27,7 @@ const HTTP_CONFLICT = 409;
 const ONE_HOUR_MS = 3_600_000;
 const paths = kubePaths(NAMESPACE);
 
-type Labelled = { metadata: { name: string; labels?: Record<string, string> }; status?: object };
+type Labelled = { metadata: { name: string; labels?: Record<string, string>; deletionTimestamp?: string }; status?: object };
 type Call = { method: string; path: string; body?: Labelled };
 
 // A Kubernetes holding objects per collection path; it records every call and refuses a second create of a name.
@@ -69,7 +69,11 @@ function fakeCluster() {
   return { calls, created, store };
 }
 
-afterEach(() => testing.resetKube());
+beforeEach(() => testing.resetDestroyLogged());
+afterEach(() => {
+  testing.resetKube();
+  mock.restoreAll();
+});
 
 const claimFor = (id: string) => workClaim(id, SHA, OBSERVER, Date.now() + ONE_HOUR_MS) as unknown as Labelled;
 const complete = { conditions: [{ type: 'Complete', status: 'True' }] };
@@ -126,4 +130,52 @@ test('destroy deletes the sandbox\'s second apps before the sandbox\'s own objec
   assert.notEqual(appDelete, -1);
   const own = [`${paths.job}/${id}-build`, `${paths.pod}/${id}-run`, `${paths.claim}/${id}`].map((path) => deleted.indexOf(path));
   assert.ok(own.every((position) => position > appDelete), `own deletes ${own} must follow app delete ${appDelete}`);
+});
+
+function destroyLogs(logged: { arguments: unknown[] }[], id: string): number {
+  return logged.filter((call) => String(call.arguments[0]).includes('"event":"sandbox step"') && String(call.arguments[0]).includes(`"id":"${id}"`) && String(call.arguments[0]).includes('"action":"destroy"')).length;
+}
+
+test('passes over a claim that is still deleting log destroy once and send no DELETE for it', async () => {
+  const { calls, store } = fakeCluster();
+  const logged = mock.method(console, 'log', () => undefined);
+  const id = 'sb-once';
+  store.set(paths.claim, [{ metadata: { name: id, labels: { [SANDBOX_LABEL]: id }, deletionTimestamp: '2024-01-01T00:00:00Z' } }]);
+
+  await testing.reconcile();
+  await testing.reconcile();
+  await testing.reconcile();
+
+  assert.equal(destroyLogs(logged.mock.calls, id), 1);
+  assert.equal(calls.filter((call) => call.method === 'DELETE').length, 0);
+});
+
+test('a new sandbox with the same id logs destroy again once the claim was seen gone', async () => {
+  const { store } = fakeCluster();
+  const logged = mock.method(console, 'log', () => undefined);
+  const id = 'sb-again';
+  const deleting = () => ({ metadata: { name: id, labels: { [SANDBOX_LABEL]: id }, deletionTimestamp: '2024-01-01T00:00:00Z' } });
+  store.set(paths.claim, [deleting()]);
+  await testing.reconcile();
+  store.set(paths.claim, []);
+  await testing.reconcile();
+  store.set(paths.claim, [deleting()]);
+  await testing.reconcile();
+
+  assert.equal(destroyLogs(logged.mock.calls, id), 2);
+});
+
+test('destroy deletes objects without a deletionTimestamp and skips those with one', async () => {
+  const { calls, store } = fakeCluster();
+  const id = 'sb-mixed';
+  const labels = { [SANDBOX_LABEL]: id };
+  store.set(paths.job, [
+    { metadata: { name: 'going', labels, deletionTimestamp: '2024-01-01T00:00:00Z' } },
+    { metadata: { name: 'staying', labels } },
+  ]);
+
+  await testing.destroy(id);
+
+  const deleted = calls.filter((call) => call.method === 'DELETE').map((call) => call.path.split('?')[0]);
+  assert.deepEqual(deleted, [`${paths.job}/staying`]);
 });

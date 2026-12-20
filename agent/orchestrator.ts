@@ -500,7 +500,7 @@ export class Factory {
   // `use` sees a ready sandbox; a built one goes to `options.built`, which a caller without it treats as an unexpected end.
   private async withSandbox<T>(sha: string, tag: string | undefined, feature: string, use: (sandbox: Sandbox) => Promise<T>, options: { extra?: object; base?: string; deadline?: number; render?: boolean; built?: (sandbox: Sandbox) => T | Promise<T> } = {}): Promise<T | { feedback: string }> {
     const sandbox = await this.runSandbox(sha, tag, options.base, options.deadline, options.render);
-    this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases, ...options.extra });
+    this.report('sandbox', { feature, sha, status: sandbox.status, phases: sandbox.phases, ...options.extra, ...(sandbox.status === 'failed' ? { failureLog: sandbox.failureLog } : {}) });
     try {
       if (sandbox.status === 'failed') return { feedback: buildFeedback(sandbox) };
       if (sandbox.status === 'built' && options.built) return await options.built(sandbox);

@@ -57,11 +57,14 @@ const KINDS: Record<Kind, string> = kubePaths(config.namespace);
 
 const log = logger('launcher');
 let reconciling = false;
+// Sandboxes whose destroy step is already logged; forgotten once their claim is gone.
+const destroyLogged = new Set<string>();
 type Kube = <T = unknown>(method: string, path: string, body?: object) => Promise<T>;
 type KubeText = (path: string) => Promise<string>;
 // Every Kubernetes call goes through viewer/kube.ts; tests replace the calls and reset them afterwards.
 export const testing = {
   handleControl, handleArchive, archiveTokens, reconcile, start, destroy, kube, kubeText,
+  resetDestroyLogged: () => destroyLogged.clear(),
   setKube: (fake: Kube, fakeText: KubeText) => useKubeFakes({ request: fake, text: fakeText }),
   resetKube: () => useKubeFakes(),
 };
@@ -270,6 +273,8 @@ async function reconcileOnce(): Promise<void> {
 async function reconcile(): Promise<void> {
   const selector = `?labelSelector=${encodeURIComponent(SANDBOX_LABEL)}`;
   const [claims, jobs, pods] = await Promise.all((['claim', 'job', 'pod'] as const).map((kind) => kube<KubeList>('GET', KINDS[kind] + selector)));
+  const claimNames = new Set(claims.items.map((claim) => claim.metadata.name));
+  for (const id of destroyLogged) if (!claimNames.has(id)) destroyLogged.delete(id);
   const jobsByName = byName(jobs.items);
   const podsByName = byName(pods.items);
   for (const claim of claims.items) {
@@ -282,7 +287,8 @@ async function reconcile(): Promise<void> {
 
 async function advance(sandbox: Sandbox, action: Action): Promise<void> {
   const { id } = sandbox;
-  if (action) log('sandbox step', { id, action });
+  if (action && !(action === 'destroy' && destroyLogged.has(id))) log('sandbox step', { id, action });
+  if (action === 'destroy') destroyLogged.add(id);
   if (action === 'destroy') return removeSandbox(id);
   if (action === 'fetch') return createOrKeep(KINDS.job, fetchJob(sandbox, config, (sha) => issueArchiveUrl({ id, sha })));
   if (action === 'build') return createOrKeep(KINDS.job, buildJob(id, config));
@@ -308,7 +314,7 @@ async function removeLabelled(label: string, kinds: Kind[]): Promise<void> {
   const selector = `?labelSelector=${encodeURIComponent(label)}`;
   for (const kind of kinds) {
     const { items } = await kube<KubeList>('GET', KINDS[kind] + selector);
-    const deletions = items.map((item) => kube('DELETE', `${KINDS[kind]}/${item.metadata.name}?propagationPolicy=Background`).catch(ignoreMissing));
+    const deletions = items.filter((item) => !item.metadata.deletionTimestamp).map((item) => kube('DELETE', `${KINDS[kind]}/${item.metadata.name}?propagationPolicy=Background`).catch(ignoreMissing));
     await Promise.all(deletions);
   }
 }
