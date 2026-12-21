@@ -148,10 +148,10 @@ test('the tap test files cover test directories and test-named files, and never 
 
 test('the heap cap and the test timeout reach the config from their named variables', () => {
   const { config } = stepWith(shipped.replace('MUTANT_HEAP_MIB=256', 'MUTANT_HEAP_MIB=512').replace('MUTANT_TEST_TIMEOUT_MS=1000', 'MUTANT_TEST_TIMEOUT_MS=2500'));
-  assert.deepEqual(config.tap.nodeArgs, ['--max-old-space-size=512', '--test-force-exit']);
+  assert.deepEqual(config.tap.nodeArgs, ['--max-old-space-size=512', '--test-force-exit', '--test-reporter=tap']);
   assert.equal(config.timeoutMS, 2500);
   const shippedConfig = stepWith(shipped).config;
-  assert.deepEqual(shippedConfig.tap.nodeArgs, ['--max-old-space-size=256', '--test-force-exit']);
+  assert.deepEqual(shippedConfig.tap.nodeArgs, ['--max-old-space-size=256', '--test-force-exit', '--test-reporter=tap']);
   assert.equal(shippedConfig.timeoutMS, 1000);
 });
 

@@ -16,12 +16,13 @@ sandbox:
     # The heap cap goes to the test processes alone (tap.nodeArgs), never around the build or Stryker; the timeout is Stryker's own per-test timeout
     MUTANT_HEAP_MIB=256
     MUTANT_TEST_TIMEOUT_MS=1000
-    printf '{"testRunner":"tap","plugins":["@stryker-mutator/tap-runner"],"tap":{"testFiles":["!**/node_modules/**","**/*.test.{js,mjs,cjs,ts}","**/*.spec.{js,mjs,cjs,ts}","**/test/**/*.{js,mjs,cjs,ts}","**/tests/**/*.{js,mjs,cjs,ts}","**/__tests__/**/*.{js,mjs,cjs,ts}"],"nodeArgs":["--max-old-space-size=%s","--test-force-exit"]},"timeoutMS":%s,"coverageAnalysis":"perTest","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' "$MUTANT_HEAP_MIB" "$MUTANT_TEST_TIMEOUT_MS" > /tmp/stryker.config.json
+    printf '{"testRunner":"tap","plugins":["@stryker-mutator/tap-runner"],"tap":{"testFiles":["!**/node_modules/**","**/*.test.{js,mjs,cjs,ts}","**/*.spec.{js,mjs,cjs,ts}","**/test/**/*.{js,mjs,cjs,ts}","**/tests/**/*.{js,mjs,cjs,ts}","**/__tests__/**/*.{js,mjs,cjs,ts}"],"nodeArgs":["--max-old-space-size=%s","--test-force-exit","--test-reporter=tap"]},"timeoutMS":%s,"coverageAnalysis":"perTest","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' "$MUTANT_HEAP_MIB" "$MUTANT_TEST_TIMEOUT_MS" > /tmp/stryker.config.json
     # Incremental state sits beside the npm cache, one file per list of mutated files: a later build re-tests only the mutants whose code or covering tests changed
     INCREMENTAL_DIR="$(dirname "${npm_config_cache:-/tmp/x}")/stryker-incremental"
     mkdir -p "$INCREMENTAL_DIR"
     INCREMENTAL_HASH=$(printf '%s' "${mutate#,}" | sha256sum | cut -d' ' -f1)
     INCREMENTAL_FILE="$INCREMENTAL_DIR/$INCREMENTAL_HASH.json"
+    # Node's default test reporter is spec even off a terminal; without --test-reporter=tap the tap runner reads every killed mutant as an error, which the score leaves out
     # A mutant that hangs a test is ended by timeoutMS; --test-force-exit ends a test file that leaves a server open, which otherwise stalls the initial run for minutes; a project on another test runner sets its own command
     # --before freezes Stryker's transitive dependencies at that date; move it forward only together with the Stryker version
     # Stryker runs in its own process group; the step ends when it exits or when its final report is out, whichever comes first, and then no process of the group is left
