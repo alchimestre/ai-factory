@@ -15,10 +15,24 @@ sandbox:
     [ -n "$mutate" ] || exit 0
     # The cap is exported only so that the shell of Stryker's command runner can expand it; NODE_OPTIONS is set in front of the test command alone, never around the build or Stryker
     export MUTANT_HEAP_MIB=256
-    printf '%s' '{"testRunner":"command","commandRunner":{"command":"NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$MUTANT_HEAP_MIB\" npm test -- --test-timeout=3000 --test-force-exit"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
+    export MUTANT_TEST_TIMEOUT_MS=1000
+    printf '%s' '{"testRunner":"command","commandRunner":{"command":"NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$MUTANT_HEAP_MIB\" npm test -- --test-timeout=$MUTANT_TEST_TIMEOUT_MS --test-force-exit"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
     # A mutant that hangs a test leaves orphans that keep Stryker from ever exiting; the node:test flags in the command above end the run instead; a project on another test runner sets its own
     # --before freezes Stryker's transitive dependencies at that date; move it forward only together with the Stryker version
     # Stryker runs in its own process group; the step ends when it exits or when its final report is out, whichever comes first, and then no process of the group is left
+    # Workers follow the CPU limit of the container (cgroup v2 cpu.max: "<quota> <period>" or "max <period>"), not the cores of the host
+    CGROUP_CPU_MAX="${CGROUP_CPU_MAX:-/sys/fs/cgroup/cpu.max}"
+    CPU_QUOTA=max
+    CPU_PERIOD=1
+    if [ -r "$CGROUP_CPU_MAX" ]; then read -r CPU_QUOTA CPU_PERIOD < "$CGROUP_CPU_MAX" || true; fi
+    case "$CPU_QUOTA$CPU_PERIOD" in
+      ''|*[!0-9]*|0*) STRYKER_CONCURRENCY=$(nproc) ;;
+      *)
+        STRYKER_CONCURRENCY=$(( (CPU_QUOTA + CPU_PERIOD - 1) / CPU_PERIOD ))
+        [ "$STRYKER_CONCURRENCY" -ge 1 ] || STRYKER_CONCURRENCY=1
+        ;;
+    esac
+    export STRYKER_CONCURRENCY
     POLL_SECONDS=1
     GRACE_SECONDS=2
     LOG=/tmp/stryker.log
@@ -29,7 +43,7 @@ sandbox:
     mkfifo "$FIFO"
     tee "$LOG" < "$FIFO" &
     TEE=$!
-    setsid sh -c 'npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --mutate "$1" /tmp/stryker.config.json; echo $? > /tmp/stryker.status' sh "${mutate#,}" > "$FIFO" 2>&1 &
+    setsid sh -c 'npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --concurrency "$STRYKER_CONCURRENCY" --mutate "$1" /tmp/stryker.config.json; echo $? > /tmp/stryker.status' sh "${mutate#,}" > "$FIFO" 2>&1 &
     PGID=$!
     while [ ! -s "$STATUS" ]; do
       # Stryker colours its log: an escape sequence sits between the category and "Done in"

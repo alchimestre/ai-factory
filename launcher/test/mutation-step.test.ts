@@ -120,7 +120,16 @@ test('only the files that differ from the base are mutated, and a failing mutati
 test('the test command Stryker runs ends a hung test instead of leaving it behind', () => {
   build('true', sandbox({ edits: changedA }));
   const { commandRunner } = JSON.parse(readFileSync('/tmp/stryker.config.json', 'utf8'));
-  assert.match(commandRunner.command, /--test-timeout=\d+ --test-force-exit/);
+  const seen = spawnSync('sh', ['-c', `echo "${commandRunner.command.replace(/^.* npm test/, 'npm test')}"`], { env: { ...process.env, MUTANT_TEST_TIMEOUT_MS: '1000' }, encoding: 'utf8' }).stdout;
+  assert.match(commandRunner.command, /--test-timeout=\$MUTANT_TEST_TIMEOUT_MS --test-force-exit/);
+  assert.match(seen, /--test-timeout=1000 /);
+  assert.doesNotMatch(seen, /--test-timeout=3000/);
+});
+
+test('the test timeout comes from one named variable holding 1000', () => {
+  assert.equal(shipped.match(/MUTANT_TEST_TIMEOUT_MS=1000/g)?.length, 1);
+  assert.equal(shipped.match(/1000/g)?.length, 1);
+  assert.doesNotMatch(shipped, /3000/);
 });
 
 // What the test command of the generated config sees as NODE_OPTIONS, given the environment the step started with.
@@ -140,7 +149,7 @@ test('the test command carries the heap cap from one named variable, after any N
   assert.match(shipped, /^\s*(export )?MUTANT_HEAP_MIB=256$/m);
   assert.equal(shipped.match(/max-old-space-size/g)?.length, 1);
   const { command } = testCommandNodeOptions();
-  assert.match(command, /NODE_OPTIONS="\$\{NODE_OPTIONS:\+\$NODE_OPTIONS \}--max-old-space-size=\$MUTANT_HEAP_MIB" npm test -- --test-timeout=\d+ --test-force-exit$/);
+  assert.match(command, /NODE_OPTIONS="\$\{NODE_OPTIONS:\+\$NODE_OPTIONS \}--max-old-space-size=\$MUTANT_HEAP_MIB" npm test -- --test-timeout=\$MUTANT_TEST_TIMEOUT_MS --test-force-exit$/);
   assert.equal(testCommandNodeOptions('--enable-source-maps').seen, '--enable-source-maps --max-old-space-size=256');
   assert.equal(testCommandNodeOptions().seen, '--max-old-space-size=256');
 });
@@ -148,6 +157,30 @@ test('the test command carries the heap cap from one named variable, after any N
 test('Stryker itself runs without the heap cap', () => {
   assert.equal(testCommandNodeOptions('--enable-source-maps').stryker, '--enable-source-maps');
   assert.equal(testCommandNodeOptions().stryker, '');
+});
+
+// The --concurrency Stryker received when the cgroup file holds `content` (undefined: the file does not exist).
+function concurrencyFor(content?: string) {
+  const run = sandbox({ edits: changedA });
+  const cpuMax = join(run.root, 'cpu.max');
+  if (content !== undefined) writeFileSync(cpuMax, content);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${run.bin}:${process.env.PATH}`, CGROUP_CPU_MAX: cpuMax };
+  const result = spawnSync('sh', ['-c', buildScript({ buildCommand: 'true', mutationCommand: shipped })], { cwd: run.work, env });
+  assert.equal(result.status, 0);
+  return run.args()?.match(/--concurrency (\S+) /)?.[1];
+}
+
+const hostCpus = spawnSync('nproc', { encoding: 'utf8' }).stdout.trim();
+
+test('Stryker gets as many workers as the CPU quota allows, rounded up', () => {
+  assert.equal(concurrencyFor('200000 100000\n'), '2');
+  assert.equal(concurrencyFor('150000 100000\n'), '2');
+  assert.equal(concurrencyFor('1000 100000\n'), '1');
+});
+
+test('Stryker gets one worker per host CPU when the quota is max or the cgroup file is missing', () => {
+  assert.equal(concurrencyFor('max 100000\n'), hostCpus);
+  assert.equal(concurrencyFor(), hostCpus);
 });
 
 test('a new file counts as changed', () => {
