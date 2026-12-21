@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { BASE_DIR, buildScript } from '../sandbox.ts';
@@ -113,17 +113,68 @@ test('only the files that differ from the base are mutated, and a failing mutati
   const changed = sandbox({ mutationStatus: 1, edits: { 'src/b.js': 'export const b = 2;\n', 'README.md': 'y' } });
   assert.equal(build('true', changed).status, 1);
   assert.match(changed.args() ?? '', /--mutate src\/b\.js /);
-  assert.match(changed.args() ?? '', /--before=\d{4}-\d{2}-\d{2} @stryker-mutator\/core@\d+\.\d+\.\d+ run/);
+  assert.match(changed.args() ?? '', /--before=\d{4}-\d{2}-\d{2} -p @stryker-mutator\/core@\d+\.\d+\.\d+ -p @stryker-mutator\/tap-runner@\d+\.\d+\.\d+ stryker run /);
   assert.equal(build('true', sandbox({ edits: changedA })).status, 0);
 });
 
-test('the test command Stryker runs ends a hung test instead of leaving it behind', () => {
-  build('true', sandbox({ edits: changedA }));
-  const { commandRunner } = JSON.parse(readFileSync('/tmp/stryker.config.json', 'utf8'));
-  const seen = spawnSync('sh', ['-c', `echo "${commandRunner.command.replace(/^.* npm test/, 'npm test')}"`], { env: { ...process.env, MUTANT_TEST_TIMEOUT_MS: '1000' }, encoding: 'utf8' }).stdout;
-  assert.match(commandRunner.command, /--test-timeout=\$MUTANT_TEST_TIMEOUT_MS --test-force-exit/);
-  assert.match(seen, /--test-timeout=1000 /);
-  assert.doesNotMatch(seen, /--test-timeout=3000/);
+// The config Stryker received, and the arguments of the fake npx, for a step run with `command` and the environment changes `envChange` applied.
+function stepWith(command: string, envChange: (env: NodeJS.ProcessEnv) => void = () => {}) {
+  const run = sandbox({ edits: changedA });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${run.bin}:${process.env.PATH}` };
+  envChange(env);
+  const result = spawnSync('sh', ['-c', buildScript({ buildCommand: 'true', mutationCommand: command })], { cwd: run.work, env });
+  assert.equal(result.status, 0);
+  return { run, args: run.args() ?? '', config: JSON.parse(readFileSync(join(run.root, 'config.json'), 'utf8')) };
+}
+
+test('Stryker runs the tap runner from the pinned packages with per-test coverage and no command runner', () => {
+  const { args, config } = stepWith(shipped);
+  assert.match(args, /-p @stryker-mutator\/core@10\.1\.1 /);
+  assert.match(args, /-p @stryker-mutator\/tap-runner@10\.1\.1 /);
+  assert.match(args, /--before=2026-12-15 /);
+  assert.equal(config.testRunner, 'tap');
+  assert.deepEqual(config.plugins, ['@stryker-mutator/tap-runner']);
+  assert.equal(config.coverageAnalysis, 'perTest');
+  assert.equal(config.commandRunner, undefined);
+  assert.doesNotMatch(JSON.stringify(config), /--test-timeout/);
+});
+
+test('the tap test files cover test directories and test-named files, and never node_modules', () => {
+  const globs: string[] = stepWith(shipped).config.tap.testFiles;
+  const included = (path: string) => globs.some((glob) => !glob.startsWith('!') && matchesGlob(path, glob)) && !globs.some((glob) => glob.startsWith('!') && matchesGlob(path, glob.slice(1)));
+  for (const path of ['a.test.ts', 'b.spec.mjs', 'test/x.js', 'tests/y.cjs', '__tests__/z.ts', 'src/deep/c.test.js']) assert.equal(included(path), true, path);
+  for (const path of ['node_modules/p/test/q.js', 'src/a.js', 'README.md']) assert.equal(included(path), false, path);
+});
+
+test('the heap cap and the test timeout reach the config from their named variables', () => {
+  const { config } = stepWith(shipped.replace('MUTANT_HEAP_MIB=256', 'MUTANT_HEAP_MIB=512').replace('MUTANT_TEST_TIMEOUT_MS=1000', 'MUTANT_TEST_TIMEOUT_MS=2500'));
+  assert.deepEqual(config.tap.nodeArgs, ['--max-old-space-size=512', '--test-force-exit']);
+  assert.equal(config.timeoutMS, 2500);
+  const shippedConfig = stepWith(shipped).config;
+  assert.deepEqual(shippedConfig.tap.nodeArgs, ['--max-old-space-size=256', '--test-force-exit']);
+  assert.equal(shippedConfig.timeoutMS, 1000);
+});
+
+const incrementalFile = (args: string) => args.match(/--incrementalFile (\S+)/)?.[1] ?? '';
+
+test('the incremental file is named after the list of mutated files and sits beside the npm cache', () => {
+  const cache = mkdtempSync(join(tmpdir(), 'npm-cache-'));
+  const withCache = (env: NodeJS.ProcessEnv) => { env.npm_config_cache = join(cache, 'npm'); };
+  const first = incrementalFile(stepWith(shipped, withCache).args);
+  assert.match(first, /\/stryker-incremental\/[0-9a-f]{64}\.json$/);
+  assert.equal(first, incrementalFile(stepWith(shipped, withCache).args));
+  assert.equal(first.startsWith(`${cache}/stryker-incremental/`), true);
+  assert.equal(existsSync(join(cache, 'stryker-incremental')), true);
+  const other = sandbox({ edits: { ...changedA, 'src/b.js': 'export const b = 2;\n' } });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${other.bin}:${process.env.PATH}`, npm_config_cache: join(cache, 'npm') };
+  spawnSync('sh', ['-c', buildScript({ buildCommand: 'true', mutationCommand: shipped })], { cwd: other.work, env });
+  assert.notEqual(incrementalFile(other.args() ?? ''), first);
+});
+
+test('without an npm cache the incremental directory is created under /tmp', () => {
+  const file = incrementalFile(stepWith(shipped, (env) => { delete env.npm_config_cache; }).args);
+  assert.match(file, /^\/tmp\/stryker-incremental\/[0-9a-f]{64}\.json$/);
+  assert.equal(existsSync('/tmp/stryker-incremental'), true);
 });
 
 test('the test timeout comes from one named variable holding 1000', () => {
@@ -132,31 +183,23 @@ test('the test timeout comes from one named variable holding 1000', () => {
   assert.doesNotMatch(shipped, /3000/);
 });
 
-// What the test command of the generated config sees as NODE_OPTIONS, given the environment the step started with.
-function testCommandNodeOptions(nodeOptions?: string) {
-  const run = sandbox({ edits: changedA });
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${run.bin}:${process.env.PATH}` };
-  delete env.NODE_OPTIONS;
-  if (nodeOptions !== undefined) env.NODE_OPTIONS = nodeOptions;
-  spawnSync('sh', ['-c', buildScript({ buildCommand: 'true', mutationCommand: shipped })], { cwd: run.work, env });
-  const { commandRunner } = JSON.parse(readFileSync('/tmp/stryker.config.json', 'utf8'));
-  const probe = (commandRunner.command as string).replace(/ npm test.*/, ' printenv NODE_OPTIONS');
-  const seen = spawnSync('sh', ['-c', probe], { env: { ...env, MUTANT_HEAP_MIB: '256' }, encoding: 'utf8' }).stdout.trim();
-  return { seen, stryker: readFileSync(join(run.root, 'npx-node-options'), 'utf8').trim(), command: commandRunner.command as string };
+// What Stryker itself sees as NODE_OPTIONS, given the environment the step started with.
+function strykerNodeOptions(nodeOptions?: string) {
+  const { run } = stepWith(shipped, (env) => {
+    delete env.NODE_OPTIONS;
+    if (nodeOptions !== undefined) env.NODE_OPTIONS = nodeOptions;
+  });
+  return readFileSync(join(run.root, 'npx-node-options'), 'utf8').trim();
 }
 
-test('the test command carries the heap cap from one named variable, after any NODE_OPTIONS already set', () => {
+test('the heap cap comes from one named variable', () => {
   assert.match(shipped, /^\s*(export )?MUTANT_HEAP_MIB=256$/m);
   assert.equal(shipped.match(/max-old-space-size/g)?.length, 1);
-  const { command } = testCommandNodeOptions();
-  assert.match(command, /NODE_OPTIONS="\$\{NODE_OPTIONS:\+\$NODE_OPTIONS \}--max-old-space-size=\$MUTANT_HEAP_MIB" npm test -- --test-timeout=\$MUTANT_TEST_TIMEOUT_MS --test-force-exit$/);
-  assert.equal(testCommandNodeOptions('--enable-source-maps').seen, '--enable-source-maps --max-old-space-size=256');
-  assert.equal(testCommandNodeOptions().seen, '--max-old-space-size=256');
 });
 
 test('Stryker itself runs without the heap cap', () => {
-  assert.equal(testCommandNodeOptions('--enable-source-maps').stryker, '--enable-source-maps');
-  assert.equal(testCommandNodeOptions().stryker, '');
+  assert.equal(strykerNodeOptions('--enable-source-maps'), '--enable-source-maps');
+  assert.equal(strykerNodeOptions(), '');
 });
 
 // The --concurrency Stryker received when the cgroup file holds `content` (undefined: the file does not exist).

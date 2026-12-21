@@ -13,11 +13,16 @@ sandbox:
       esac
     done < "$CHANGED_FILES"
     [ -n "$mutate" ] || exit 0
-    # The cap is exported only so that the shell of Stryker's command runner can expand it; NODE_OPTIONS is set in front of the test command alone, never around the build or Stryker
-    export MUTANT_HEAP_MIB=256
-    export MUTANT_TEST_TIMEOUT_MS=1000
-    printf '%s' '{"testRunner":"command","commandRunner":{"command":"NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$MUTANT_HEAP_MIB\" npm test -- --test-timeout=$MUTANT_TEST_TIMEOUT_MS --test-force-exit"},"coverageAnalysis":"off","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' > /tmp/stryker.config.json
-    # A mutant that hangs a test leaves orphans that keep Stryker from ever exiting; the node:test flags in the command above end the run instead; a project on another test runner sets its own
+    # The heap cap goes to the test processes alone (tap.nodeArgs), never around the build or Stryker; the timeout is Stryker's own per-test timeout
+    MUTANT_HEAP_MIB=256
+    MUTANT_TEST_TIMEOUT_MS=1000
+    printf '{"testRunner":"tap","plugins":["@stryker-mutator/tap-runner"],"tap":{"testFiles":["!**/node_modules/**","**/*.test.{js,mjs,cjs,ts}","**/*.spec.{js,mjs,cjs,ts}","**/test/**/*.{js,mjs,cjs,ts}","**/tests/**/*.{js,mjs,cjs,ts}","**/__tests__/**/*.{js,mjs,cjs,ts}"],"nodeArgs":["--max-old-space-size=%s","--test-force-exit"]},"timeoutMS":%s,"coverageAnalysis":"perTest","reporters":["clear-text"],"clearTextReporter":{"allowColor":false,"logTests":false},"thresholds":{"high":80,"low":60,"break":60},"cleanTempDir":"always"}' "$MUTANT_HEAP_MIB" "$MUTANT_TEST_TIMEOUT_MS" > /tmp/stryker.config.json
+    # Incremental state sits beside the npm cache, one file per list of mutated files: a later build re-tests only the mutants whose code or covering tests changed
+    INCREMENTAL_DIR="$(dirname "${npm_config_cache:-/tmp/x}")/stryker-incremental"
+    mkdir -p "$INCREMENTAL_DIR"
+    INCREMENTAL_HASH=$(printf '%s' "${mutate#,}" | sha256sum | cut -d' ' -f1)
+    INCREMENTAL_FILE="$INCREMENTAL_DIR/$INCREMENTAL_HASH.json"
+    # A mutant that hangs a test is ended by timeoutMS; --test-force-exit ends a test file that leaves a server open, which otherwise stalls the initial run for minutes; a project on another test runner sets its own command
     # --before freezes Stryker's transitive dependencies at that date; move it forward only together with the Stryker version
     # Stryker runs in its own process group; the step ends when it exits or when its final report is out, whichever comes first, and then no process of the group is left
     # Workers follow the CPU limit of the container (cgroup v2 cpu.max: "<quota> <period>" or "max <period>"), not the cores of the host
@@ -43,7 +48,7 @@ sandbox:
     mkfifo "$FIFO"
     tee "$LOG" < "$FIFO" &
     TEE=$!
-    setsid sh -c 'npx --yes --before=2026-12-15 @stryker-mutator/core@10.1.1 run --concurrency "$STRYKER_CONCURRENCY" --mutate "$1" /tmp/stryker.config.json; echo $? > /tmp/stryker.status' sh "${mutate#,}" > "$FIFO" 2>&1 &
+    setsid sh -c 'npx --yes --before=2026-12-15 -p @stryker-mutator/core@10.1.1 -p @stryker-mutator/tap-runner@10.1.1 stryker run --incremental --incrementalFile "$2" --concurrency "$STRYKER_CONCURRENCY" --mutate "$1" /tmp/stryker.config.json; echo $? > /tmp/stryker.status' sh "${mutate#,}" "$INCREMENTAL_FILE" > "$FIFO" 2>&1 &
     PGID=$!
     while [ ! -s "$STATUS" ]; do
       # Stryker colours its log: an escape sequence sits between the category and "Done in"
