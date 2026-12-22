@@ -1,0 +1,12 @@
+tracker_project: AIF
+test_command: npm test
+typecheck_command: npm run check
+# Built locally: docker build -t ai-factory-ci:local - < .factory/Dockerfile
+sandbox_image: ai-factory-ci:local
+test_globs: ["**/test/**/*.test.ts"]
+install_command: npm ci
+manifest_paths: [package.json]
+lockfile_paths: [package-lock.json]
+protected_paths: [.github, .githooks]
+align_gate: true
+paused: false
