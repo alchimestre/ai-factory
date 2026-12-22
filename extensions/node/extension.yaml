@@ -63,12 +63,13 @@ sandbox:
     if [ -s "$STATUS" ]; then
       RESULT=$(cat "$STATUS")
     else
-      kill -TERM -- "-$PGID" 2>/dev/null || true
+      # no `--` before the group: dash refuses it, and the group would outlive the step
+      kill -TERM "-$PGID" 2>/dev/null || true
       sleep "$GRACE_SECONDS"
       RESULT=1
       grep -q 'is greater than or equal to break threshold' "$LOG" && RESULT=0
     fi
-    kill -KILL -- "-$PGID" 2>/dev/null || true
+    kill -KILL "-$PGID" 2>/dev/null || true
     wait "$PGID" 2>/dev/null || true
     wait "$TEE" 2>/dev/null || true
     exit "$RESULT"
