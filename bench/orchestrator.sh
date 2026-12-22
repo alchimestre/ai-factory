@@ -4,6 +4,8 @@
 # Each run gets fresh feature names, so no branch or scenario set is reused, and a new `code` repository, as a new factory has.
 # To compare models, deploy one factory per model set.
 set -euo pipefail
+readonly GREP_ERROR_MIN=2 # grep exits 1 when nothing matches, 2 and above on a real error
+failed=0
 ns=${FACTORY:?set FACTORY to the factory namespace}
 spec_dir="$(dirname "$0")/specs/$1"
 results=$2 reps=$3
@@ -62,14 +64,39 @@ for rep in $(seq "$reps"); do
     rm -rf "$suffixed"
   done
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  run_result=$(sed "s/{{RUN}}/$run/g" "$spec_dir/spec.md" | kubectl -n "$ns" exec -i operator-0 -- node bench/orchestrator.ts)
-  events=$(kubectl -n "$ns" logs orchestrator-0 --since-time="$since" | grep -F -- "-$run" | jq -sc '[.[] | select(.event == "delivered" or .event == "delivery failed")]')
+  # From here on the specification is sent: every rep leaves one record, with an error when a step failed.
+  error=""
+  if run_result=$(sed "s/{{RUN}}/$run/g" "$spec_dir/spec.md" | kubectl -n "$ns" exec -i operator-0 -- node bench/orchestrator.ts) \
+    && jq -e 'type == "object"' <<< "$run_result" > /dev/null 2>&1; then
+    :
+  else
+    run_result=null
+    error="operator call failed"
+  fi
+  events='[]'
+  log_error=""
+  if logs=$(kubectl -n "$ns" logs orchestrator-0 --since-time="$since"); then
+    grep_rc=0
+    lines=$(grep -F -- "-$run" <<< "$logs") || grep_rc=$?
+    if [ "$grep_rc" -ge "$GREP_ERROR_MIN" ]; then
+      log_error="log could not be read"
+    elif ! events=$(jq -sc '[.[] | select(.event == "delivered" or .event == "delivery failed")]' <<< "$lines"); then
+      events='[]'
+      log_error="log could not be read"
+    fi
+  else
+    log_error="log could not be read"
+  fi
+  [ -n "$error" ] || error=$log_error
   feature_count=$(find -L "$spec_dir/scenarios" -mindepth 1 -maxdepth 1 -type d ! -name e2e | wc -l | tr -d ' ')
   jq -nc --arg label "$label" --arg coder "$coder_model" --arg planner "$planner_model" --argjson rep "$rep" --arg run "$run" --argjson features "$feature_count" \
-    --argjson result "$run_result" --argjson events "$events" \
+    --argjson result "$run_result" --argjson events "$events" --arg error "$error" \
     '{label: $label, coder: $coder, planner: $planner, rep: $rep, run: $run, features: $features,
       delivered: ([$events[] | select(.event == "delivered")] | group_by(.feature) | map(select(last.delivered)) | length),
       rounds: ([$events[] | select(.event == "delivered") | .rounds] | add // 0),
       factoryErrors: ([$events[] | select(.event == "delivery failed")] | length),
-      seconds: $result.seconds, usage: $result.usage, plannerUsage: $result.plannerUsage, state: $result.state, report: $result.report}' | tee -a "$results"
+      seconds: $result.seconds, usage: $result.usage, plannerUsage: $result.plannerUsage, state: $result.state, report: $result.report}
+     + (if $error == "" then {} else {error: $error} end)' | tee -a "$results"
+  [ -z "$error" ] || failed=1
 done
+exit "$failed"
