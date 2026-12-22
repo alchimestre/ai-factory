@@ -6,8 +6,4 @@ factories/*
 /factory.yaml
 projects/
 .factory/
-!.factory/
-.factory/*
-!.factory/config.yaml
-!.factory/Dockerfile
 *.factories
