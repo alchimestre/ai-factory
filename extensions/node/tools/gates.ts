@@ -50,10 +50,57 @@ function skeletonFile(path: string, content: string): string | undefined {
 }
 
 // The shared dependency rule, plus a refused changed or gutted test script.
-async function push({ show, base, integration }: PushContext): Promise<PushCheck> {
+async function push({ show, base, integration, changed }: PushContext): Promise<PushCheck> {
   const staged = await show(`:${MANIFEST}`);
   const outcome = runGates(language, { manifests: { head: staged, base: await show(`${integration}:${MANIFEST}`) } }, wording);
-  return { ...outcome, problems: [...scriptProblems(staged, await show(`${base}:${MANIFEST}`)), ...outcome.problems] };
+  const absence = await absenceProblems(show, changed);
+  return { ...outcome, problems: [...scriptProblems(staged, await show(`${base}:${MANIFEST}`)), ...outcome.problems, ...absence] };
+}
+
+const CANDIDATE = /\.(js|mjs|cjs|ts|html)$/;
+const TEST_PATH = /\.(test|spec)\.|(^|\/)(test|tests|__tests__)\//;
+const WHOLE_PAGE = /(html|body|page|text)$/i;
+const ATTRIBUTE_NAME = /^[a-z][a-z0-9-]*$/;
+const SUBJECT = '(?<subject>[\\w$]+(?:\\.[\\w$]+)*)';
+const ABSENCE_FORMS = [
+  new RegExp(`(?:assert\\.)?doesNotMatch\\(\\s*${SUBJECT}\\s*,\\s*\\/(?<pattern>(?:\\\\.|[^/\\\\])+)\\/[a-z]*`),
+  new RegExp(`!\\s*${SUBJECT}\\.includes\\((?<quote>['"])(?<text>[^'"]*)\\k<quote>\\)`),
+  new RegExp(`(?:assert\\.)?(?:strictEqual|equal)\\(\\s*${SUBJECT}\\.includes\\((?<quote>['"])(?<text>[^'"]*)\\k<quote>\\)\\s*,\\s*false`),
+];
+// The assignment must end at `.text()`: a tag extracted from the text in the same expression is not the whole page.
+const TEXT_VARIABLE = /([\w$]+)\s*=(?!=)[^;\n]*\.text\(\)\)*\s*(?:;|$)/gm;
+
+// The first source whose CSS selects on [name] ahead of a rule body.
+function selectingSource(sources: Map<string, string>, name: string): string | undefined {
+  const selector = new RegExp(`\\[${name}(?:=[^\\]]*)?\\][^{}();]*\\{`);
+  return [...sources].find(([, content]) => selector.test(content))?.[0];
+}
+
+// One problem per test line that asserts the whole page lacks an attribute the sources' CSS selects on.
+async function absenceProblems(show: PushContext['show'], changed: string[]): Promise<string[]> {
+  const candidates = changed.filter((path) => CANDIDATE.test(path));
+  const contents = await Promise.all(candidates.map(async (path) => [path, await show(`:${path}`)] as const));
+  const sources = new Map(contents.flatMap(([path, content]): [string, string][] => (content === undefined || TEST_PATH.test(path) ? [] : [[path, content]])));
+  if (sources.size === 0) return [];
+  const problems: string[] = [];
+  for (const [path, content] of contents) {
+    if (content === undefined || !TEST_PATH.test(path)) continue;
+    const textVariables = new Set([...content.matchAll(TEXT_VARIABLE)].map((match) => match[1]));
+    content.split('\n').forEach((line, index) => {
+      const found = ABSENCE_FORMS.map((form) => form.exec(line)?.groups).find((groups) => groups !== undefined);
+      if (!found) return;
+      const { subject, pattern, text } = found;
+      if (!WHOLE_PAGE.test(subject) && !textVariables.has(subject)) return;
+      const names = (pattern ?? text).split(pattern === undefined ? '\0' : '|');
+      for (const name of names) {
+        const source = ATTRIBUTE_NAME.test(name) ? selectingSource(sources, name) : undefined;
+        if (source === undefined) continue;
+        problems.push(`${path}:${index + 1} asserts that the whole page lacks ${name}, but the CSS in ${source} selects on [${name}], so the assertion can match the style rule; check the element's own tag instead, for example /<textarea[^>]*${name}/`);
+        return;
+      }
+    });
+  }
+  return problems;
 }
 
 // A manifest that does not parse is reported by the shared rule; it has no test script to check here.

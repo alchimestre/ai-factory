@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -37,7 +37,7 @@ async function project(onMain: object | undefined, local: object | undefined) {
   await git(['checkout', '-b', FEATURE]);
   await git(['push', 'origin', 'HEAD']);
   if (local) writeFileSync(join(work, 'package.json'), manifest(local));
-  return { remote, git };
+  return { remote, git, work };
 }
 
 test('a skeleton with a loader on 8080 and a test script is accepted', () => {
@@ -117,6 +117,64 @@ test('a brief that mentions a dependency only inside another word does not name 
   const result = await pushBranch(git, 'feat: add a', 'Build the left-aligned table.');
   assert.equal(result.isError, true);
   assert.match(textOf(result), /adds the dependency a,/);
+});
+
+const STYLE = '<style>\ntextarea[aria-invalid="true"] { border: 1px solid red; }\ninput[autofocus] { outline: 0; }\n</style>\n';
+const TEST_HEAD = "import assert from 'node:assert/strict';\nconst html = '';\n";
+
+// Pushes a branch that adds `public/index.html` (the sources) and `test/page.test.js` (the test body); its output text and the head before.
+async function absencePush(sources: string, testBody: string) {
+  const { work, git, remote } = await project({ scripts: { test: 'node --test' } }, { scripts: { test: 'node --test' } });
+  mkdirSync(join(work, 'public'));
+  mkdirSync(join(work, 'test'));
+  writeFileSync(join(work, 'public', 'index.html'), sources);
+  writeFileSync(join(work, 'test', 'page.test.js'), TEST_HEAD + testBody);
+  const remoteBefore = await runGit('pod', remote, ['rev-parse', FEATURE]);
+  const result = await pushBranch(git, 'feat: page');
+  return { result, text: textOf(result), pushed: (await runGit('pod', remote, ['rev-parse', FEATURE])) !== remoteBefore };
+}
+
+const problem = (line: number, name: string) => `test/page.test.js:${line} asserts that the whole page lacks ${name}, but the CSS in public/index.html selects on [${name}], so the assertion can match the style rule; check the element's own tag instead, for example /<textarea[^>]*${name}/`;
+
+test('a whole-page absence assertion on a selected attribute is refused with the exact text', async () => {
+  const { result, text, pushed } = await absencePush(STYLE, 'assert.doesNotMatch(html, /aria-invalid/);\n');
+  assert.equal(result.isError, true);
+  assert.ok(text.includes(problem(3, 'aria-invalid')), text);
+  assert.equal(pushed, false);
+});
+
+test('the includes absence forms and the page-like subjects are refused', async () => {
+  const body = [
+    "assert.ok(!html.includes('aria-invalid'));",
+    'assert.strictEqual(res.text.includes("aria-invalid"), false);',
+    'assert.doesNotMatch(r.body, /aria-invalid/);',
+    'const page2 = await res.text();',
+    'assert.doesNotMatch(page2, /aria-invalid/);',
+    'assert.doesNotMatch(html, /autofocus|aria-invalid/);',
+  ].join('\n');
+  const { text } = await absencePush(STYLE, `${body}\n`);
+  for (const line of [3, 4, 5, 7]) assert.ok(text.includes(problem(line, 'aria-invalid')), `${line}: ${text}`);
+  assert.ok(text.includes(problem(8, 'autofocus')), text);
+});
+
+test('absence assertions that cannot match the style rule are accepted', async () => {
+  const body = [
+    'assert.doesNotMatch(html, /<textarea[^>]*aria-invalid/);',
+    'const textarea = html.match(/<textarea[^>]*>/)[0];',
+    'assert.doesNotMatch(textarea, /aria-invalid/);',
+    'const field = (await res.text()).match(/<textarea[^>]*>/)[0];',
+    'assert.doesNotMatch(field, /aria-invalid/);',
+    "assert.ok(!html.includes('message is required'));",
+    "assert.ok(!html.includes('<script>'));",
+  ].join('\n');
+  const { result, pushed } = await absencePush(STYLE, `${body}\n`);
+  assert.notEqual(result.isError, true);
+  assert.equal(pushed, true);
+});
+
+test('an attribute absence assertion with no selector in any changed source is accepted', async () => {
+  const { result } = await absencePush('<p>hello</p>\n', 'assert.doesNotMatch(html, /aria-invalid/);\n');
+  assert.notEqual(result.isError, true);
 });
 
 test('a package.json added on the feature branch counts every package as added', async () => {

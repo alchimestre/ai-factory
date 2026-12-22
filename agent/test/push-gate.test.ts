@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { commitChecked, pushBranch, runGit } from '../coder.ts';
-import { diffProblems } from '../push-gate.ts';
+import { registerGates } from '../gates.ts';
+import { diffProblems, pushRefusal } from '../push-gate.ts';
 import { skeletonProblem } from '../skeleton.ts';
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -53,6 +54,17 @@ test('a clean change with a new test is pushed', async () => {
   const result = await pushBranch(git, 'feat: add b');
   assert.notEqual(result.isError, true);
   assert.deepEqual(result.control, { terminate: true });
+});
+
+test('the push checks receive the added and modified paths, not the deleted one', async () => {
+  let seen: string[] | undefined;
+  registerGates({ push: async ({ changed }) => { seen = changed; return { problems: [], notes: [] }; } });
+  const { work, git } = await project();
+  writeFileSync(join(work, 'b.js'), 'export const b = 2;\n');
+  writeFileSync(join(work, 'a.js'), 'export const a = 3;\n');
+  rmSync(join(work, 'package.json'));
+  await pushRefusal(git, 'main');
+  assert.deepEqual([...(seen ?? [])].sort(), ['a.js', 'b.js']);
 });
 
 test('a deleted test file is refused', async () => {

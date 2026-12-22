@@ -1,6 +1,7 @@
 // Stack rules a language extension adds to the factory's own checks: an extension tool module exports `gates`.
 export type Show = (spec: string) => Promise<string | undefined>;
-export type PushContext = { show: Show; base: string; integration: string };
+// `changed` lists the repo-relative paths the branch adds or modifies against its merge base; deleted paths are excluded.
+export type PushContext = { show: Show; base: string; integration: string; changed: string[] };
 // `added` lists the names of the dependencies the branch adds, as the brief would write them.
 export type PushCheck = { problems: string[]; notes: string[]; added?: string[] };
 export type Gates = {

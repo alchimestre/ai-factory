@@ -136,13 +136,14 @@ export async function pushRefusal(git: Git, source: string, brief?: string): Pro
   const diff = await git(['diff', '--cached', '--unified=0', '--find-renames', base, '--']);
   const scopes = [STAGED, ['--log-opts', `${base}..HEAD`]];
   const show = async (spec: string) => git(['show', spec]).catch(() => undefined);
+  const changed = (await git(['diff', '--cached', '--name-only', '--diff-filter=AMR', '--find-renames', base, '--'])).split('\n').filter(Boolean);
   const filesOf = async (tree: string) => (await Promise.all(GATE_SCRIPTS.map(async (script) => ((await show(`${tree}:${script}`)) === undefined ? '' : script)))).filter(Boolean);
   // The checks do not read each other's output: they run at once, and their problems are listed in this declared order.
   const [skeleton, secrets, gates, stack] = await Promise.all([
     skeletonEdits(git, source, base),
     git(['rev-parse', '--show-toplevel']).then((root) => leaks(root, scopes)),
     Promise.all([filesOf(base), filesOf('')]).then(([baseFiles, nowFiles]) => gateProblems(baseFiles, nowFiles)),
-    pushCheck({ show, base, integration: `origin/${source}` }),
+    pushCheck({ show, base, integration: `origin/${source}`, changed }),
   ]);
   const problems = [...diffProblems(diff, brief), ...skeleton, ...secrets, ...gates, ...stack.problems];
   if (brief !== undefined) {

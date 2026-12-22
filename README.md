@@ -253,7 +253,7 @@ An extension adds a language stack, or one project's specifics, to a factory wit
 | `prompts/<role>.md` | Appended to that role's prompt, e.g. `coder.md`, `planner.md`, `reviewer-code.md` |
 | `manifests/*.yaml` | Applied with the factory; `${AGENTS_NAMESPACE}` and `${SANDBOX_NAMESPACE}` are replaced |
 | `tools/*.ts` | Agent tools: a default export `(context) => Extension` from `@earendil-works/pi-durable`, plus an optional `export const roles = ['coder']`; `context` holds `role` and `podName`. A tool imports only packages the agent image has |
-| `tools/*.ts` exporting `gates` | Stack checks of type `Gates` (`agent/gates.ts`), registered in every agent role: `skeletonFile(path, content)` and `brief(text)` return a refusal or `undefined`; `push({ show, base, integration })` returns `{ problems, notes, added }`, where problems refuse the push, notes reach the coder and `added` names the dependencies the branch adds; a push adding one the brief does not name is refused |
+| `tools/*.ts` exporting `gates` | Stack checks of type `Gates` (`agent/gates.ts`), registered in every agent role: `skeletonFile(path, content)` and `brief(text)` return a refusal or `undefined`; `push({ show, base, integration, changed })` (`changed`: the repo-relative paths the branch adds or modifies against its merge base) returns `{ problems, notes, added }`, where problems refuse the push, notes reach the coder and `added` names the dependencies the branch adds; a push adding one the brief does not name is refused |
 | `test/*.test.ts` | The extension's own tests; not mounted |
 
 ```yaml
