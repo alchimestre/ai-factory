@@ -446,9 +446,10 @@ async function removeLeftovers(deps: Deps = realDeps): Promise<void> {
   if (volumes.length) await deps.docker(['volume', 'rm', '--force', ...volumes]);
 }
 
+// Without `--init`, process 1 never reaps the orphans a build leaves; they fill the pids limit and the build hangs.
 function sandboxArgs(container: string): string[] {
   const env = Object.entries(config.env).flatMap(([name, value]) => ['--env', `${name}=${value}`]);
-  return ['--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...config.limits, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(PIDS_LIMIT), '--workdir', WORK_DIR, ...env];
+  return ['--init', '--name', container, '--label', config.label, '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, ...config.limits, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(PIDS_LIMIT), '--workdir', WORK_DIR, ...env];
 }
 
 function gitArchive(sha: string): Archive {

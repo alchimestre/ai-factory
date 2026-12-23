@@ -204,7 +204,7 @@ test('fetch and build containers mount the labelled build cache, created before 
   assert.equal(calls.filter(isCacheCreate).length, 1);
 });
 
-test('build and app containers drop capabilities, forbid new privileges and limit processes', async () => {
+test('build and app containers drop capabilities, forbid new privileges, limit processes and reap orphans', async () => {
   stub((args) => (isAppRun(args) ? never() : undefined));
   begin('5');
   await until(() => calls.some(isAppRun));
@@ -214,6 +214,7 @@ test('build and app containers drop capabilities, forbid new privileges and limi
     assert.equal(at('--cap-drop'), 'ALL');
     assert.equal(at('--security-opt'), 'no-new-privileges');
     assert.equal(at('--pids-limit'), String(PIDS_LIMIT));
+    assert.ok(args.includes('--init'));
   }
 });
 
