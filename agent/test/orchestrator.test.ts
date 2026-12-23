@@ -642,3 +642,83 @@ test('when the merge base cannot be computed the integration tip stands in and t
   assert.equal(await baseOf('greet', 'agents/coder-0/greet'), INTEGRATION_HEAD);
   assert.deepEqual(events, ['merge base failed']);
 });
+
+// A coder whose branch tip is always `tip`, checks answered from `results` in turn.
+function rebuildOnceFactory(results: object[], tip = NEW_SHA) {
+  const events: { event: string; fields: unknown }[] = [];
+  const factory = new Factory({ coders: new CoderPool(codersOf(['http://localhost:60365'])), ...NO_PEERS }, 'run', (event, fields) => events.push({ event, fields }));
+  const requests: string[] = [];
+  const checked: string[] = [];
+  const tags: (string | undefined)[] = [];
+  Object.assign(factory, {
+    ask: async (_url: string, _id: string, request: string) => (requests.push(request), 'r'),
+    tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : tip),
+    check: async (_feature: string, _commit: string, sha: string, _brief?: string, _branch?: string, tag?: string) => (checked.push(sha), tags.push(tag), results.shift()),
+    review: async () => ({}),
+  });
+  return { factory, events, requests, checked, tags };
+}
+
+const SANDBOX_FAILED = (log: string) => ({ feedback: `build log ${log}`, sandboxFailed: true as const });
+
+test('a failed build and no new commit rebuilds the same commit, and a pass delivers it', async () => {
+  const { factory, events, checked, tags } = rebuildOnceFactory([SANDBOX_FAILED('one'), { passed: 'Delivered it' }]);
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.sha, NEW_SHA);
+  assert.deepEqual(checked, [NEW_SHA, NEW_SHA]);
+  assert.deepEqual(tags, [undefined, 'rebuild']);
+  const rebuild = events.filter(({ event }) => event === 'rebuilding unchanged commit');
+  assert.deepEqual(rebuild.map(({ fields }) => fields), [{ feature: 'greet', round: 2, sha: NEW_SHA }]);
+});
+
+test('a failed rebuild sends the coder the new build log', async () => {
+  const { factory, requests } = rebuildOnceFactory([SANDBOX_FAILED('one'), SANDBOX_FAILED('two'), { passed: 'Delivered it' }]);
+  await factory.deliver('greet', 'Say hello.');
+  assert.equal(requests.length, 3);
+  assert.match(requests[2], /build log two/);
+  assert.doesNotMatch(requests[2], /build log one/);
+});
+
+test('a commit is rebuilt once: a later round without a commit builds nothing and ends as before', async () => {
+  const { factory, checked } = rebuildOnceFactory([SANDBOX_FAILED('one'), SANDBOX_FAILED('two')]);
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.deepEqual(checked, [NEW_SHA, NEW_SHA]);
+  assert.equal(delivery.delivered, false);
+  assert.equal(delivery.rounds, 3);
+  assert.match(delivery.text, /pushed no new commit/);
+});
+
+test('a failed build in the last round is rebuilt too', async () => {
+  const { factory, checked } = rebuildOnceFactory([{ feedback: 'judge' }, SANDBOX_FAILED('two'), { passed: 'Delivered it' }]);
+  let tips = 0;
+  Object.assign(factory, { tip: async (branch: string) => (branch === 'integration' ? INTEGRATION_HEAD : [NEW_SHA, OLD_SHA, OLD_SHA][tips++]) });
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.deepEqual(checked, [NEW_SHA, OLD_SHA, OLD_SHA]);
+  assert.equal(delivery.delivered, true);
+  assert.equal(delivery.rounds, 3);
+});
+
+test('judge feedback followed by no new commit builds nothing', async () => {
+  const { factory, checked } = rebuildOnceFactory([{ feedback: 'judge says no' }]);
+  const delivery = await factory.deliver('greet', 'Say hello.');
+  assert.deepEqual(checked, [NEW_SHA]);
+  assert.match(delivery.text, /pushed no new commit/);
+});
+
+test('a branch with no commit since the handout builds nothing', async () => {
+  const { factory, checked } = rebuildOnceFactory([SANDBOX_FAILED('one')], INTEGRATION_HEAD);
+  await factory.deliver('greet', 'Say hello.');
+  assert.deepEqual(checked, []);
+});
+
+test('check marks a failed sandbox, and only that, so judge feedback is not rebuilt', async () => {
+  const factory = new Factory({ coders: new CoderPool([]), ...NO_PEERS }, 'run', () => {});
+  const sandboxes = [{ id: 'sb-2', status: 'failed', phases: { build: 'failed' }, failureLog: 'boom', address: '', expiresAt: 0 }, READY];
+  Object.assign(factory, { tip: async () => INTEGRATION_HEAD, runSandbox: async () => sandboxes.shift(), destroy: async () => {}, askJudge: async () => ({ verdict: 'fail', passed: 0, failed: [], unsure: [] }) });
+  const check = (factory as unknown as { check: (f: string, c: string, s: string) => Promise<object> }).check.bind(factory);
+  assert.ok('sandboxFailed' in (await check('greet', 'commit', NEW_SHA)));
+  const judged = await check('greet', 'commit', NEW_SHA);
+  assert.ok('feedback' in judged);
+  assert.ok(!('sandboxFailed' in judged));
+});

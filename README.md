@@ -116,7 +116,7 @@ flowchart LR
 |---|---|
 | Build | The language extension's `buildCommand` (Node: `npm install && npm test`), or the repository's `factory/build` |
 | Start | The language extension's `runCommand` (Node: `node server.js`) on port 8080, or the repository's `factory/run` |
-| Retries | Build and check failures go back to the coder, up to 3 rounds in total |
+| Retries | Build and check failures go back to the coder, up to 3 rounds in total; when the coder pushes nothing after a failed build, that commit is built once more |
 | Candidates | Merged under `refs/candidates/`; only a green candidate is fast-forwarded onto `integration` |
 | Review | Reads the delivered commit's diff, never before delivery. `review.merge` sets its effect: `advisory` (default) reports findings and never blocks; `judge` waits for the review, a review-judge model (`agent/prompts/review-judge.md`, one extra call) drops duplicates and findings it cannot tie to a line or input in the diff, and its closing `APPROVE` or `REQUEST CHANGES` decides, sending back its findings. A send-back counts one of the 3 rounds. A review that fails to run never blocks. In advisory mode the run report waits up to 10 minutes and shows "the review did not run" when the review fails or times out |
 

@@ -32,6 +32,8 @@ const ROOT_PROBE_MS = 5_000;
 const SKELETON_CHECK = 'skeleton';
 // The tag of the second sandbox a classifier error asks for: without one the launcher hands back the first, still running.
 const REJUDGE_TAG = 'rejudge';
+// Its own sandbox id: the failed sandbox of the same commit may still be terminating.
+const REBUILD_TAG = 'rebuild';
 // Integration judging's tag: untagged, its sandbox would be the merge check's of the same commit, possibly still being destroyed.
 const INTEGRATION_TAG = 'final';
 // The planner waits on the check in one HTTP request, which its client closes after 300 s without a response.
@@ -62,7 +64,7 @@ type Merge = { status: 'merged'; candidate: string; sameTree: boolean } | { stat
 type Sandbox = { id: string; status: string; phases: Record<string, string>; failureLog?: string; address: string; renderAddress?: string; error?: string; expiresAt: number };
 type Verdict = { verdict: 'pass' | 'fail' | 'unsure'; passed: number; failed: { behaviour: string; observed: { status: number | null; body: string } }[]; unsure: string[]; answered?: number; error?: string; kind?: string };
 type Report = (event: string, fields: object) => void;
-type Checked = { passed: string; evidence?: object } | { outcome: string } | { feedback: string } | { undecided: string[]; passedCount: number };
+type Checked = { passed: string; evidence?: object } | { outcome: string } | { feedback: string; sandboxFailed?: true } | { undecided: string[]; passedCount: number };
 // What the person is asked when the judge is unsure.
 export type PendingQuestion = About;
 function stopText(question: PendingQuestion): string {
@@ -384,6 +386,9 @@ export class Factory {
     // Seeded with the incoming feedback so a rework resumed from an earlier attempt (a merge conflict, a disputed
     // review) still counts as something to learn from, even if this round succeeds outright.
     const history: string[] = feedback ? [feedback] : [];
+    // The commit whose last build failed in the sandbox, and the commits already rebuilt unchanged: each is rebuilt once.
+    let failedBuild: string | undefined;
+    const rebuilt = new Set<string>();
     const sendBack = (text: string) => {
       feedback = text;
       history.push(text);
@@ -394,16 +399,23 @@ export class Factory {
       const reply = await this.ask(coder.url, `${this.runId}-${round}`, request, feature);
       const sha = await this.tip(branch);
       this.report('coded', { feature, round, sha, coder: coder.name });
-      if ((!sha || sha === lastDelivered) && round < MAX_ROUNDS) {
+      const rebuild = sha !== null && sha === lastDelivered && sha === failedBuild && !rebuilt.has(sha);
+      if (rebuild) {
+        rebuilt.add(sha);
+        this.report('rebuilding unchanged commit', { feature, round, sha });
+      }
+      const idle = !sha || (sha === lastDelivered && !rebuild);
+      if (idle && round < MAX_ROUNDS) {
         sendBack('The round ended without a new commit on the branch. Commit and push your work with git_push and a commit message.');
         continue;
       }
-      if (!sha || sha === lastDelivered) {
+      if (idle) {
         const text = `Not delivered: in round ${round} the coder pushed no new commit. Its reply:\n${reply}`;
         return { delivered: false, rounds: round, text, branch, history };
       }
       lastDelivered = sha;
-      let checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha, brief, branch);
+      let checked = await this.check(scenarioSet, `${branch} at ${sha}`, sha, brief, branch, rebuild ? REBUILD_TAG : undefined);
+      failedBuild = 'sandboxFailed' in checked ? sha : undefined;
       if ('feedback' in checked) {
         sendBack(checked.feedback);
         continue;
@@ -462,11 +474,13 @@ export class Factory {
     return branchTip(this.peers.codeRepo, branch);
   }
 
-  private async check(feature: string, commit: string, sha: string, brief?: string, branch?: string): Promise<Checked> {
+  private async check(feature: string, commit: string, sha: string, brief?: string, branch?: string, tag?: string): Promise<Checked> {
     const built = () => ({ passed: `Delivered ${commit}: the build, with the repository's own tests, passes. The app serves nothing, so the judge checked nothing.` });
     const base = branch === undefined ? undefined : await this.baseOf(feature, branch);
     const render = brief !== undefined && needsRender(brief);
-    return this.withSandbox<Checked>(sha, undefined, feature, async (sandbox) => {
+    let ran = false;
+    const result = await this.withSandbox<Checked>(sha, tag, feature, async (sandbox) => {
+      ran = true;
       const verdict = await this.judgeAndRebuild(feature, sha, sandbox.address, sandbox.renderAddress, render);
       if ('feedback' in verdict) return verdict;
       if (verdict.error) return { outcome: `Stopped: the judge could not check ${feature}: ${verdict.error}` };
@@ -481,7 +495,12 @@ export class Factory {
       }
       if (verdict.verdict === 'unsure') return { outcome: stopText({ feature, commit, scenarios: verdict.unsure }) };
       return { feedback: `The acceptance check found these behaviours missing or wrong:\n${verdict.failed.map(failedLines).join('\n')}` };
-    }, { built, base, render });
+    }, { built: () => {
+      ran = true;
+      return built();
+    }, base, render });
+    // Neither callback ran and a feedback came back: the sandbox itself failed.
+    return 'feedback' in result && !ran ? { feedback: result.feedback, sandboxFailed: true } : result;
   }
 
   // What a feature changed is measured against the integration state it builds on: the newest commit it shares with the integration branch (main while there is none).
