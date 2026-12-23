@@ -84,7 +84,7 @@ type Git = (args: string[]) => Promise<string>;
 type Leak = { RuleID: string; File: string; StartLine: number };
 
 const runFile = promisify(execFile);
-const GITLEAKS_LEAKS_FOUND = 1;
+const GITLEAKS_LEAKS_FOUND = 3;
 const GITLEAKS_MAX_OUTPUT_BYTES = 10_000_000;
 const GITLEAKS_CONFIG = fileURLToPath(new URL('./gitleaks.toml', import.meta.url));
 
@@ -92,7 +92,7 @@ const STAGED = ['--staged'];
 
 // Leaks in each gitleaks scope, as `rule file:line`. The values are redacted. A gitleaks error throws, so a scan that did not run never reads as clean.
 async function leaks(root: string, scopes: string[][]): Promise<string[]> {
-  const common = ['--config', GITLEAKS_CONFIG, '--redact', '--no-banner', '--no-color', '--report-format', 'json', '--report-path', '-'];
+  const common = ['--config', GITLEAKS_CONFIG, '--redact', '--no-banner', '--no-color', '--report-format', 'json', '--report-path', '-', '--exit-code', String(GITLEAKS_LEAKS_FOUND)];
   // The scopes are scanned at the same time; their results are joined in scope order.
   const scanned = await Promise.all(scopes.map(async (scope): Promise<Leak[]> => {
     try {

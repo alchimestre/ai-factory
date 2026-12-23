@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -262,4 +262,20 @@ test('a push is refused, not waved through, when gitleaks cannot run', async () 
     process.env.PATH = path;
   });
   assert.match(text, /gitleaks failed/);
+});
+
+test('a push is refused with gitleaks own error when gitleaks exits with a failure', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'fake-gitleaks-'));
+  writeFileSync(join(bin, 'gitleaks'), '#!/bin/sh\necho "config unreadable: boom" >&2\nexit 1\n');
+  chmodSync(join(bin, 'gitleaks'), 0o755);
+  const path = process.env.PATH;
+  const text = await refusal((work) => {
+    writeFileSync(join(work, 'b.js'), 'export const b = 2;\n');
+    process.env.PATH = `${bin}:${path}`;
+  }).finally(() => {
+    process.env.PATH = path;
+  });
+  assert.match(text, /gitleaks failed/);
+  assert.match(text, /config unreadable: boom/);
+  assert.doesNotMatch(text, /Unexpected end of JSON input/);
 });
