@@ -1,5 +1,7 @@
 // The renderer that runs beside a sandbox's app: GET /render?path=/x returns the page's HTML as headless Chromium shows it once scripts have run.
 // Both launchers run it in the browser image through inspection.ts's browserCommand, which writes INSPECT_SCRIPT to a file and runs it with node.
+import { NPM_CACHE } from './inspection.ts';
+
 export const RENDER_TIMEOUT_MS = 10_000;
 
 // Plain CommonJS: it runs as /tmp/inspect.js next to the playwright package that browserCommand installs.
@@ -46,5 +48,5 @@ http.createServer(async (request, response) => {
 // The environment the renderer container needs; the app is reached at its own loopback, as the inspection browser does.
 // npm_config_cache is under /tmp because the sandbox's /build-cache is not mounted in the renderer; it must override the sandbox env's value.
 export function renderEnv(appPort: number, renderPort: number): Record<string, string> {
-  return { INSPECT_SCRIPT: RENDER_SCRIPT, RENDER_PORT: String(renderPort), RENDER_APP_URL: `http://127.0.0.1:${appPort}`, npm_config_cache: '/tmp/npm-cache' };
+  return { INSPECT_SCRIPT: RENDER_SCRIPT, RENDER_PORT: String(renderPort), RENDER_APP_URL: `http://127.0.0.1:${appPort}`, npm_config_cache: NPM_CACHE };
 }

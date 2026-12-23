@@ -52,6 +52,22 @@ test('an inspection answers the browser log and deletes the job and its policy',
   bothDeleted(calls);
 });
 
+test('an inspection parses the result out of a pod log that mixes npm lines, the result and a warning', async () => {
+  const { k } = stub({ logs: async () => `added 3 packages in 2s\n\n${ANSWER}\nnpm warn deprecated x\n` });
+  const result = await inspectSandbox('sb-1', {}, k, CONFIG, 'x');
+  assert.equal((result.inspections[0] as { path: string }).path, '/');
+});
+
+test('the job env lists npm_config_cache once, with the /tmp value, when the sandbox sets another', async () => {
+  const { calls, k } = stub();
+  await inspectSandbox('sb-1', {}, k, { ...CONFIG, env: { npm_config_cache: '/build-cache/npm', KEEP: 'yes' } }, 'x');
+  const job = calls.find((call) => call.method === 'POST' && call.path.endsWith('/jobs'))?.body;
+  const env = job.spec.template.spec.containers[0].env as { name: string; value: string }[];
+  assert.deepEqual(env.filter((entry) => entry.name === 'npm_config_cache'), [{ name: 'npm_config_cache', value: '/tmp/npm-cache' }]);
+  assert.equal(env.find((entry) => entry.name === 'KEEP')?.value, 'yes');
+  assert.equal(new Set(env.map((entry) => entry.name)).size, env.length);
+});
+
 test('the browser job opens the app by pod address and its policy allows only the sandbox app pod, the registry and DNS', async () => {
   const { calls, k } = stub();
   await inspectSandbox('sb-1', {}, k, CONFIG, 'x');

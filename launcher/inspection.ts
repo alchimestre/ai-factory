@@ -96,7 +96,7 @@ const axeSource = readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
       const violations = result.violations.map((v) => ({ id: v.id, impact: v.impact ?? null, help: v.help, nodes: v.nodes.length }));
       inspections.push({ path, screenshot: png.toString('base64'), violations });
     }
-    process.stdout.write(JSON.stringify({ inspections }));
+    process.stdout.write('\\n' + JSON.stringify({ inspections }) + '\\n');
   } finally {
     await browser.close();
   }
@@ -106,8 +106,11 @@ const axeSource = readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
 });
 `;
 
+// The npm cache of a browser container: under /tmp, because the sandbox's build cache path is not mounted there.
+export const NPM_CACHE = '/tmp/npm-cache';
+
 export function browserEnv(url: string, paths: string[]): Record<string, string> {
-  return { INSPECT_URL: url, INSPECT_PATHS: JSON.stringify(paths), INSPECT_SCRIPT: SCRIPT };
+  return { INSPECT_URL: url, INSPECT_PATHS: JSON.stringify(paths), INSPECT_SCRIPT: SCRIPT, npm_config_cache: NPM_CACHE };
 }
 
 // The playwright package must match the browsers in the image, whose tag names the version. Every package is installed at an exact version.
@@ -116,9 +119,11 @@ export function browserCommand(image: string): string {
   return `cd /tmp && npm install --no-save --no-audit --no-fund playwright@${version} axe-core@${AXE_CORE_VERSION} >&2 && printf '%s' "$INSPECT_SCRIPT" > inspect.js && node inspect.js`;
 }
 
-// The browser's standard output as the 200 body; anything else is a failure.
+// The browser's output as the 200 body: the last line starting with {"inspections":; npm and warning lines around it are ignored.
 export function parseInspections(output: string): { inspections: unknown[] } {
-  const parsed = JSON.parse(output) as { inspections?: unknown };
+  const line = output.split('\n').findLast((candidate) => candidate.startsWith('{"inspections":'));
+  if (line === undefined) throw new Error('the browser returned no inspections');
+  const parsed = JSON.parse(line) as { inspections?: unknown };
   if (!Array.isArray(parsed.inspections)) throw new Error('the browser returned no inspections');
   return { inspections: parsed.inspections };
 }

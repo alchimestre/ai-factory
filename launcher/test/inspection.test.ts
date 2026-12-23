@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { spawn } from 'node:child_process';
-import { inspectionStatus, TOTAL_DEADLINE_MS, browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
+import { NPM_CACHE, parseInspections, inspectionStatus, TOTAL_DEADLINE_MS, browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
 
 import { HTTP_NOT_SERVING, notServingMessage } from '../sandbox.ts';
 
@@ -16,6 +16,7 @@ Object.assign(process.env, {
   BUILD_IMAGE: 'build',
   BUILD_COMMAND: 'true',
   RUN_COMMAND: 'true',
+  SANDBOX_ENV: JSON.stringify({ npm_config_cache: '/build-cache/npm' }),
 });
 const { inspect, runBrowser, browserArgs, sandboxArgs } = (await import('../docker.ts')).testing;
 
@@ -34,6 +35,36 @@ test('the browser arguments join exactly one network, the sandbox\'s', () => {
   assert.equal(args.filter((arg) => arg === '--network' || arg.startsWith('--network=') || arg === '--net').length, 1);
   assert.equal(args[args.indexOf('--network') + 1], 'container:x-run');
   assert.ok(!args.includes('host'));
+});
+
+const MIXED_LOG = `npm info\nadded 3 packages in 2s\n\n{"inspections":[{"path":"/"}]}\nnpm warn something\n`;
+
+test('parseInspections reads the result line out of a log with npm lines before it and a warning after it', () => {
+  assert.deepEqual(parseInspections(MIXED_LOG), { inspections: [{ path: '/' }] });
+});
+
+test('parseInspections still reads plain JSON', () => {
+  assert.deepEqual(parseInspections(JSON.stringify(BODY)), BODY);
+});
+
+test('parseInspections takes the last result line', () => {
+  assert.deepEqual(parseInspections('{"inspections":[1]}\n{"inspections":[2]}'), { inspections: [2] });
+});
+
+test('parseInspections throws when no line starts with the result', () => {
+  assert.throws(() => parseInspections('added 3 packages\n {"inspections":[]}'), new Error('the browser returned no inspections'));
+  assert.throws(() => parseInspections('{"inspections":1}'), new Error('the browser returned no inspections'));
+});
+
+test('the browser script writes its JSON on a line of its own', () => {
+  assert.ok(browserEnv('http://x', ['/']).INSPECT_SCRIPT.includes("'\\n' + JSON.stringify({ inspections }) + '\\n'"));
+});
+
+test('the browser arguments put the /tmp npm cache after the sandbox\'s value', () => {
+  const env = Object.entries(browserEnv('http://x', ['/'])).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
+  const args = browserArgs('c', 'container:x-run', env, 'img');
+  assert.ok(args.lastIndexOf(`npm_config_cache=${NPM_CACHE}`) > args.indexOf('npm_config_cache=/build-cache/npm'));
+  assert.ok(args.indexOf('npm_config_cache=/build-cache/npm') >= 0);
 });
 
 const SANDBOX = { id: 'sb-1', sha: 'a'.repeat(40), observer: 'obs', expiresAt: 0, run: 'ready' as const };

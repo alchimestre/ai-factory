@@ -409,11 +409,13 @@ function renderContainer(config: SandboxConfig) {
 
 // The headless browser of one inspection: it opens the app through its service and writes the answer to its log.
 export function inspectionJob(id: string, name: string, env: Record<string, string>, image: string, command: string, deadlineSeconds: number, config: SandboxConfig) {
+  const merged = { npm_config_registry: config.npmRegistry, HOME: '/tmp', ...env };
   const container = {
     name: 'browser',
     image,
     command: ['sh', '-c', command],
-    env: [...extraEnv(config), { name: 'npm_config_registry', value: config.npmRegistry }, { name: 'HOME', value: '/tmp' }, ...Object.entries(env).map(([key, value]) => ({ name: key, value }))],
+    // The inspection's values replace the sandbox's of the same name.
+    env: [...extraEnv(config).filter(({ name }) => !(name in merged)), ...Object.entries(merged).map(([name, value]) => ({ name, value }))],
   };
   return {
     apiVersion: 'batch/v1',
