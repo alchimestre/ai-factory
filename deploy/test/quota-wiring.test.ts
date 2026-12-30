@@ -53,11 +53,11 @@ test('no network policy in the agents namespace restricts the model roles, so th
 });
 
 // The local binding builds its processes from the same agentSpecs, with local addresses.
-const model = 'anthropic/claude-sonnet-5-5:medium';
+const model = 'opencode-go/deepseek-v4.1-flash:high';
 const config: FactoryConfig = {
   name: 'f',
   image: 'img',
-  providerKeys: { anthropic: 'ANTHROPIC_API_KEY' },
+  providerKeys: { 'opencode-go': 'OPENCODE_API_KEY' },
   sandbox: {},
   roles: { orchestrator: { model }, planner: { model }, coder: { model }, reviewer: { model }, judge: { model }, designer: { model } },
 };

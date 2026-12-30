@@ -14,7 +14,7 @@ const FACTORIES = new URL('../../factories/', import.meta.url);
 const parsed = parse(readFileSync(new URL('example.yaml', FACTORIES), 'utf8')) as { extensions: string[] };
 // Rendered from a temporary directory, so the extension paths are made absolute.
 const EXAMPLE = { ...parsed, extensions: parsed.extensions.map((dir) => fileURLToPath(new URL(dir, FACTORIES))) };
-const QUOTA = { windowHours: 5, usd: 40, providers: { anthropic: { usd: 30 }, typesafe: { tokens: 2_000_000, windowHours: 1 } } };
+const QUOTA = { windowHours: 5, usd: 40, providers: { 'opencode-go': { usd: 30 }, typesafe: { tokens: 2_000_000, windowHours: 1 } } };
 
 function fileOf(config: object): string {
   const file = join(mkdtempSync(join(tmpdir(), 'factory-')), 'factory.yaml');
@@ -28,7 +28,7 @@ const up = (config: object) => spawnSync(process.execPath, [LOCAL, 'up', fileOf(
 const REFUSED: [string, object, RegExp][] = [
   ['an unknown provider', { providers: { unknown: { usd: 1 } } }, /quota\.providers\.unknown/],
   ['a zero limit', { usd: 0 }, /quota\.usd/],
-  ['a negative provider limit', { providers: { anthropic: { tokens: -1 } } }, /quota\.providers\.anthropic\.tokens/],
+  ['a negative provider limit', { providers: { 'opencode-go': { tokens: -1 } } }, /quota\.providers\.opencode-go\.tokens/],
   ['an unknown key', { dollars: 5 }, /quota\.dollars/],
 ];
 
@@ -62,11 +62,11 @@ test('without a quota block there is no QUOTA', () => {
 });
 
 test('agentSpecs, which both bindings use, gives the orchestrator QUOTA holding the block', () => {
-  const model = 'anthropic/claude-sonnet-5-5:medium';
+  const model = 'opencode-go/deepseek-v4.1-flash:high';
   const config: FactoryConfig = {
     name: 'f',
     image: 'img',
-    providerKeys: { anthropic: 'ANTHROPIC_API_KEY', typesafe: 'TYPESAFE_API_KEY' },
+    providerKeys: { 'opencode-go': 'OPENCODE_API_KEY', typesafe: 'TYPESAFE_API_KEY' },
     sandbox: {},
     quota: QUOTA,
     roles: { orchestrator: { model }, planner: { model }, coder: { model }, reviewer: { model }, judge: { model } },

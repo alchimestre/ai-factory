@@ -37,15 +37,15 @@
 
   <rect x="270" y="50" width="220" height="94" rx="8" class="llm"/>
   <text x="380" y="73" text-anchor="middle" font-weight="600">Orchestrator</text>
-  <text x="380" y="90" text-anchor="middle" class="muted">Claude Sonnet · low</text>
+  <text x="380" y="90" text-anchor="middle" class="muted">DeepSeek Flash · high</text>
   <rect x="280" y="98" width="200" height="16" rx="4" class="llm"/>
-  <text x="380" y="110" text-anchor="middle" class="muted">advisor · DeepSeek · low · optional</text>
+  <text x="380" y="110" text-anchor="middle" class="muted">advisor · GLM-5.3 · optional</text>
   <rect x="280" y="118" width="200" height="16" rx="4" class="llm"/>
   <text x="380" y="130" text-anchor="middle" class="muted">lessons · advisor model</text>
 
   <rect x="570" y="50" width="150" height="56" rx="8" class="llm"/>
   <text x="645" y="75" text-anchor="middle" font-weight="600">Planner</text>
-  <text x="645" y="93" text-anchor="middle" class="muted">Claude Opus · low</text>
+  <text x="645" y="93" text-anchor="middle" class="muted">DeepSeek Flash · high</text>
 
   <rect x="790" y="50" width="150" height="56" rx="8" class="llm"/>
   <text x="865" y="75" text-anchor="middle" font-weight="600">Designer</text>
@@ -61,7 +61,7 @@
   <text x="550" y="190" text-anchor="middle" class="muted">coders in parallel, one feature each on agents/&lt;pod&gt;/&lt;feature&gt;</text>
   <rect x="350" y="205" width="170" height="70" rx="8" class="llm"/>
   <text x="435" y="233" text-anchor="middle" font-weight="600">coder-0</text>
-  <text x="435" y="251" text-anchor="middle" class="muted">Claude Sonnet · medium</text>
+  <text x="435" y="251" text-anchor="middle" class="muted">DeepSeek Flash · high</text>
   <rect x="580" y="205" width="170" height="70" rx="8" class="llm"/>
   <text x="665" y="233" text-anchor="middle" font-weight="600">coder-1 … coder-n</text>
   <text x="665" y="251" text-anchor="middle" class="muted">same model, one pod per feature</text>
@@ -96,7 +96,7 @@
 
   <rect x="420" y="430" width="160" height="56" rx="8" class="llm"/>
   <text x="500" y="447" text-anchor="middle" font-weight="600">Reviewer</text>
-  <text x="500" y="461" text-anchor="middle" class="muted">Sonnet · medium · 4 types</text>
+  <text x="500" y="461" text-anchor="middle" class="muted">GLM-5.3 · high · 4 types</text>
   <rect x="430" y="466" width="140" height="16" rx="4" class="llm"/>
   <text x="500" y="478" text-anchor="middle" class="muted">review-judge · optional</text>
 

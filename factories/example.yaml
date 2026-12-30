@@ -4,17 +4,16 @@ image: ai-factory/agent:dev
 
 # Secret key holding each model provider's credential, read from the factory-keys Secret (.env).
 providerKeys:
-  anthropic: ANTHROPIC_OAUTH_TOKEN
   typesafe: TYPESAFE_API_KEY
   opencode-go: OPENCODE_API_KEY
 
 roles:
-  orchestrator: {model: "anthropic/claude-sonnet-5-5:low"}
-  planner: {model: "anthropic/claude-opus-5-5:low"}
-  advisor: {model: "opencode-go/deepseek-v4.1-flash:low"}
-  designer: {model: "anthropic/claude-sonnet-5-5:medium"} # optional: writes a design system for the planner
-  coder: {model: "anthropic/claude-sonnet-5-5:medium", replicas: 8}
-  reviewer: {model: "anthropic/claude-sonnet-5-5:medium"}
+  orchestrator: {model: "opencode-go/deepseek-v4.1-flash:high"}
+  planner: {model: "opencode-go/deepseek-v4.1-flash:high"}
+  advisor: {model: "opencode-go/glm-5.3:high"}
+  designer: {model: "opencode-go/deepseek-v4.1-flash:high"} # optional: writes a design system for the planner
+  coder: {model: "opencode-go/deepseek-v4.1-flash:high", replicas: 8}
+  reviewer: {model: "opencode-go/glm-5.3:high"}
   judge: {model: "typesafe/jev-latest"}
   # judge: # confidence floor, above 0.5 and below 1; default 0.7
   #   model: "typesafe/jev-latest"
@@ -22,7 +21,7 @@ roles:
 
 # review: # how reviews affect delivery; without it findings are advisory
 #   merge: judge # advisory (default): findings never block; judge: a review judge model decides
-#   judgeModel: "anthropic/claude-opus-5-5:low" # for merge: judge; defaults to the reviewer's model
+#   judgeModel: "opencode-go/deepseek-v4.1-flash:high" # for merge: judge; defaults to the reviewer's model
 
 sandbox:
   # runtimeClass: kata-qemu-runtime-rs # set to run sandboxes in a VM runtime; omit for the cluster default
