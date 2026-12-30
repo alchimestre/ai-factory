@@ -61,7 +61,7 @@
   <text x="550" y="190" text-anchor="middle" class="muted">coders in parallel, one feature each on agents/&lt;pod&gt;/&lt;feature&gt;</text>
   <rect x="350" y="205" width="170" height="70" rx="8" class="llm"/>
   <text x="435" y="233" text-anchor="middle" font-weight="600">coder-0</text>
-  <text x="435" y="251" text-anchor="middle" class="muted">DeepSeek Flash · high</text>
+  <text x="435" y="251" text-anchor="middle" class="muted">DeepSeek Flash · low</text>
   <rect x="580" y="205" width="170" height="70" rx="8" class="llm"/>
   <text x="665" y="233" text-anchor="middle" font-weight="600">coder-1 … coder-n</text>
   <text x="665" y="251" text-anchor="middle" class="muted">same model, one pod per feature</text>
