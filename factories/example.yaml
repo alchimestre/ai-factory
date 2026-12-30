@@ -35,7 +35,7 @@ sandbox:
 #   windowHours: 5 # default 5
 #   usd: 40 # optional factory-wide limit; pauses every provider
 #   providers: # each provider must be in providerKeys
-#     anthropic: {usd: 30}
+#     opencode-go: {usd: 30}
 #     typesafe: {tokens: 2000000, windowHours: 1} # tokens: input plus output
 
 # humanTimeoutSeconds: 600 # seconds to wait for a person to answer an unsure verdict; default 0 means do not wait
