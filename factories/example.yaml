@@ -11,7 +11,7 @@ roles:
   orchestrator: {model: "opencode-go/deepseek-v4.1-flash:high"}
   planner: {model: "opencode-go/deepseek-v4.1-flash:high"}
   advisor: {model: "opencode-go/glm-5.3:high"}
-  designer: {model: "opencode-go/deepseek-v4.1-flash:high"} # optional: writes a design system for the planner
+  designer: {model: "opencode-go/deepseek-v4.1-flash:low"} # optional: writes a design system for the planner
   coder: {model: "opencode-go/deepseek-v4.1-flash:high", replicas: 8}
   reviewer: {model: "opencode-go/glm-5.3:high"}
   judge: {model: "typesafe/jev-latest"}
