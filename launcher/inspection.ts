@@ -10,6 +10,8 @@ export const INSTALL_DEADLINE_MS = 120_000;
 // The most a browser run takes: the install, then the inspection.
 export const TOTAL_DEADLINE_MS = INSTALL_DEADLINE_MS + INSPECTION_DEADLINE_MS;
 const MAX_PATHS = 5;
+// A page load answering this status or more is not a page the app serves; the inspection skips it.
+const FIRST_ERROR_STATUS = 400;
 export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const AXE_CORE_VERSION = '4.10.2';
 const FALLBACK_PLAYWRIGHT_VERSION = '1.57.0';
@@ -74,7 +76,7 @@ export function readCapped(stream: Readable, max = MAX_OUTPUT_BYTES): Promise<st
 
 // Runs inside the browser image, in /tmp: the image carries the browsers, not the playwright or axe-core packages.
 // Its timer starts when the script does, which is after the install step.
-const SCRIPT = `
+export const SCRIPT = `
 const { chromium } = require('playwright');
 const { readFileSync } = require('node:fs');
 // Unref'd: a referenced timer keeps node alive after the output, so every inspection would end as over budget.
@@ -89,7 +91,11 @@ const axeSource = readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
     const inspections = [];
     for (const path of JSON.parse(process.env.INSPECT_PATHS)) {
-      await page.goto(process.env.INSPECT_URL + path, { waitUntil: 'load' });
+      const response = await page.goto(process.env.INSPECT_URL + path, { waitUntil: 'load' });
+      if (response && response.status() >= ${FIRST_ERROR_STATUS}) {
+        console.error('skipped ' + path + ': the app answered ' + response.status());
+        continue;
+      }
       const png = await page.screenshot({ fullPage: true, type: 'png' });
       await page.evaluate(axeSource);
       const result = await page.evaluate(() => axe.run());

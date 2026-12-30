@@ -2,8 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
-import type { spawn } from 'node:child_process';
-import { NPM_CACHE, parseInspections, inspectionStatus, TOTAL_DEADLINE_MS, browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
+import { spawnSync, type spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SCRIPT, NPM_CACHE, parseInspections, inspectionStatus, TOTAL_DEADLINE_MS, browserCommand, browserEnv, BUDGET_EXIT_CODE, InspectionTimeout, MAX_OUTPUT_BYTES, parsePaths, readCapped, OutputTooLarge } from '../inspection.ts';
 
 import { HTTP_NOT_SERVING, notServingMessage } from '../sandbox.ts';
 
@@ -196,4 +199,60 @@ test('readCapped rejects a stream larger than the cap without reading the rest',
   await assert.rejects(readCapped(stream, 4096), OutputTooLarge);
   assert.ok(produced < 100);
   assert.equal(await readCapped(Readable.from([Buffer.from('ok')]), 4096), 'ok');
+});
+
+// Runs the real SCRIPT against stand-in playwright and axe-core modules; `statuses` maps each path to the status its page load answers.
+function runScript(statuses: Record<string, number>) {
+  const dir = mkdtempSync(join(tmpdir(), 'inspection-'));
+  try {
+    mkdirSync(join(dir, 'node_modules', 'playwright'), { recursive: true });
+    mkdirSync(join(dir, 'node_modules', 'axe-core'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'axe-core', 'axe.min.js'), '');
+    writeFileSync(join(dir, 'node_modules', 'playwright', 'index.js'), `
+const { appendFileSync } = require('node:fs');
+const statuses = JSON.parse(process.env.STATUSES);
+const log = (line) => appendFileSync(process.env.CALLS_LOG, line + '\\n');
+let current = '';
+const page = {
+  goto: async (url) => { current = new URL(url).pathname; return { status: () => statuses[current] }; },
+  screenshot: async () => { log('screenshot ' + current); return Buffer.from('png ' + current); },
+  evaluate: async (arg) => {
+    if (typeof arg === 'function') { log('axe ' + current); return { violations: [{ id: 'v-' + current, impact: null, help: 'h', nodes: [1, 2] }] }; }
+  },
+};
+exports.chromium = { launch: async () => ({ newContext: async () => ({ newPage: async () => page }), close: async () => {} }) };
+`);
+    writeFileSync(join(dir, 'inspect.cjs'), SCRIPT);
+    const calls = join(dir, 'calls.log');
+    writeFileSync(calls, '');
+    const env: Record<string, string> = { PATH: process.env.PATH ?? '', INSPECT_URL: 'http://app.test', INSPECT_PATHS: JSON.stringify(Object.keys(statuses)), STATUSES: JSON.stringify(statuses), CALLS_LOG: calls };
+    const run = spawnSync(process.execPath, ['inspect.cjs'], { cwd: dir, env, encoding: 'utf8' });
+    return { status: run.status, stdout: run.stdout, stderr: run.stderr, calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('the script skips a path answering 404 and inspects the one answering 200', () => {
+  const run = runScript({ '/feedback': 404, '/': 200 });
+  assert.equal(run.status, 0);
+  const { inspections } = parseInspections(run.stdout);
+  assert.deepEqual(inspections, [{ path: '/', screenshot: Buffer.from('png /').toString('base64'), violations: [{ id: 'v-/', impact: null, help: 'h', nodes: 2 }] }]);
+  assert.ok(run.stderr.includes('skipped /feedback: the app answered 404\n'));
+  assert.deepEqual(run.calls, ['screenshot /', 'axe /']);
+});
+
+test('the script inspects pages answering below 400 in the requested order, and skips exactly from 400', () => {
+  const run = runScript({ '/b': 399, '/gone': 400, '/a': 200 });
+  const { inspections } = parseInspections(run.stdout) as { inspections: Array<{ path: string }> };
+  assert.deepEqual(inspections.map((item) => item.path), ['/b', '/a']);
+  assert.ok(run.stderr.includes('skipped /gone: the app answered 400\n'));
+  assert.ok(!run.calls.some((call) => call.endsWith('/gone')));
+});
+
+test('the script prints empty inspections and succeeds when every path answers an error', () => {
+  const run = runScript({ '/x': 404, '/y': 500 });
+  assert.equal(run.status, 0);
+  assert.ok(run.stdout.split('\n').includes('{"inspections":[]}'));
+  assert.deepEqual(run.calls, []);
 });

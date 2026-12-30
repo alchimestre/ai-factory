@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fitEvidence, parseEvidence, screenshotsOf, violationsText } from '../evidence.ts';
+import { blockingViolations, fitEvidence, parseEvidence, screenshotsOf, violationsText } from '../evidence.ts';
 import { reviewAll } from '../reviewer.ts';
 
 const violation = { id: 'label', impact: 'critical', help: 'Form elements must have labels', nodes: 3 };
@@ -40,4 +40,13 @@ test('evidence must have an inspections list of entries with a path, screenshot 
   assert.equal(typeof parseEvidence({}), 'string');
   assert.equal(typeof parseEvidence({ inspections: [{ path: '/' }] }), 'string');
   assert.equal(typeof parseEvidence('x'), 'string');
+});
+
+test('evidence with no inspections is accepted, blocks nothing and has no screenshots', () => {
+  const empty = { inspections: [] };
+  assert.deepEqual(parseEvidence(empty), empty);
+  assert.deepEqual(blockingViolations(empty), []);
+  assert.deepEqual(screenshotsOf(empty), []);
+  assert.deepEqual(fitEvidence(empty, 0, 10_000), empty);
+  assert.doesNotThrow(() => violationsText(empty));
 });
