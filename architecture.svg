@@ -37,7 +37,7 @@
 
   <rect x="270" y="50" width="220" height="94" rx="8" class="llm"/>
   <text x="380" y="73" text-anchor="middle" font-weight="600">Orchestrator</text>
-  <text x="380" y="90" text-anchor="middle" class="muted">DeepSeek Flash · low</text>
+  <text x="380" y="90" text-anchor="middle" class="muted">DeepSeek Flash · high</text>
   <rect x="280" y="98" width="200" height="16" rx="4" class="llm"/>
   <text x="380" y="110" text-anchor="middle" class="muted">advisor · GLM-5.3 · optional</text>
   <rect x="280" y="118" width="200" height="16" rx="4" class="llm"/>
@@ -45,7 +45,7 @@
 
   <rect x="570" y="50" width="150" height="56" rx="8" class="llm"/>
   <text x="645" y="75" text-anchor="middle" font-weight="600">Planner</text>
-  <text x="645" y="93" text-anchor="middle" class="muted">DeepSeek Flash · low</text>
+  <text x="645" y="93" text-anchor="middle" class="muted">DeepSeek Flash · high</text>
 
   <rect x="790" y="50" width="150" height="56" rx="8" class="llm"/>
   <text x="865" y="75" text-anchor="middle" font-weight="600">Designer</text>
